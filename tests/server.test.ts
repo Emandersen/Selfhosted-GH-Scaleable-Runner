@@ -223,7 +223,7 @@ describe("server", () => {
     c.exec.on((x) => (x[1] === "image" && x[2] === "ls" ? { stdout: img } : x[0] === "du" ? (x[2]!.endsWith("pkg") ? { code: 1 } : { stdout: `1234\t${x[2]}` }) : undefined));
     const r = await c.j("GET", "/api/cache");
     expect(r.body.images[0]).toMatchObject({ ref: "ghr-cache/universal:latest", size: "2GB", expiresAt: Date.parse("2024-01-01T00:00:00Z") + 7 * 86_400_000 });
-    expect(r.body.disk).toEqual({ toolcache: 1234, pkg: 0, actions: 1234 });
+    expect(r.body.disk).toEqual({ toolcache: 1234, pkg: 0 });
     expect((await c.j("POST", "/api/cache/clear", { image: "ubuntu:latest" })).status).toBe(400);
     await c.j("POST", "/api/cache/clear", { image: "ghr-cache/x:latest" });
     expect(c.exec.calls).toContainEqual(["docker", "rmi", "-f", "ghr-cache/x:latest"]);

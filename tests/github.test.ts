@@ -145,7 +145,6 @@ describe("buildRunArgs", () => {
       "/tmp/ghr/ghr-abc/tmp:/tmp",
       "/tmp/ghr/ghr-abc/tmp:/tmp/ghr/ghr-abc/tmp",
       "/srv/data/runners/ghr-abc:/workspace/actions-runner",
-      "/srv/data/.cache/actions:/workspace/actions-runner/_work/_actions",
       "/srv/data/.cache/toolcache:/opt/hostedtoolcache",
       "/srv/data/.cache/pkg:/cache/pkg",
       "/var/run/docker.sock:/var/run/docker.sock",
@@ -153,6 +152,8 @@ describe("buildRunArgs", () => {
       "/srv/data/hooks/cleanup-tmp.sh:/hooks/cleanup-tmp.sh:ro",
     ])
       expect(joined).toContain(`-v ${v}`);
+    // The runner deletes and recreates dirs under _work at job start; a bind mount there fails with EBUSY.
+    expect(a.filter((x, i) => a[i - 1] === "-v" && x.split(":")[1]!.startsWith("/workspace/actions-runner/"))).toEqual([]);
     for (const e of [
       "RUNNER_HOST_TMP=/tmp/ghr/ghr-abc/tmp",
       "RUNNER_CONTAINER_NAME=ghr-abc",

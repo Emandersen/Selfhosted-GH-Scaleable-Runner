@@ -648,3 +648,10 @@ describe("autoStart", () => {
     expect(d.getElementById("app")!.innerHTML).toContain("setup");
   });
 });
+
+describe("browser autofill", () => {
+  test("secret fields opt out of password-manager autofill (the admin password once landed in the PAT field)", () => {
+    expect(renderTargets([], profiles, [], null, "")).toContain('name="token" type="password" autocomplete="new-password"');
+    expect(renderSettings(settings)).toContain('name="webhookSecret" type="password" autocomplete="new-password"');
+  });
+});

@@ -74,7 +74,7 @@ describe("Orchestrator", () => {
     for (const h of ["docker-tmp-wrapper.sh", "cleanup-tmp.sh", "runner-entrypoint.sh"]) {
       expect(statSync(join(c.cfg.dataDir, "hooks", h)).mode & 0o777).toBe(0o755);
     }
-    for (const d of ["toolcache", "pkg/npm", "pkg/go", "actions"]) expect(existsSync(join(c.cfg.dataDir, ".cache", d))).toBe(true);
+    for (const d of ["toolcache", "pkg/npm", "pkg/go"]) expect(existsSync(join(c.cfg.dataDir, ".cache", d))).toBe(true);
     expect(c.exec.calls).toContainEqual(["docker", "rm", "-f", "ghr-orphan", "sib"]);
     expect(existsSync(join(c.cfg.hostTmpDir, "ghr-stale"))).toBe(false);
     expect(existsSync(join(c.cfg.hostTmpDir, "keep-me"))).toBe(true);
@@ -147,9 +147,9 @@ describe("Orchestrator", () => {
     const c = setup();
     await c.orch.init();
     c.fetch.on("POST", /generate-jitconfig/, () => jsonRes({ message: "nope" }, 422));
-    await expect(c.orch.dispatch(c.target)).rejects.toThrow("422");
+    await expect(c.orch.dispatch(c.target, 5)).rejects.toThrow("422");
     const r = [...c.orch.runners.values()][0]!;
-    expect(r).toMatchObject({ kind: "standby", target: null, targetId: null, assignedAt: null });
+    expect(r).toMatchObject({ kind: "standby", target: null, targetId: null, assignedAt: null, jobId: null });
     c.orch.draining = false;
     c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });
     await c.orch.drain();
@@ -214,6 +214,7 @@ describe("Orchestrator", () => {
     let release!: () => void;
     const gate = new Promise<void>((res) => (release = res));
     c.exec.on((x) => (x[1] === "commit" ? gate.then(() => ({ code: 0 })) : undefined));
+    a!.result = b!.result = "Succeeded";
     c.exec.exit(a!.name, 0);
     await until(() => c.exec.find((x) => x[1] === "commit").length === 1);
     c.exec.exit(b!.name, 0); // lock held -> skipped
@@ -226,6 +227,7 @@ describe("Orchestrator", () => {
     await until(() => c.orch.counts().standby === 2);
     const fresh = [...c.orch.runners.values()].find((r) => r.kind === "standby")!;
     await c.orch.dispatch(c.target);
+    fresh.result = "Succeeded";
     c.exec.exit(fresh.name, 0);
     await fresh.exited;
     expect(c.exec.find((x) => x[1] === "commit")).toHaveLength(1);
@@ -234,6 +236,7 @@ describe("Orchestrator", () => {
     const next = [...c.orch.runners.values()].find((r) => r.kind === "standby")!;
     await c.orch.dispatch(c.target);
     c.exec.handlers.unshift((x) => (x[1] === "commit" ? { code: 1, stderr: "disk full" } : undefined));
+    next.result = "Succeeded";
     c.exec.exit(next.name, 0);
     await next.exited;
     expect(c.orch.lastError).toContain("cache commit failed");
@@ -282,7 +285,58 @@ describe("Orchestrator", () => {
     expect(r.timedOut).toBe(true);
   });
 
-  test("jobStatus mapping", () => {
+  test("exit 0 without a Succeeded result never commits the cache", async () => {
+    const c = setup();
+    c.exec.on((x) => (x[1] === "image" && x[2] === "inspect" ? { code: 1 } : undefined));
+    await c.orch.init();
+    const r = [...c.orch.runners.values()][0]!;
+    await c.orch.dispatch(c.target);
+    c.exec.log(r.name, "2024-01-01 Running job: build");
+    c.exec.exit(r.name, 0);
+    await r.exited;
+    expect(c.exec.find((x) => x[1] === "commit")).toHaveLength(0);
+  });
+
+  test("runner that dies before picking up its job is recorded as failed and reports the job as lost", async () => {
+    const c = setup();
+    const lost: number[] = [];
+    c.orch.onJobLost((id) => lost.push(id));
+    await c.orch.init();
+    const standby = [...c.orch.runners.values()][0]!;
+    await c.orch.dispatch(c.target, 4242);
+    expect(standby.jobId).toBe(4242);
+    c.exec.log(standby.name, "Process terminated. Couldn't find a valid ICU package");
+    c.exec.exit(standby.name, 0);
+    await standby.exited;
+    expect(lost).toEqual([4242]);
+    expect(c.store.listJobs()[0]!.status).toBe("failed");
+    expect(c.logs.recent(standby.name).some((l) => l.line.includes("✖ failed"))).toBe(true);
+    // burst path (no standby) carries the job id too; a runner that did run its job is not "lost"
+    await until(() => c.orch.counts().standby === 1);
+    const next = [...c.orch.runners.values()][0]!;
+    await c.orch.dispatch(c.target, 7);
+    c.exec.log(next.name, "2024-01-01 Running job: build");
+    c.exec.exit(next.name, 1);
+    await next.exited;
+    expect(lost).toEqual([4242]);
+    // no job id (manual) -> nothing reported
+    await until(() => c.orch.counts().standby === 1);
+    const manual = [...c.orch.runners.values()][0]!;
+    await c.orch.dispatch(c.target);
+    c.exec.exit(manual.name, 0);
+    await manual.exited;
+    expect(lost).toEqual([4242]);
+  });
+
+  test("burst runner gets the job id", async () => {
+    const c = setup();
+    c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });
+    await c.orch.init();
+    await c.orch.dispatch(c.target, 99);
+    const burst = [...c.orch.runners.values()][0]!;
+    expect(burst.kind).toBe("active");
+    expect(burst.jobId).toBe(99);
+  });  test("jobStatus mapping", () => {
     const c = setup();
     const base = { timedOut: false, cancelled: false, result: null } as any;
     expect(c.orch.jobStatus({ ...base, timedOut: true }, 0)).toBe("timeout");
@@ -290,8 +344,10 @@ describe("Orchestrator", () => {
     expect(c.orch.jobStatus({ ...base, result: "Succeeded" }, 1)).toBe("succeeded");
     expect(c.orch.jobStatus({ ...base, result: "Canceled" }, 0)).toBe("cancelled");
     expect(c.orch.jobStatus({ ...base, result: "Failed" }, 0)).toBe("failed");
-    expect(c.orch.jobStatus(base, 0)).toBe("succeeded");
-    expect(c.orch.jobStatus(base, 2)).toBe("failed");
+    expect(c.orch.jobStatus({ ...base, jobName: "b" }, 0)).toBe("succeeded");
+    expect(c.orch.jobStatus({ ...base, jobName: "b" }, 2)).toBe("failed");
+    // never picked up a job (crashed at boot): failed even on exit 0
+    expect(c.orch.jobStatus({ ...base, jobName: null }, 0)).toBe("failed");
   });
 
   test("standby crash is replaced without history", async () => {

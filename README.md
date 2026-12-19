@@ -54,7 +54,7 @@ Each runner can use the host's Docker daemon. Two hooks keep it contained:
 | Layer | What | Where |
 |---|---|---|
 | 1. OS image | After a clean exit (code 0), the container is committed once per profile (with a per-profile mutex) to `ghr-cache/<profile>:latest`. New runners boot from it until it is older than `CACHE_TTL_DAYS`; after that they start fresh from the base image, so layers never stack. | Docker images |
-| 2. Shared host caches | `/opt/hostedtoolcache` (`RUNNER_TOOL_CACHE`), `/cache/pkg/{composer,npm,pip,go}`, `_work/_actions` | `$HOST_DATA_DIR/.cache/` |
+| 2. Shared host caches | `/opt/hostedtoolcache` (`RUNNER_TOOL_CACHE`), `/cache/pkg/{composer,npm,pip,go}` | `$HOST_DATA_DIR/.cache/` |
 
 You can view or clear both layers from the **Cache** tab.
 

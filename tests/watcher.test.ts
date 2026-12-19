@@ -33,19 +33,24 @@ function setup() {
   };
   const dispatched: string[] = [];
   let accept = true;
+  const lostHandlers: ((id: number) => void)[] = [];
+  const jobIds: (number | undefined)[] = [];
   const orch = {
     draining: false,
     stopping: false,
-    dispatch: async (t: Target) => {
+    dispatch: async (t: Target, jobId?: number) => {
       dispatched.push(t.name);
+      jobIds.push(jobId);
       return accept;
     },
+    onJobLost: (fn: (id: number) => void) => lostHandlers.push(fn),
   } as unknown as Orchestrator;
   const alerts: string[] = [];
   const logs = new LogBus();
   const w = new Watcher({ store, gh, orch, logs, alert: async (a) => alerts.push(a.title), tokens: patTokens(store), now: () => now });
   return {
-    store, gh, orch, w, logs, alerts, dispatched, target,
+    store, gh, orch, w, logs, alerts, dispatched, target, jobIds,
+    lose: (id: number) => lostHandlers.forEach((f) => f(id)),
     setJobs: (j: QueuedJob[]) => (jobs = j),
     setFail: (e: Error | null) => (fail = e),
     setAccept: (a: boolean) => (accept = a),
@@ -71,7 +76,38 @@ describe("Watcher", () => {
     expect(c.dispatched).toHaveLength(4);
   });
 
-  test("stops dispatching for a target once capacity is refused", async () => {
+  test("a job whose runner died before starting it is re-dispatched, up to 3 times", async () => {
+    const c = setup();
+    c.setJobs([job(1)]);
+    await c.w.tick();
+    expect(c.jobIds).toEqual([1]);
+    await c.w.tick();
+    expect(c.dispatched).toHaveLength(1); // remembered
+    c.lose(1);
+    expect(c.logs.recent().at(-1)!.line).toContain("runner for job 1 exited before starting it; will retry");
+    await c.w.tick();
+    c.lose(1);
+    await c.w.tick();
+    expect(c.dispatched).toHaveLength(3);
+    c.lose(1); // third loss: give up
+    expect(c.logs.recent().at(-1)!.line).toContain("job 1 lost its runner 3 times; not retrying");
+    await c.w.tick();
+    expect(c.dispatched).toHaveLength(3);
+    c.advance(11 * 60 * 1000); // memory + attempt count expire together
+    await c.w.tick();
+    await c.w.tick();
+    expect(c.dispatched).toHaveLength(4);
+  });
+
+  test("a refused dispatch is not remembered, so the job is retried next poll", async () => {
+    const c = setup();
+    c.setJobs([job(1)]);
+    c.setAccept(false);
+    await c.w.tick();
+    c.setAccept(true);
+    await c.w.tick();
+    expect(c.jobIds).toEqual([1, 1]);
+  });  test("stops dispatching for a target once capacity is refused", async () => {
     const c = setup();
     c.setAccept(false);
     c.setJobs([job(1), job(2)]);

@@ -51,7 +51,7 @@ describe("runner-entrypoint.sh", () => {
 
   function runnerDir() {
     const d = tempDir();
-    writeFileSync(join(d, "run.sh"), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${d}/args"\n`);
+    writeFileSync(join(d, "run.sh"), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${d}/args"\nprintf '%s' "\${DOTNET_SYSTEM_GLOBALIZATION_INVARIANT:-unset}" > "${d}/icu"\n`);
     chmodSync(join(d, "run.sh"), 0o755);
     return d;
   }
@@ -94,7 +94,25 @@ describe("runner-entrypoint.sh", () => {
     }
   });
 
-  test("missing runner dir exits 1", async () => {
+  test("falls back to invariant globalization only when libicu is missing", async () => {
+    // stub ldconfig on PATH: one image with libicu, one without
+    for (const [hasIcu, expected] of [[true, "unset"], [false, "1"]] as const) {
+      const d = runnerDir();
+      const bin = tempDir();
+      writeFileSync(join(bin, "ldconfig"), `#!/usr/bin/env bash\n${hasIcu ? "echo '\tlibicuuc.so.74 (libc6,x86-64) => /usr/lib/libicuuc.so.74'" : "echo '\tlibc.so.6'"}\n`);
+      chmodSync(join(bin, "ldconfig"), 0o755);
+      writeFileSync(join(d, ".jit"), "J");
+      const r = await sh(ep, [], { GHR_RUNNER_DIR: d, GHR_JIT_FILE: join(d, ".jit"), PATH: `${bin}:${process.env.PATH}` });
+      expect(r.code).toBe(0);
+      expect(readFileSync(join(d, "icu"), "utf8")).toBe(expected);
+      expect(r.out.includes("libicu not found")).toBe(!hasIcu);
+    }
+    // an explicit setting from the profile/image is respected
+    const d = runnerDir();
+    writeFileSync(join(d, ".jit"), "J");
+    await sh(ep, [], { GHR_RUNNER_DIR: d, GHR_JIT_FILE: join(d, ".jit"), DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "0" });
+    expect(readFileSync(join(d, "icu"), "utf8")).toBe("0");
+  });  test("missing runner dir exits 1", async () => {
     const r = await sh(ep, [], { GHR_RUNNER_DIR: join(tempDir(), "nope") });
     expect(r.code).toBe(1);
     expect(r.out).toContain("[ghr] runner dir missing");

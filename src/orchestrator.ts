@@ -32,6 +32,8 @@ export interface RunnerState {
   profileName: string;
   target: string | null;
   targetId: number | null;
+  /** GitHub job this runner was dispatched for (lets the watcher retry it if the runner dies first). */
+  jobId: number | null;
   jobName: string | null;
   result: string | null;
   startedAt: number;
@@ -48,7 +50,7 @@ export interface RunnerState {
 
 const LOG_TAIL = 500;
 const HOOKS = ["docker-tmp-wrapper.sh", "cleanup-tmp.sh", "runner-entrypoint.sh"];
-const CACHE_DIRS = ["toolcache", "pkg/composer", "pkg/npm", "pkg/pip", "pkg/go", "actions"];
+const CACHE_DIRS = ["toolcache", "pkg/composer", "pkg/npm", "pkg/pip", "pkg/go"];
 
 export function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "profile";
@@ -70,6 +72,7 @@ export class Orchestrator {
   stopping = false;
   lastError: string | null = null;
   private commitLocks = new Set<string>();
+  private jobLostHandlers = new Set<(jobId: number) => void>();
   private reconcileRunning: Promise<void> | null = null;
   private reconcileAgain = false;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
@@ -261,7 +264,7 @@ export class Orchestrator {
   }
 
   // ---------- spawning ----------
-  async spawn(profile: Profile, kind: "standby" | "active", assign?: { target: Target; jit: string; name: string }): Promise<RunnerState> {
+  async spawn(profile: Profile, kind: "standby" | "active", assign?: { target: Target; jit: string; name: string; jobId?: number }): Promise<RunnerState> {
     const name = assign?.name ?? `ghr-${randomId()}`;
     const r: RunnerState = {
       name,
@@ -270,6 +273,7 @@ export class Orchestrator {
       profileName: profile.name,
       target: assign?.target.name ?? null,
       targetId: assign?.target.id ?? null,
+      jobId: assign?.jobId ?? null,
       jobName: null,
       result: null,
       startedAt: this.now(),
@@ -353,7 +357,7 @@ export class Orchestrator {
   }
 
   /** Hands a queued job to a warm standby runner, or spawns a fresh one. */
-  async dispatch(target: Target): Promise<boolean> {
+  async dispatch(target: Target, jobId?: number): Promise<boolean> {
     if (this.draining || this.stopping) return false;
     const token = await this.d.tokens.get(target.credentialId);
     const profile = this.d.store.getProfile(target.profileId);
@@ -366,6 +370,7 @@ export class Orchestrator {
       r.target = target.name;
       r.targetId = target.id;
       r.assignedAt = this.now();
+      r.jobId = jobId ?? null;
     };
     const name = standby?.name ?? `ghr-${randomId()}`;
     if (standby) claim(standby);
@@ -375,7 +380,7 @@ export class Orchestrator {
     } catch (e) {
       if (standby) {
         standby.kind = "standby";
-        standby.target = standby.targetId = standby.assignedAt = null;
+        standby.target = standby.targetId = standby.assignedAt = standby.jobId = null;
       }
       throw e;
     }
@@ -383,7 +388,7 @@ export class Orchestrator {
       this.writeJit(name, jit);
       this.d.logs.publish(name, `[ghr] standby assigned to ${target.name}`);
     } else {
-      await this.spawn(profile, "active", { target, jit, name });
+      await this.spawn(profile, "active", { target, jit, name, jobId });
     }
     void this.reconcile();
     return true;
@@ -401,7 +406,7 @@ export class Orchestrator {
     r.logHandle?.kill();
     await this.d.docker.reapSiblings(r.name);
     const profile = this.d.store.getProfile(r.profileId);
-    if (code === 0 && r.kind === "active" && !r.timedOut && !r.cancelled && !r.fromCache && profile?.autoCommitCache) {
+    if (code === 0 && r.result === "Succeeded" && r.kind === "active" && !r.timedOut && !r.cancelled && !r.fromCache && profile?.autoCommitCache) {
       await this.commitCache(r);
     }
     await this.d.docker.rm([r.name]);
@@ -423,6 +428,7 @@ export class Orchestrator {
         log: r.tail.join("\n"),
       });
       this.d.logs.publish(r.name, `[ghr] ${status === "succeeded" ? "✔ succeeded" : `✖ ${status}`}: ${job.jobName}`);
+      if (!r.jobName && r.jobId !== null && !r.cancelled) for (const fn of this.jobLostHandlers) fn(r.jobId);
       if (status === "failed" || status === "timeout") {
         await this.d.alert({ title: `Job ${status}: ${job.jobName}`, message: `${r.target} · ${r.name} · ${job.durationSec}s (exit ${code})` });
       }
@@ -430,11 +436,17 @@ export class Orchestrator {
     void this.reconcile();
   }
 
+  /** Called with the GitHub job id when a dispatched runner exits without ever running its job. */
+  onJobLost(fn: (jobId: number) => void): void {
+    this.jobLostHandlers.add(fn);
+  }
+
   jobStatus(r: RunnerState, code: number): JobStatus {
     if (r.timedOut) return "timeout";
     if (r.cancelled) return "cancelled";
     if (r.result) return r.result === "Succeeded" ? "succeeded" : r.result === "Canceled" ? "cancelled" : "failed";
-    return code === 0 ? "succeeded" : "failed";
+    // A runner that never picked up its job (crashed at boot, bad image) is a failure even on exit 0.
+    return code === 0 && r.jobName ? "succeeded" : "failed";
   }
 
   private async commitCache(r: RunnerState): Promise<void> {

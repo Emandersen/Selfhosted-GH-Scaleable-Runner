@@ -7,6 +7,7 @@ import { profileMatches, type Orchestrator } from "./orchestrator.ts";
 import type { Target } from "./types.ts";
 
 const DISPATCH_TTL_MS = 10 * 60 * 1000;
+const MAX_DISPATCH_ATTEMPTS = 3;
 
 /** Polling delay in ms; backs off as the remaining API budget shrinks. */
 export function nextDelay(baseSec: number, rate: RateLimit, now: number): number {
@@ -37,12 +38,26 @@ export class Watcher {
   /** job id -> time it was dispatched */
   private dispatched = new Map<number, number>();
   private authAlerted = new Set<number>();
+  /** job id -> dispatch attempts, so a job whose runner keeps dying is not retried forever */
+  private attempts = new Map<number, number>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private ticking: Promise<void> | null = null;
   private now: () => number;
 
   constructor(private d: WatcherDeps) {
     this.now = d.now ?? Date.now;
+    d.orch.onJobLost?.((jobId) => this.jobLost(jobId));
+  }
+
+  /** A runner died before picking up this job: make it eligible again (bounded). */
+  jobLost(jobId: number): void {
+    const n = this.attempts.get(jobId) ?? 0;
+    if (n >= MAX_DISPATCH_ATTEMPTS) {
+      this.d.logs.publish("orchestrator", `[ghr] error: job ${jobId} lost its runner ${n} times; not retrying`);
+      return;
+    }
+    this.dispatched.delete(jobId);
+    this.d.logs.publish("orchestrator", `[ghr] runner for job ${jobId} exited before starting it; will retry`);
   }
 
   start(): void {
@@ -78,7 +93,12 @@ export class Watcher {
     const targets = this.d.store.listTargets().filter((t) => t.enabled && (!only || only(t)));
     await Promise.all(targets.map((t) => this.pollTarget(t)));
     const cutoff = this.now() - DISPATCH_TTL_MS;
-    for (const [id, at] of this.dispatched) if (at < cutoff) this.dispatched.delete(id);
+    for (const [id, at] of this.dispatched) {
+      if (at < cutoff) {
+        this.dispatched.delete(id);
+        this.attempts.delete(id);
+      }
+    }
     this.lastPollAt = this.now();
   }
 
@@ -100,8 +120,12 @@ export class Watcher {
       this.authAlerted.delete(target.id);
       for (const job of jobs) {
         if (this.dispatched.has(job.id) || !profileMatches(profile, job.labels)) continue;
-        if (!(await this.d.orch.dispatch(target))) break;
         this.dispatched.set(job.id, this.now());
+        if (!(await this.d.orch.dispatch(target, job.id))) {
+          this.dispatched.delete(job.id);
+          break;
+        }
+        this.attempts.set(job.id, (this.attempts.get(job.id) ?? 0) + 1);
         this.d.logs.publish("orchestrator", `[ghr] dispatched ${job.repo} › ${job.name}`);
       }
     } catch (e) {

@@ -182,7 +182,7 @@ export function renderTargets(targets: Json[], profiles: Json[], creds: Json[], 
     ${field("name", `<input name="name" required value="${h(t.name ?? "")}" placeholder="owner/repo or org">`)}
     ${field("runner profile", `<select name="profileId">${profiles.map((p) => `<option value="${p.id}" ${t.profileId === p.id ? "selected" : ""}>${h(p.name)}${p.isUniversal ? " (universal)" : ""}</option>`).join("")}</select>`)}
     ${field("credential", `<select name="credentialId"><option value="">— new PAT below —</option>${creds.map((c) => `<option value="${c.id}" ${t.credentialId === c.id ? "selected" : ""}>${h(c.name)}</option>`).join("")}</select>`)}
-    ${field("github pat", `<input name="token" type="password" autocomplete="off" placeholder="${t.id ? "blank = keep" : "ghp_… / github_pat_…"}">`, "stored encrypted, never shown again")}
+    ${field("github pat", `<input name="token" type="password" autocomplete="new-password" placeholder="${t.id ? "blank = keep" : "ghp_… / github_pat_…"}">`, "stored encrypted, never shown again")}
     ${field("credential name", `<input name="credentialName" placeholder="defaults to target name">`)}
     ${field("max concurrency", `<input name="maxConcurrency" type="number" min="1" value="${t.maxConcurrency ?? 2}">`, "bounded by GLOBAL_MAX_RUNNERS")}
     ${field("MIN_WARM_RUNNERS", `<input name="minWarm" type="number" min="0" value="${t.minWarm ?? 0}">`)}
@@ -242,7 +242,7 @@ export function renderSettings(s: Json): string {
     ${field("GLOBAL_MAX_RUNNERS", `<input name="globalMaxRunners" type="number" min="1" value="${s.globalMaxRunners}">`)}
     ${field("POLL_INTERVAL (s)", `<input name="pollInterval" type="number" min="1" value="${s.pollInterval}">`)}
     ${field("CACHE_TTL_DAYS", `<input name="cacheTtlDays" type="number" min="0" value="${s.cacheTtlDays}">`, "0 disables the docker-commit cache")}
-    ${field("github webhook secret", `<input name="webhookSecret" type="password" value="${h(s.webhookSecret)}">`, "enables POST /api/webhooks/github")}
+    ${field("github webhook secret", `<input name="webhookSecret" type="password" autocomplete="new-password" value="${h(s.webhookSecret)}">`, "enables POST /api/webhooks/github")}
     ${field("discord webhook url", `<input name="discordWebhook" value="${h(s.discordWebhook)}">`)}
     ${field("ntfy url", `<input name="ntfyUrl" value="${h(s.ntfyUrl)}" placeholder="https://ntfy.sh/my-topic">`)}
     <div class="wide row"><button class="btn pri">save</button><button type="button" data-action="test-alert" class="btn">send test alert</button></div>

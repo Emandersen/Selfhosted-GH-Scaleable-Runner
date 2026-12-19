@@ -44,7 +44,7 @@ export class HttpError extends Error {
 }
 
 const COOKIE = "ghr_session";
-const CACHE_DISK_DIRS = ["toolcache", "pkg", "actions"];
+const CACHE_DISK_DIRS = ["toolcache", "pkg"];
 
 export function parseCookies(header: string | null): Record<string, string> {
   const out: Record<string, string> = {};

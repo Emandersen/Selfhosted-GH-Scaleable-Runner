@@ -23,9 +23,7 @@ export const CONTAINER_RUNNER_DIR = "/workspace/actions-runner";
 export function buildRunArgs(s: RunnerSpec): string[] {
   const cache = `${s.hostDataDir}/.cache`;
   const hooks = `${s.hostDataDir}/hooks`;
-  const actions = `${cache}/actions`;
   const pathMap = [
-    `${CONTAINER_RUNNER_DIR}/_work/_actions=${actions}`,
     `${CONTAINER_RUNNER_DIR}=${s.hostRunnerDir}`,
     `/tmp=${s.hostTmp}`,
   ].join(";");
@@ -46,7 +44,6 @@ export function buildRunArgs(s: RunnerSpec): string[] {
     `${s.hostTmp}:/tmp`,
     `${s.hostTmp}:${s.hostTmp}`,
     `${s.hostRunnerDir}:${CONTAINER_RUNNER_DIR}`,
-    `${actions}:${CONTAINER_RUNNER_DIR}/_work/_actions`,
     `${cache}/toolcache:/opt/hostedtoolcache`,
     `${cache}/pkg:/cache/pkg`,
     "/var/run/docker.sock:/var/run/docker.sock",
