@@ -149,6 +149,7 @@ export class Watcher {
       lastError: this.lastError,
       targetErrors: Object.fromEntries(this.targetErrors),
       rate: this.d.gh.rate,
+      api: this.d.gh.stats,
     };
   }
 }

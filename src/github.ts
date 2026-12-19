@@ -30,9 +30,14 @@ export interface TokenCheck {
 }
 
 const ORG_REPO_TTL_MS = 5 * 60 * 1000;
+const ETAG_CACHE_MAX = 2000;
 
 export class GitHub {
   rate: RateLimit = { remaining: null, limit: null, resetAt: null };
+  /** Request counters; `notModified` are 304s, which GitHub does not count against the rate limit. */
+  stats = { requests: 0, notModified: 0 };
+  /** path -> last ETag + body, for conditional GETs (insertion-ordered for LRU eviction). */
+  private etags = new Map<string, { etag: string; body: unknown }>();
   private orgRepos = new Map<string, { at: number; repos: string[] }>();
 
   constructor(
@@ -42,9 +47,13 @@ export class GitHub {
   ) {}
 
   async request<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
+    const get = (init.method ?? "GET") === "GET";
+    const cached = get ? this.etags.get(path) : undefined;
+    this.stats.requests++;
     const res = await this.fetchFn(`${this.api}${path}`, {
       ...init,
       headers: {
+        ...(cached ? { "If-None-Match": cached.etag } : {}),
         Accept: "application/vnd.github+json",
         Authorization: `Bearer ${token}`,
         "X-GitHub-Api-Version": "2022-11-28",
@@ -60,9 +69,23 @@ export class GitHub {
         resetAt: Number(res.headers.get("x-ratelimit-reset")) * 1000,
       };
     }
+    if (res.status === 304 && cached) {
+      this.stats.notModified++;
+      // refresh LRU position
+      this.etags.delete(path);
+      this.etags.set(path, cached);
+      return cached.body as T;
+    }
     if (res.status === 401) throw new GitHubAuthError(`GitHub rejected the token for ${path}`);
     if (!res.ok) throw new GitHubError(`GitHub ${res.status} for ${path}: ${(await res.text()).slice(0, 200)}`, res.status);
-    return (res.status === 204 ? null : await res.json()) as T;
+    const body = res.status === 204 ? null : await res.json();
+    const etag = res.headers.get("etag");
+    if (get && etag) {
+      this.etags.delete(path);
+      this.etags.set(path, { etag, body });
+      if (this.etags.size > ETAG_CACHE_MAX) this.etags.delete(this.etags.keys().next().value!);
+    }
+    return body as T;
   }
 
   async reposFor(target: Target, token: string): Promise<string[]> {

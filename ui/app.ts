@@ -75,10 +75,11 @@ export function renderShell(tab: Tab, body: string, flash: string, meta = ""): s
 /** Watcher + API status for the top bar. */
 export function renderMeta(s: Json): string {
   const polling = s.watcher.running && !s.draining;
+  const api = s.watcher.api;
   const rate = s.watcher.rate;
   const low = rate.remaining !== null && rate.remaining < rate.limit * 0.2;
   return `<span class="${polling ? "ok" : "warn"} dot">${s.draining ? "draining" : polling ? "polling" : "paused"}</span>
-    <span data-rate>api <span class="${low ? "warn" : "hi"}">${rate.remaining === null ? "?" : `${rate.remaining}/${rate.limit}`}</span></span>`;
+    <span data-rate>api <span class="${low ? "warn" : "hi"}">${rate.remaining === null ? "?" : `${rate.remaining}/${rate.limit}`}</span>${api?.requests ? ` <span class="dim" title="polls answered 304 Not Modified (free)">· ${Math.round((api.notModified / api.requests) * 100)}% free</span>` : ""}</span>`;
 }
 
 export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null, now: number): string {

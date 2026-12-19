@@ -109,6 +109,8 @@ describe("pure helpers", () => {
     expect(low).toContain('class="warn">10/5000');
     expect(renderMeta(status({ watcher: { running: false, rate: { remaining: 4000, limit: 5000 } } }))).toContain("paused");
     expect(renderMeta(status({ watcher: { running: true, rate: { remaining: 4000, limit: 5000 } } }))).toContain('class="hi">4000/5000');
+    expect(renderMeta(status({ watcher: { running: true, rate: { remaining: 4000, limit: 5000 }, api: { requests: 10, notModified: 9 } } }))).toContain("90% free");
+    expect(renderMeta(status({ watcher: { running: true, rate: { remaining: 4000, limit: 5000 }, api: { requests: 0, notModified: 0 } } }))).not.toContain("free");
   });
 
   test("renderDashboard variants", () => {

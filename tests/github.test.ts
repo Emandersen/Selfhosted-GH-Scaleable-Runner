@@ -174,3 +174,55 @@ describe("buildRunArgs", () => {
     expect(buildRunArgs({ ...spec, entrypoint: "apt-get update" }).join(" ")).toContain("-e RUNNER_ENTRYPOINT=apt-get update");
   });
 });
+
+describe("conditional requests (ETag)", () => {
+  test("repeat GETs send If-None-Match and reuse the cached body on 304; 304s are counted as free", async () => {
+    let etag = '"v1"';
+    let body: unknown = { workflow_runs: [] };
+    const f = new FakeFetch().on("GET", /actions\/runs/, (_u, init) => {
+      const inm = (init.headers as Record<string, string>)["If-None-Match"];
+      if (inm === etag) return new Response(null, { status: 304, headers: { "x-ratelimit-remaining": "4999", "x-ratelimit-limit": "5000", "x-ratelimit-reset": "1" } });
+      return jsonRes(body, 200, { etag });
+    });
+    const gh = new GitHub(f.fn, "https://api");
+    const path = "/repos/o/r/actions/runs?status=queued&per_page=50";
+    expect(await gh.request("t", path)).toEqual({ workflow_runs: [] });
+    expect((f.calls[0]!.init.headers as Record<string, string>)["If-None-Match"]).toBeUndefined();
+    expect(await gh.request("t", path)).toEqual({ workflow_runs: [] });
+    expect((f.calls[1]!.init.headers as Record<string, string>)["If-None-Match"]).toBe('"v1"');
+    expect(gh.stats).toEqual({ requests: 2, notModified: 1 });
+    // content changes -> new ETag + body replace the cache
+    etag = '"v2"';
+    body = { workflow_runs: [{ id: 1 }] };
+    expect(await gh.request("t", path)).toEqual({ workflow_runs: [{ id: 1 }] });
+    expect(await gh.request("t", path)).toEqual({ workflow_runs: [{ id: 1 }] });
+    expect(gh.stats).toEqual({ requests: 4, notModified: 2 });
+  });
+
+  test("non-GET requests are never conditional or cached; responses without ETag aren't cached", async () => {
+    const f = new FakeFetch()
+      .on("POST", /jit/, () => jsonRes({ encoded_jit_config: "x" }, 201, { etag: '"p"' }))
+      .on("GET", /noetag/, () => jsonRes({ a: 1 }));
+    const gh = new GitHub(f.fn, "https://api");
+    await gh.request("t", "/jit", { method: "POST", body: "{}" });
+    await gh.request("t", "/jit", { method: "POST", body: "{}" });
+    await gh.request("t", "/noetag");
+    await gh.request("t", "/noetag");
+    for (const c of f.calls) expect((c.init.headers as Record<string, string>)["If-None-Match"]).toBeUndefined();
+  });
+
+  test("a 304 for a path we have no cache for is an error, and the cache is bounded (LRU)", async () => {
+    let n = 0;
+    const f = new FakeFetch()
+      .on("GET", /\/stale/, () => new Response(null, { status: 304 }))
+      .on("GET", /\/p\//, (u) => jsonRes({ u }, 200, { etag: `"${++n}"` }));
+    const gh = new GitHub(f.fn, "https://api");
+    await expect(gh.request("t", "/stale")).rejects.toThrow("GitHub 304");
+    for (let i = 0; i <= 2000; i++) await gh.request("t", `/p/${i}`);
+    f.calls.length = 0;
+    await gh.request("t", "/p/0"); // evicted (oldest) -> unconditional
+    await gh.request("t", "/p/2000"); // still cached -> conditional
+    expect((f.calls[0]!.init.headers as Record<string, string>)["If-None-Match"]).toBeUndefined();
+    expect((f.calls[1]!.init.headers as Record<string, string>)["If-None-Match"]).toBe('"2001"');
+  });
+});
