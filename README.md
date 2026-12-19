@@ -1,4 +1,4 @@
-# Selfhosted-GH-Scaleable-Runner
+# GHAR — GitHub Auto Runner
 
 A self-hosted, **auto-scaling GitHub Actions runner orchestrator** with a web UI. It runs as one Docker container next to your Docker daemon and:
 

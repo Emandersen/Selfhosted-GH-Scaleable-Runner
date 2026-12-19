@@ -54,8 +54,8 @@ export function renderLogLines(lines: LogEntry[], filter: string | null): string
 
 export function renderAuth(setup: boolean, error = ""): string {
   return `<form data-form="${setup ? "setup" : "login"}" class="auth">
-      <div class="brand">GHR</div>
-      <p class="note">${setup ? "first boot — choose an admin password (min 8 chars)" : "self-hosted runner orchestrator"}</p>
+      <div class="brand">GHAR</div>
+      <p class="note">${setup ? "first boot — choose an admin password (min 8 chars)" : "github auto runner"}</p>
       <div class="form" style="padding:0;border:0">${field("password", `<input name="password" type="password" required minlength="${setup ? 8 : 1}" autofocus>`)}</div>
       ${error ? `<p class="err" data-error>${h(error)}</p>` : ""}
       <button class="btn pri">${setup ? "save & continue" : "sign in"}</button>
@@ -64,7 +64,7 @@ export function renderAuth(setup: boolean, error = ""): string {
 
 export function renderShell(tab: Tab, body: string, flash: string, meta = ""): string {
   return `<header class="bar">
-      <span class="brand">GHR ▸</span>
+      <span class="brand">GHAR ▸</span>
       <nav class="tabs">${TABS.map(([id, label]) => `<button data-action="tab" data-tab="${id}" class="tab${id === tab ? " on" : ""}">${label}</button>`).join("")}</nav>
       <span class="meta">${meta}<button data-action="logout" class="tab">logout</button></span>
     </header>

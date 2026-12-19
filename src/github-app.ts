@@ -34,7 +34,7 @@ export const APP_PERMISSIONS = {
 export function appManifest(baseUrl: string, webhooks: boolean): Record<string, unknown> {
   const base = baseUrl.replace(/\/+$/, "");
   return {
-    name: `ghr-autoscale-${new URL(base).hostname.replace(/[^a-z0-9-]/gi, "-")}`.slice(0, 34),
+    name: `ghar-${new URL(base).hostname.replace(/[^a-z0-9-]/gi, "-")}`.slice(0, 34),
     url: base,
     redirect_url: `${base}/api/github-app/callback`,
     setup_url: `${base}/api/github-app/setup`,
