@@ -1,0 +1,15 @@
+name: GHAAR smoke test
+# Manually triggered check that a GHAAR runner picks up and completes a job.
+on:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: [self-hosted-autoscale]
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          echo "runner: $RUNNER_NAME"
+          uname -a
+          ls -la
+          docker version --format '{{.Client.Version}}' || true
