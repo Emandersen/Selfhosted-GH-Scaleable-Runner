@@ -107,6 +107,17 @@ describe("Watcher", () => {
     c.setAccept(true);
     await c.w.tick();
     expect(c.jobIds).toEqual([1, 1]);
+  });  test("healthy webhooks relax polling to a 30s safety net; it reverts after an hour without deliveries", () => {
+    const c = setup();
+    expect(c.w.pollSeconds()).toBe(3);
+    c.w.webhookReceived();
+    expect(c.w.webhooksHealthy()).toBe(true);
+    expect(c.w.pollSeconds()).toBe(30);
+    c.store.updateSettings({ pollInterval: 60 });
+    expect(c.w.pollSeconds()).toBe(60); // never faster than configured
+    c.advance(61 * 60 * 1000);
+    expect(c.w.webhooksHealthy()).toBe(false);
+    expect(c.w.status()).toMatchObject({ pollSeconds: 60, webhook: { count: 1, healthy: false } });
   });  test("stops dispatching for a target once capacity is refused", async () => {
     const c = setup();
     c.setAccept(false);

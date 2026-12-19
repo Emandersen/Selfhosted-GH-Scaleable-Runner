@@ -132,15 +132,28 @@ Set these in `.env`. Starred values are only defaults: you can change them later
 Per-target options (in the UI): profile, concurrency cap (limited by `GLOBAL_MAX_RUNNERS`), `MIN_WARM_RUNNERS`, and enable/disable.
 Per-profile options: image, extra labels, `RUNNER_ENTRYPOINT`, extra `docker run` flags, `MIN_STANDBY_RUNNERS`, `MAX_JOB_MINUTES`, and `AUTO_COMMIT_CACHE`.
 
-### Webhook (optional, sub-second dispatch)
+### Webhooks (optional: instant pickup, less polling)
 
-If the UI is reachable from GitHub (for example through a Cloudflare Tunnel), set a webhook secret under **Settings**. Then add a webhook on the repo or org:
+By default GHAAR **polls** GitHub. Polls use ETag conditional requests, so a quiet repo costs almost nothing: GitHub answers `304 Not Modified`, which doesn't count against the rate limit. The top bar shows billed requests per hour and the share of free polls.
 
-- Payload URL: `https://<your-host>/api/webhooks/github`
-- Content type: `application/json`, with the same secret
-- Events: **Workflow jobs**
+With a webhook, **GitHub calls GHAAR** the moment a job is queued. This works for private repos too; every delivery is signed and verified. The only requirement is that GitHub can reach GHAAR's URL, for example through a tunnel:
 
-Polling keeps running as a fallback.
+```bash
+cloudflared tunnel --url http://localhost:8080    # prints https://<random>.trycloudflare.com
+# or
+tailscale funnel 8080
+```
+
+**With the GitHub App** (no manual setup needed):
+
+1. Go to **repos & orgs → webhooks**, paste the public URL, and click **save to github**. GHAAR updates the app's webhook URL through the API.
+2. Click **resend last delivery** and check that the status shows `receiving`.
+
+Apps created by GHAAR subscribe to `workflow_job` automatically. If the panel warns that the app isn't subscribed (apps made by older versions), follow its link and tick **Workflow job**. Installation changes (repos added or removed on GitHub) arrive as webhooks too and sync targets immediately.
+
+While deliveries keep arriving, polling relaxes to a 30-second safety net. If no delivery arrives for an hour, polling returns to `POLL_INTERVAL` automatically.
+
+**With PATs:** add a repo or org webhook by hand. Use payload URL `https://<public-host>/api/webhooks/github`, content type `application/json`, the secret from **Settings**, and the **Workflow jobs** event.
 
 ---
 

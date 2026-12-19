@@ -226,3 +226,21 @@ describe("conditional requests (ETag)", () => {
     expect((f.calls[1]!.init.headers as Record<string, string>)["If-None-Match"]).toBe('"2001"');
   });
 });
+
+describe("requestsLastHour", () => {
+  test("counts billed requests in a rolling hour, excluding free 304s", async () => {
+    const clock = { now: 0 };
+    let n = 0;
+    const f = new FakeFetch().on("GET", /x/, (_u, i) =>
+      (i.headers as Record<string, string>)["If-None-Match"] ? new Response(null, { status: 304 }) : jsonRes({}, 200, { etag: `"${++n}"` }),
+    );
+    const gh = new GitHub(f.fn, "https://api", () => clock.now);
+    await gh.request("t", "/x");
+    await gh.request("t", "/x"); // 304, free
+    clock.now = 30 * 60_000;
+    await gh.request("t", "/x2");
+    expect(gh.requestsLastHour()).toBe(2);
+    clock.now = 61 * 60_000;
+    expect(gh.requestsLastHour()).toBe(1);
+  });
+});

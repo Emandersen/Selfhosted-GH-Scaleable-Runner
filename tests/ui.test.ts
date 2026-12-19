@@ -11,6 +11,7 @@ import {
   renderJobs,
   renderLogLines,
   renderGitHubApp,
+  renderWebhook,
   renderMeta,
   parseHash,
   renderProfiles,
@@ -103,12 +104,14 @@ describe("pure helpers", () => {
     expect(sh).toContain("META");
     expect(sh).toContain('class="tab on">history');
     expect(renderMeta(status())).toContain("polling");
-    expect(renderMeta(status())).toContain("api <span class=\"hi\">?</span>");
+    expect(renderMeta(status())).toContain('title="rate limit not known yet">api <span class="hi">0 req/h</span>');
     const low = renderMeta(status({ draining: true, watcher: { running: true, rate: { remaining: 10, limit: 5000 } } }));
     expect(low).toContain("draining");
-    expect(low).toContain('class="warn">10/5000');
+    expect(low).toContain('class="warn">0 req/h');
     expect(renderMeta(status({ watcher: { running: false, rate: { remaining: 4000, limit: 5000 } } }))).toContain("paused");
-    expect(renderMeta(status({ watcher: { running: true, rate: { remaining: 4000, limit: 5000 } } }))).toContain('class="hi">4000/5000');
+    const ok = renderMeta(status({ watcher: { running: true, rate: { remaining: 4000, limit: 5000 }, api: { requests: 50, notModified: 0, lastHour: 42 } } }));
+    expect(ok).toContain('title="4000/5000 requests left this hour"');
+    expect(ok).toContain('class="hi">42 req/h');
     expect(renderMeta(status({ watcher: { running: true, rate: { remaining: 4000, limit: 5000 }, api: { requests: 10, notModified: 9 } } }))).toContain("90% free");
     expect(renderMeta(status({ watcher: { running: true, rate: { remaining: 4000, limit: 5000 }, api: { requests: 0, notModified: 0 } } }))).not.toContain("free");
   });
@@ -176,6 +179,34 @@ describe("pure helpers", () => {
     expect(on).toContain(">user<");
     expect(on).toContain("boom");
     expect(renderGitHubApp({ configured: true, slug: "s", htmlUrl: "", installUrl: "", error: null, installations: [] })).toContain("not installed anywhere yet");
+  });
+
+  test("renderWebhook: healthy/unhealthy, unsubscribed warning, deliveries", () => {
+    const base = { configured: true, slug: "s", htmlUrl: "", installUrl: "", settingsUrl: "https://gh/settings/apps/s/permissions", error: null, installations: [] };
+    expect(renderWebhook({ ...base, webhook: null }, NOW)).toBe("");
+    const off = renderWebhook({ ...base, webhook: { enabled: false, url: "http://localhost:8080/api/webhooks/github", subscribed: false, deliveries: [], lastAt: null, count: 0, healthy: false, pollSeconds: 3 } }, NOW);
+    expect(off).toContain("not receiving");
+    expect(off).toContain("polling every 3s instead");
+    expect(off).toContain('href="https://gh/settings/apps/s/permissions"');
+    expect(off).toContain('name="publicUrl" required value="http://localhost:8080"');
+    expect(off).toContain("no deliveries yet");
+    expect(off).toContain('created without a webhook. <a href="https://gh/settings/apps/s"');
+    expect(renderWebhook({ ...base, webhook: { error: "boom" } }, NOW)).toContain("couldn't read webhook status: boom");
+    const on = renderWebhook({
+      ...base,
+      webhook: {
+        enabled: true, url: "https://x.io/api/webhooks/github", subscribed: true, lastAt: NOW - 60_000, count: 4, healthy: true, pollSeconds: 30,
+        deliveries: [{ id: 1, event: "workflow_job.queued", status: 200, at: NOW - 60_000 }, { id: 2, event: "ping", status: 0, at: NOW - 120_000 }, { id: 3, event: "ping", status: 502, at: NOW }],
+      },
+    }, NOW);
+    expect(on).toContain("receiving");
+    expect(on).toContain("polling relaxed to every 30s");
+    expect(on).not.toContain("isn't subscribed");
+    expect(on).not.toContain("created without a webhook");
+    expect(on).toContain('class="ok">200');
+    expect(on).toContain('class="err">no response');
+    expect(on).toContain('class="err">502');
+    expect(renderGitHubApp({ ...base, webhook: { url: "u", subscribed: true, deliveries: [], lastAt: null, count: 0, healthy: false, pollSeconds: 3 } })).toContain("webhooks");
   });
 
   test("renderTargets variants", () => {
@@ -600,11 +631,10 @@ describe("App", () => {
       submitted.push({ method: this.method, action: this.action, manifest: this.querySelector("input").value, name: this.querySelector("input").name });
     };
     try {
-      H.on("POST /api/github-app/manifest", (b: any) => ({ body: { action: "https://gh/settings/apps/new?state=s", manifest: JSON.stringify({ seen: b }) } }));
       (H.q('input[name="owner"]') as HTMLInputElement).value = "acme";
-      (H.q('input[name="webhooks"]') as HTMLInputElement).checked = true;
+      H.on("POST /api/github-app/manifest", (b: any) => ({ body: { action: "https://gh/settings/apps/new?state=s", manifest: JSON.stringify({ seen: b }) } }));
       await H.submit('[data-form="github-app"]');
-      expect(submitted).toEqual([{ method: "post", action: "https://gh/settings/apps/new?state=s", name: "manifest", manifest: JSON.stringify({ seen: { baseUrl: "http://localhost", owner: "acme", webhooks: true } }) }]);
+      expect(submitted).toEqual([{ method: "post", action: "https://gh/settings/apps/new?state=s", name: "manifest", manifest: JSON.stringify({ seen: { baseUrl: "http://localhost", owner: "acme" } }) }]);
       H.on("POST /api/github-app/manifest", () => ({ status: 400, body: { error: "baseUrl must be an absolute URL" } }));
       await H.submit('[data-form="github-app"]');
       expect(H.q("[data-flash]").textContent).toBe("baseUrl must be an absolute URL");
@@ -612,6 +642,24 @@ describe("App", () => {
     } finally {
       proto.submit = orig;
     }
+  });  test("webhooks: save public URL to GitHub and resend last delivery", async () => {
+    const connected = {
+      configured: true, slug: "s", htmlUrl: "https://gh/apps/s", installUrl: "i", settingsUrl: "p", error: null, installations: [],
+      webhook: { url: "http://localhost:8080/api/webhooks/github", subscribed: true, deliveries: [], lastAt: null, count: 0, healthy: false, pollSeconds: 3 },
+    };
+    H.authed()
+      .on("GET /api/github-app", connected)
+      .on("POST /api/github-app/webhook", (b: any) => ({ body: { url: `${b.publicUrl}/api/webhooks/github` } }))
+      .on("POST /api/github-app/webhook/test", { ok: true });
+    await H.app.boot();
+    await H.click('[data-tab="targets"]');
+    (H.q('input[name="publicUrl"]') as HTMLInputElement).value = "https://t.trycloudflare.com";
+    await H.submit('[data-form="webhook-url"]');
+    expect(H.last("/api/github-app/webhook")!.body).toEqual({ publicUrl: "https://t.trycloudflare.com" });
+    expect(H.app.flash).toBe("Webhook URL saved on GitHub.");
+    await H.click('[data-action="webhook-test"]');
+    expect(H.last("/api/github-app/webhook/test")).toBeTruthy();
+    expect(H.app.flash).toContain("resend the last delivery");
   });  test("unknown action and unknown form are ignored", async () => {
     H.authed();
     await H.app.boot();

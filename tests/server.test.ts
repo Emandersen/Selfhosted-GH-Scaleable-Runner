@@ -300,7 +300,10 @@ describe("server", () => {
     expect((await send(payload("queued", []), null)).status).toBe(404);
     c.store.updateSettings({ webhookSecret: "whsec" });
     expect((await send(payload("queued", []), "sha256=bad")).status).toBe(401);
-    expect((await send("{}", sign("{}"), "ping")).body).toEqual({ ignored: true });
+    expect(c.watcher.status().webhook).toEqual({ lastAt: null, count: 0, healthy: false });
+    expect((await send("{}", sign("{}"), "ping")).body).toEqual({ ok: true });
+    expect(c.watcher.status().webhook).toMatchObject({ count: 1, healthy: true });
+    expect((await send("{}", sign("{}"), "issues")).body).toEqual({ ignored: true });
     expect((await send(payload("completed", ["self-hosted-autoscale"]), sign(payload("completed", ["self-hosted-autoscale"])))).body).toEqual({ ignored: true });
     expect((await send(payload("queued", ["ubuntu-latest"]), sign(payload("queued", ["ubuntu-latest"])))).body).toEqual({ ignored: true });
     expect((await send(JSON.stringify({ action: "queued" }), sign(JSON.stringify({ action: "queued" })))).body).toEqual({ ignored: true });
@@ -356,7 +359,7 @@ describe("GitHub App routes", () => {
 
     expect((await c.j("GET", "/api/github-app/callback?code=c&state=wrong")).status).toBe(400);
     c.fetch.on("POST", /app-manifests\/c1\/conversions/, () =>
-      jsonRes({ id: 1, slug: "ghr-x", client_id: "Iv1", pem: PEM, html_url: "https://gh/apps/ghr-x", webhook_secret: "whsec" }, 201),
+      jsonRes({ id: 1, slug: "ghr-x", client_id: "Iv1", pem: PEM, html_url: "https://gh/apps/ghr-x", webhook_secret: "whsec", owner: { login: "me", type: "User" } }, 201),
     );
     const cb = await c.call("GET", `/api/github-app/callback?code=c1&state=${state}`);
     expect(cb.status).toBe(302);
@@ -367,6 +370,9 @@ describe("GitHub App routes", () => {
     expect((await c.j("GET", `/api/github-app/callback?code=c1&state=${state}`)).status).toBe(400);
 
     let installs: unknown = [{ id: 3, account: { login: "acme", type: "Organization" }, repository_selection: "all" }];
+    c.fetch.on("GET", /\/app$/, () => jsonRes({ events: ["workflow_job"] }));
+    c.fetch.on("GET", /\/app\/hook\/config$/, () => jsonRes({ url: "http://192.168.1.5:8080/api/webhooks/github" }));
+    c.fetch.on("GET", /\/app\/hook\/deliveries/, () => jsonRes([]));
     c.fetch.on("GET", /\/app\/installations/, () => (installs === "fail" ? jsonRes({ message: "nope" }, 500) : jsonRes(installs)));
     const setupRes = await c.call("GET", "/api/github-app/setup?installation_id=3&setup_action=install");
     expect(setupRes.headers.get("location")).toBe("/#targets:synced:1");
@@ -410,5 +416,91 @@ describe("GitHub App routes", () => {
     const bad = c.store.upsertAppCredential("GitHub App · gone", 4);
     c.fetch.on("POST", /installations\/4\/access_tokens/, () => jsonRes({}, 404));
     expect((await c.j("POST", "/api/targets/test-token", { kind: "org", name: "gone", credentialId: bad })).status).toBe(400);
+  });
+});
+
+describe("GitHub App webhooks", () => {
+  const PEM = (() => {
+    const { generateKeyPairSync } = require("node:crypto") as typeof import("node:crypto");
+    return generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+  })();
+  const sign = (b: string) => `sha256=${hmacSha256Hex("whsec", b)}`;
+
+  test("installation events re-sync targets immediately; sync failures are logged", async () => {
+    const c = setup();
+    c.store.updateSettings({ webhookSecret: "whsec" });
+    c.store.setGitHubApp({ id: 1, slug: "s", clientId: "c", pem: PEM, htmlUrl: "https://gh/apps/s" });
+    c.fetch.on("GET", /\/app\/installations/, () => jsonRes([{ id: 3, account: { login: "acme", type: "Organization" }, repository_selection: "all" }]));
+    for (const event of ["installation", "installation_repositories"]) {
+      const r = await c.j("POST", "/api/webhooks/github", "{}", { "x-github-event": event, "x-hub-signature-256": sign("{}") });
+      expect(r.body).toEqual({ syncing: true });
+    }
+    await until(() => c.store.listTargets().length === 1);
+    c.store.clearGitHubApp();
+    await c.j("POST", "/api/webhooks/github", "{}", { "x-github-event": "installation", "x-hub-signature-256": sign("{}") });
+    await until(() => c.logs.recent().some((l) => l.line.includes("GitHub App sync after installation failed: no GitHub App is connected")));
+  });
+
+  test("status shows hook health; public URL and test endpoints", async () => {
+    const c = setup();
+    await c.login();
+    expect((await c.j("POST", "/api/github-app/webhook", { publicUrl: "https://x" })).status).toBe(400);
+    expect((await c.j("POST", "/api/github-app/webhook/test", {})).status).toBe(400);
+    c.store.setGitHubApp({ id: 1, slug: "s", clientId: "c", pem: PEM, htmlUrl: "https://gh/apps/s", owner: { login: "acme", type: "Organization" } });
+    let hookUrl = "http://localhost:8080/api/webhooks/github";
+    let deliveries: unknown[] = [];
+    c.fetch.on("GET", /\/app\/installations/, () => jsonRes([]));
+    c.fetch.on("GET", /\/app$/, () => jsonRes({ events: [] }));
+    c.fetch.on("GET", /\/app\/hook\/config$/, () => jsonRes({ url: hookUrl }));
+    c.fetch.on("GET", /\/app\/hook\/deliveries/, () => jsonRes(deliveries));
+    c.fetch.on("PATCH", /\/app\/hook\/config$/, (_u, init) => {
+      hookUrl = JSON.parse(String(init.body)).url;
+      return jsonRes({ url: hookUrl });
+    });
+    const redelivered: string[] = [];
+    c.fetch.on("POST", /\/app\/hook\/deliveries\/\d+\/attempts$/, (u) => (redelivered.push(u), jsonRes({}, 202)));
+
+    const st = (await c.j("GET", "/api/github-app")).body;
+    expect(st.settingsUrl).toBe("https://gh/organizations/acme/settings/apps/s/permissions");
+    expect(st.webhook).toEqual({ enabled: true, url: hookUrl, subscribed: false, deliveries: [], lastAt: null, count: 0, healthy: false, pollSeconds: 3 });
+
+    expect((await c.j("POST", "/api/github-app/webhook", { publicUrl: "nope" })).status).toBe(400);
+    expect((await c.j("POST", "/api/github-app/webhook", { publicUrl: "https://ghaar.example.com/ignored/path" })).body).toEqual({
+      url: "https://ghaar.example.com/api/webhooks/github",
+    });
+    expect((await c.j("POST", "/api/github-app/webhook/test", {})).body.error).toContain("no deliveries to resend yet");
+    deliveries = [{ id: 77, event: "workflow_job", action: "queued", status_code: 502, delivered_at: "2026-01-01T00:00:00Z", redelivery: false }];
+    expect((await c.j("POST", "/api/github-app/webhook/test", {})).body).toEqual({ ok: true });
+    expect(redelivered).toEqual(["https://api/app/hook/deliveries/77/attempts"]);
+    const st2 = (await c.j("GET", "/api/github-app")).body;
+    expect(st2.webhook.deliveries).toEqual([{ id: 77, event: "workflow_job.queued", status: 502, at: Date.parse("2026-01-01T00:00:00Z") }]);
+    c.fetch.on("PATCH", /\/app\/hook\/config$/, () => jsonRes({ message: "nope" }, 422));
+    expect((await c.j("POST", "/api/github-app/webhook", { publicUrl: "https://y" })).status).toBe(502);
+  });
+});
+
+describe("GitHub App without a webhook (created before webhooks were default)", () => {
+  const PEM = (() => {
+    const { generateKeyPairSync } = require("node:crypto") as typeof import("node:crypto");
+    return generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+  })();
+
+  test("hook endpoints answering 404 show as 'not enabled' and never hide installations; other hook errors are isolated", async () => {
+    const c = setup();
+    await c.login();
+    c.store.setGitHubApp({ id: 1, slug: "s", clientId: "c", pem: PEM, htmlUrl: "https://gh/apps/s" });
+    c.fetch.on("GET", /\/app\/installations/, () => jsonRes([{ id: 3, account: { login: "me", type: "User" }, repository_selection: "selected" }]));
+    c.fetch.on("GET", /\/app$/, () => jsonRes({ events: [] }));
+    c.fetch.on("GET", /\/app\/hook\/config$/, () => jsonRes({ message: "Not Found" }, 404));
+    c.fetch.on("GET", /\/app\/hook\/deliveries/, () => jsonRes({ message: "Not Found" }, 404));
+    const st = (await c.j("GET", "/api/github-app")).body;
+    expect(st.error).toBeNull();
+    expect(st.installations).toHaveLength(1);
+    expect(st.webhook).toMatchObject({ enabled: false, url: "", deliveries: [], subscribed: false });
+
+    c.fetch.on("GET", /\/app\/hook\/deliveries/, () => jsonRes({ message: "boom" }, 500));
+    const st2 = (await c.j("GET", "/api/github-app")).body;
+    expect(st2.installations).toHaveLength(1);
+    expect(st2.webhook.error).toContain("GitHub 500");
   });
 });

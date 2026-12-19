@@ -1,6 +1,6 @@
 import { createSign } from "node:crypto";
 import type { Store } from "./db.ts";
-import type { FetchFn, GitHub } from "./github.ts";
+import { GitHubError, type FetchFn, type GitHub } from "./github.ts";
 
 /** A GitHub App created through the manifest flow; stored encrypted. */
 export interface AppConfig {
@@ -9,6 +9,8 @@ export interface AppConfig {
   clientId: string;
   pem: string;
   htmlUrl: string;
+  /** Account that owns the app (for the settings link); absent on apps saved by older versions. */
+  owner?: { login: string; type: string };
 }
 
 export interface Installation {
@@ -16,6 +18,15 @@ export interface Installation {
   account: string;
   type: "User" | "Organization";
   selection: "all" | "selected";
+}
+
+export interface HookStatus {
+  /** The app has a webhook configured at all (apps created without one return 404). */
+  enabled: boolean;
+  url: string;
+  /** App is subscribed to workflow_job events (apps made before webhooks were default may not be). */
+  subscribed: boolean;
+  deliveries: { id: number; event: string; status: number; at: number }[];
 }
 
 export interface SyncResult {
@@ -31,7 +42,8 @@ export const APP_PERMISSIONS = {
   metadata: "read",
 };
 
-export function appManifest(baseUrl: string, webhooks: boolean): Record<string, unknown> {
+/** Webhooks are always on: if GitHub can't reach this URL deliveries fail harmlessly and polling covers it. */
+export function appManifest(baseUrl: string): Record<string, unknown> {
   const base = baseUrl.replace(/\/+$/, "");
   return {
     name: `ghaar-${new URL(base).hostname.replace(/[^a-z0-9-]/gi, "-")}`.slice(0, 34),
@@ -41,9 +53,8 @@ export function appManifest(baseUrl: string, webhooks: boolean): Record<string, 
     setup_on_update: true,
     public: false,
     default_permissions: APP_PERMISSIONS,
-    ...(webhooks
-      ? { hook_attributes: { url: `${base}/api/webhooks/github`, active: true }, default_events: ["workflow_job"] }
-      : {}),
+    hook_attributes: { url: `${base}/api/webhooks/github`, active: true },
+    default_events: ["workflow_job"],
   };
 }
 
@@ -92,8 +103,10 @@ export class GitHubApp {
       headers: { Accept: "application/vnd.github+json", "User-Agent": "selfhosted-gh-scaleable-runner" },
     });
     if (!res.ok) throw new Error(`GitHub App creation failed: HTTP ${res.status}`);
-    const r = (await res.json()) as { id: number; slug: string; client_id: string; pem: string; html_url: string; webhook_secret: string | null };
-    const cfg: AppConfig = { id: r.id, slug: r.slug, clientId: r.client_id, pem: r.pem, htmlUrl: r.html_url };
+    const r = (await res.json()) as {
+      id: number; slug: string; client_id: string; pem: string; html_url: string; webhook_secret: string | null; owner: { login: string; type: string };
+    };
+    const cfg: AppConfig = { id: r.id, slug: r.slug, clientId: r.client_id, pem: r.pem, htmlUrl: r.html_url, owner: { login: r.owner.login, type: r.owner.type } };
     this.store.setGitHubApp(cfg);
     this.tokens.clear();
     return { ...cfg, webhookSecret: r.webhook_secret };
@@ -173,7 +186,47 @@ export class GitHubApp {
     return { installations, added };
   }
 
-  disconnect(): void {
+  /** GitHub page where the app's events/permissions are edited. */
+  settingsUrl(cfg: AppConfig): string {
+    const base = cfg.owner?.type === "Organization" ? `/organizations/${cfg.owner.login}/settings/apps` : "/settings/apps";
+    return `${this.web}${base}/${cfg.slug}/permissions`;
+  }
+
+  /** Webhook config, event subscription and recent deliveries, as GitHub sees them. */
+  async hookStatus(cfg: AppConfig): Promise<HookStatus> {
+    // Apps created without a webhook answer 404 on the hook endpoints; that is a state, not an error.
+    const orNull = <T,>(p: Promise<T>) => p.catch((e) => (e instanceof GitHubError && e.status === 404 ? null : Promise.reject(e)));
+    const [app, config, deliveries] = await Promise.all([
+      this.gh.request<{ events: string[] }>(this.jwt(cfg), "/app"),
+      orNull(this.gh.request<{ url: string }>(this.jwt(cfg), "/app/hook/config")),
+      orNull(this.gh.request<{ id: number; event: string; action: string | null; status_code: number; delivered_at: string; redelivery: boolean }[]>(this.jwt(cfg), "/app/hook/deliveries?per_page=10")),
+    ]);
+    return {
+      enabled: config !== null && !!config.url,
+      url: config?.url ?? "",
+      subscribed: app.events.includes("workflow_job"),
+      deliveries: (deliveries ?? []).map((x) => ({
+        id: x.id,
+        event: x.action ? `${x.event}.${x.action}` : x.event,
+        status: x.status_code,
+        at: Date.parse(x.delivered_at),
+      })),
+    };
+  }
+
+  /** Points the app's webhook at this orchestrator's public URL. */
+  async setHookUrl(cfg: AppConfig, baseUrl: string): Promise<string> {
+    const url = `${baseUrl.replace(/\/+$/, "")}/api/webhooks/github`;
+    await this.gh.request(this.jwt(cfg), "/app/hook/config", { method: "PATCH", body: JSON.stringify({ url, content_type: "json", insecure_ssl: "0" }) });
+    return url;
+  }
+
+  /** Re-sends the most recent delivery so the user can check that GitHub reaches us. */
+  async testHook(cfg: AppConfig): Promise<void> {
+    const recent = await this.gh.request<{ id: number }[]>(this.jwt(cfg), "/app/hook/deliveries?per_page=1");
+    if (!recent.length) throw new Error("GitHub has no deliveries to resend yet — queue a job or change the app's repo access to trigger one");
+    await this.gh.request(this.jwt(cfg), `/app/hook/deliveries/${recent[0]!.id}/attempts`, { method: "POST" });
+  }  disconnect(): void {
     this.store.clearGitHubApp();
     this.tokens.clear();
   }

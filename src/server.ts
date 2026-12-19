@@ -175,7 +175,18 @@ export function createHandler(d: ServerDeps) {
     const secret = store.getSettings().webhookSecret;
     if (!secret) throw new HttpError(404, "webhooks are not configured");
     if (!verifyGitHubSignature(secret, raw, req.headers.get("x-hub-signature-256"))) throw new HttpError(401, "bad signature");
-    if (req.headers.get("x-github-event") !== "workflow_job") return json({ ignored: true });
+    d.watcher.webhookReceived();
+    const event = req.headers.get("x-github-event");
+    if (event === "ping") return json({ ok: true });
+    if (event === "installation" || event === "installation_repositories") {
+      // Repo access changed on GitHub: mirror it into targets right away.
+      void d.app
+        .sync()
+        .then(() => orch.reconcile())
+        .catch((e: Error) => d.logs.publish("orchestrator", `[ghr] error: GitHub App sync after ${event} failed: ${e.message}`));
+      return json({ syncing: true });
+    }
+    if (event !== "workflow_job") return json({ ignored: true });
     const ev = JSON.parse(raw) as { action: string; workflow_job?: { labels: string[] }; repository?: { full_name: string } };
     if (ev.action !== "queued" || !ev.workflow_job?.labels.includes(AUTOSCALE_LABEL)) return json({ ignored: true });
     const repo = ev.repository?.full_name ?? "";
@@ -342,15 +353,20 @@ export function createHandler(d: ServerDeps) {
       const host = req.headers.get("x-forwarded-host") ?? url.host;
       const base = { suggestedBaseUrl: `${proto}://${host}` };
       if (!cfg) return json({ ...base, configured: false });
-      const info = { ...base, configured: true, slug: cfg.slug, htmlUrl: cfg.htmlUrl, installUrl: d.app.installUrl(cfg) };
+      const info = { ...base, configured: true, slug: cfg.slug, htmlUrl: cfg.htmlUrl, installUrl: d.app.installUrl(cfg), settingsUrl: d.app.settingsUrl(cfg) };
+      const received = d.watcher.status().webhook;
       try {
-        return json({ ...info, installations: await d.app.listInstallations(cfg), error: null });
+        const [installations, hook] = await Promise.all([
+          d.app.listInstallations(cfg),
+          d.app.hookStatus(cfg).catch((e: Error) => ({ error: e.message })),
+        ]);
+        return json({ ...info, installations, webhook: { ...hook, ...received, pollSeconds: d.watcher.pollSeconds() }, error: null });
       } catch (e) {
-        return json({ ...info, installations: [], error: (e as Error).message });
+        return json({ ...info, installations: [], webhook: null, error: (e as Error).message });
       }
     }
     if (path === "/api/github-app/manifest" && method === "POST") {
-      const b = await body<{ baseUrl?: string; owner?: string; webhooks?: boolean }>(req);
+      const b = await body<{ baseUrl?: string; owner?: string }>(req);
       let baseUrl: string;
       try {
         baseUrl = new URL(String(b.baseUrl ?? "")).origin;
@@ -361,7 +377,7 @@ export function createHandler(d: ServerDeps) {
       if (owner && !TARGET_RE.org.test(owner)) throw new HttpError(400, "invalid org name");
       const state = randomId(16);
       store.setRaw("githubAppState", `${state}:${Date.now() + 3_600_000}`);
-      return json({ action: d.app.manifestUrl(owner, state), manifest: JSON.stringify(appManifest(baseUrl, b.webhooks === true)) });
+      return json({ action: d.app.manifestUrl(owner, state), manifest: JSON.stringify(appManifest(baseUrl)) });
     }
     if (path === "/api/github-app/callback" && method === "GET") {
       const [state, exp] = (store.getRaw("githubAppState") ?? ":0").split(":");
@@ -389,6 +405,32 @@ export function createHandler(d: ServerDeps) {
       } catch (e) {
         throw new HttpError(400, (e as Error).message);
       }
+    }
+    if (path === "/api/github-app/webhook" && method === "POST") {
+      const cfg = d.app.config();
+      if (!cfg) throw new HttpError(400, "no GitHub App is connected");
+      const b = await body<{ publicUrl?: string }>(req);
+      let publicUrl: string;
+      try {
+        publicUrl = new URL(String(b.publicUrl ?? "")).origin;
+      } catch {
+        throw new HttpError(400, "publicUrl must be an absolute URL");
+      }
+      try {
+        return json({ url: await d.app.setHookUrl(cfg, publicUrl) });
+      } catch (e) {
+        throw new HttpError(502, (e as Error).message);
+      }
+    }
+    if (path === "/api/github-app/webhook/test" && method === "POST") {
+      const cfg = d.app.config();
+      if (!cfg) throw new HttpError(400, "no GitHub App is connected");
+      try {
+        await d.app.testHook(cfg);
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+      return json({ ok: true });
     }
     if (path === "/api/github-app" && method === "DELETE") {
       d.app.disconnect();

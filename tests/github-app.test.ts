@@ -24,8 +24,8 @@ function setup(opts: { configured?: boolean } = {}) {
 const decode = (s: string) => JSON.parse(Buffer.from(s, "base64url").toString());
 
 describe("appManifest", () => {
-  test("points GitHub back at this orchestrator; webhooks optional", () => {
-    const m = appManifest("https://ghr.example.com/", false);
+  test("points GitHub back at this orchestrator and always subscribes to workflow_job", () => {
+    const m = appManifest("https://ghr.example.com/");
     expect(m).toMatchObject({
       url: "https://ghr.example.com",
       redirect_url: "https://ghr.example.com/api/github-app/callback",
@@ -33,13 +33,11 @@ describe("appManifest", () => {
       setup_on_update: true,
       public: false,
       default_permissions: APP_PERMISSIONS,
+      hook_attributes: { url: "https://ghr.example.com/api/webhooks/github", active: true },
+      default_events: ["workflow_job"],
     });
     expect(m.name).toBe("ghaar-ghr-example-com");
-    expect(m.hook_attributes).toBeUndefined();
-    const w = appManifest("http://localhost:8080", true);
-    expect(w.hook_attributes).toEqual({ url: "http://localhost:8080/api/webhooks/github", active: true });
-    expect(w.default_events).toEqual(["workflow_job"]);
-    expect(String(appManifest(`https://${"a".repeat(60)}.io`, false).name).length).toBe(34);
+    expect(String(appManifest(`https://${"a".repeat(60)}.io`).name).length).toBe(34);
   });
 });
 
@@ -69,11 +67,13 @@ describe("GitHubApp", () => {
     expect(app.config()).toBeNull();
     f.on("POST", /app-manifests\/good\/conversions$/, (_u, init) => {
       expect((init.headers as Record<string, string>).Authorization).toBeUndefined();
-      return jsonRes({ id: 7, slug: "s", client_id: "c", pem: PEM, html_url: "https://gh/apps/s", webhook_secret: "whs" }, 201);
+      return jsonRes({ id: 7, slug: "s", client_id: "c", pem: PEM, html_url: "https://gh/apps/s", webhook_secret: "whs", owner: { login: "me", type: "User" } }, 201);
     });
     f.on("POST", /app-manifests\/bad\/conversions$/, () => jsonRes({}, 404));
     const r = await app.convert("good");
-    expect(r).toMatchObject({ id: 7, slug: "s", clientId: "c", htmlUrl: "https://gh/apps/s", webhookSecret: "whs" });
+    expect(r).toMatchObject({ id: 7, slug: "s", clientId: "c", htmlUrl: "https://gh/apps/s", webhookSecret: "whs", owner: { login: "me", type: "User" } });
+    expect(app.settingsUrl(r)).toBe("https://gh/settings/apps/s/permissions");
+    expect(app.settingsUrl({ ...r, owner: undefined })).toBe("https://gh/settings/apps/s/permissions");
     expect(app.config()!.pem).toBe(PEM);
     expect(store.getRaw("githubApp")).not.toContain("PRIVATE KEY");
     await expect(app.convert("bad")).rejects.toThrow("GitHub App creation failed: HTTP 404");

@@ -36,6 +36,8 @@ export class GitHub {
   rate: RateLimit = { remaining: null, limit: null, resetAt: null };
   /** Request counters; `notModified` are 304s, which GitHub does not count against the rate limit. */
   stats = { requests: 0, notModified: 0 };
+  /** timestamps of billed (non-304) requests in the last hour */
+  private billed: number[] = [];
   /** path -> last ETag + body, for conditional GETs (insertion-ordered for LRU eviction). */
   private etags = new Map<string, { etag: string; body: unknown }>();
   private orgRepos = new Map<string, { at: number; repos: string[] }>();
@@ -69,6 +71,7 @@ export class GitHub {
         resetAt: Number(res.headers.get("x-ratelimit-reset")) * 1000,
       };
     }
+    if (res.status !== 304) this.billed.push(this.now());
     if (res.status === 304 && cached) {
       this.stats.notModified++;
       // refresh LRU position
@@ -86,6 +89,13 @@ export class GitHub {
       if (this.etags.size > ETAG_CACHE_MAX) this.etags.delete(this.etags.keys().next().value!);
     }
     return body as T;
+  }
+
+  /** Billed API requests in the last 60 minutes (304s are free and excluded). */
+  requestsLastHour(): number {
+    const cutoff = this.now() - 3_600_000;
+    while (this.billed.length && this.billed[0]! < cutoff) this.billed.shift();
+    return this.billed.length;
   }
 
   async reposFor(target: Target, token: string): Promise<string[]> {

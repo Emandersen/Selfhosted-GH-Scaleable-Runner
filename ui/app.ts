@@ -79,7 +79,7 @@ export function renderMeta(s: Json): string {
   const rate = s.watcher.rate;
   const low = rate.remaining !== null && rate.remaining < rate.limit * 0.2;
   return `<span class="${polling ? "ok" : "warn"} dot">${s.draining ? "draining" : polling ? "polling" : "paused"}</span>
-    <span data-rate>api <span class="${low ? "warn" : "hi"}">${rate.remaining === null ? "?" : `${rate.remaining}/${rate.limit}`}</span>${api?.requests ? ` <span class="dim" title="polls answered 304 Not Modified (free)">· ${Math.round((api.notModified / api.requests) * 100)}% free</span>` : ""}</span>`;
+    <span data-rate title="${rate.remaining === null ? "rate limit not known yet" : `${rate.remaining}/${rate.limit} requests left this hour`}">api <span class="${low ? "warn" : "hi"}">${api?.lastHour ?? 0} req/h</span>${api?.requests ? ` <span class="dim" title="polls answered 304 Not Modified (free)">· ${Math.round((api.notModified / api.requests) * 100)}% free</span>` : ""}</span>`;
 }
 
 export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null, now: number): string {
@@ -141,14 +141,13 @@ export function renderProfiles(profiles: Json[], editing: Json | null): string {
 }
 
 /** GitHub App panel: one-click app creation, then GitHub's own install / repo-access screen. */
-export function renderGitHubApp(a: Json | null): string {
+export function renderGitHubApp(a: Json | null, now = Date.now()): string {
   if (!a) return `<p class="note">loading github app status…</p>`;
   if (!a.configured) {
     return `<form data-form="github-app" class="form">
       <div class="wide"><span class="hi">connect github</span> <span class="dim">— creates a private GitHub App for this orchestrator, then lets you pick which repos/orgs it can use. No PATs needed; tokens are short-lived and minted automatically.</span></div>
       ${field("orchestrator url", `<input name="baseUrl" required value="${h(a.suggestedBaseUrl)}">`, "where your browser reaches this UI; GitHub redirects back here")}
       ${field("app owner org", `<input name="owner" placeholder="(your personal account)">`, "optional: create the app under an organization")}
-      <label class="check"><input type="checkbox" name="webhooks"> deliver workflow_job webhooks (url must be reachable from GitHub)</label>
       <div class="wide row"><button class="btn pri">connect github ↗</button></div>
     </form>`;
   }
@@ -162,10 +161,33 @@ export function renderGitHubApp(a: Json | null): string {
       <button data-action="app-disconnect" class="btn bad">disconnect</button>
     </div>
     ${a.error ? `<p class="err">${h(a.error)}</p>` : ""}
-    ${table(["installed on", "type", "access"], rows, "not installed anywhere yet — use “install”")}`;
+    ${table(["installed on", "type", "access"], rows, "not installed anywhere yet — use “install”")}
+    ${renderWebhook(a, now)}`;
 }
 
-export function renderTargets(targets: Json[], profiles: Json[], creds: Json[], editing: Json | null, testResult: string, app: Json | null = null): string {
+/** Webhook health + public URL form for the connected GitHub App. */
+export function renderWebhook(a: Json, now: number): string {
+  const w = a.webhook;
+  if (!w) return "";
+  if (w.error) return `<h2>webhooks</h2><p class="err">couldn't read webhook status: ${h(w.error)}</p>`;
+  const general = String(a.settingsUrl).replace(/\/permissions$/, "");
+  const rows = (w.deliveries as Json[])
+    .map((x) => `<tr><td>${h(x.event)}</td><td class="${x.status >= 200 && x.status < 300 ? "ok" : "err"}">${x.status || "no response"}</td><td class="dim">${ago(x.at, now)}</td></tr>`)
+    .join("");
+  return `<h2>webhooks <span class="dim">· optional, instant job pickup</span></h2>
+    <p class="row">${
+      w.healthy
+        ? `<span class="ok dot">receiving</span><span class="dim">last delivery ${ago(w.lastAt, now)} · polling relaxed to every ${w.pollSeconds}s</span>`
+        : `<span class="warn dot">not receiving</span><span class="dim">polling every ${w.pollSeconds}s instead — fine on a LAN</span>`
+    }</p>
+    ${w.enabled ? "" : `<p class="warn">this app was created without a webhook. <a href="${h(general)}" target="_blank" rel="noopener">open the app's settings ↗</a>, tick <b>Active</b> under Webhook, enter any URL and save — then set the real public URL below.</p>`}
+    ${w.subscribed ? "" : `<p class="warn">this app isn't subscribed to job events. <a href="${h(a.settingsUrl)}" target="_blank" rel="noopener">tick “Workflow job” under subscribe to events ↗</a> and save.</p>`}
+    <form data-form="webhook-url" class="form">
+      ${field("public url", `<input name="publicUrl" required value="${h(String(w.url).replace(/\/api\/webhooks\/github$/, ""))}" placeholder="https://ghaar.example.com">`, "a URL GitHub can reach, e.g. from <code>cloudflared tunnel --url http://localhost:8080</code> or <code>tailscale funnel 8080</code>. Private repos work; GitHub signs every delivery.")}
+      <div class="wide row"><button class="btn pri">save to github</button><button type="button" data-action="webhook-test" class="btn">resend last delivery</button></div>
+    </form>
+    ${table(["event", "status", "when"], rows, "no deliveries yet")}`;
+}export function renderTargets(targets: Json[], profiles: Json[], creds: Json[], editing: Json | null, testResult: string, app: Json | null = null): string {
   const t = editing ?? {};
   const profName = (id: number) => profiles.find((p) => p.id === id)?.name ?? "?";
   const credName = (id: number | null) => creds.find((c) => c.id === id)?.name ?? null;
@@ -492,6 +514,8 @@ export class App {
           const r = await this.api("POST", "/api/github-app/sync", {});
           this.flash = `synced: ${r.added.length} new target(s)`;
         }, "");
+      case "webhook-test":
+        return this.run(() => this.api("POST", "/api/github-app/webhook/test", {}), "Asked GitHub to resend the last delivery — refresh in a few seconds.");
       case "app-disconnect":
         if (!this.d.confirm("Disconnect the GitHub App? Targets using it stop working until reconnected. (Delete the app itself on GitHub.)")) return;
         return this.run(() => this.api("DELETE", "/api/github-app", {}), "GitHub App disconnected.");
@@ -534,7 +558,7 @@ export class App {
       }
       case "github-app": {
         try {
-          const r = await this.api("POST", "/api/github-app/manifest", { baseUrl: f.baseUrl, owner: f.owner, webhooks: f.webhooks });
+          const r = await this.api("POST", "/api/github-app/manifest", { baseUrl: f.baseUrl, owner: f.owner });
           const post = document.createElement("form");
           post.method = "post";
           post.action = r.action;
@@ -551,6 +575,9 @@ export class App {
         }
         return;
       }
+      case "webhook-url":
+        (document.activeElement as HTMLElement | null)?.blur();
+        return this.run(() => this.api("POST", "/api/github-app/webhook", { publicUrl: f.publicUrl }), "Webhook URL saved on GitHub.");
       case "settings":
         (document.activeElement as HTMLElement | null)?.blur();
         return this.run(() => this.api("PUT", "/api/settings", f), "Settings saved.");

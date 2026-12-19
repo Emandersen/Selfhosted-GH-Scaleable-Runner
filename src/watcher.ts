@@ -8,6 +8,9 @@ import type { Target } from "./types.ts";
 
 const DISPATCH_TTL_MS = 10 * 60 * 1000;
 const MAX_DISPATCH_ATTEMPTS = 3;
+/** While webhooks arrive, polling is only a safety net. */
+const WEBHOOK_HEALTHY_MS = 60 * 60 * 1000;
+const SAFETY_NET_POLL_SEC = 30;
 
 /** Polling delay in ms; backs off as the remaining API budget shrinks. */
 export function nextDelay(baseSec: number, rate: RateLimit, now: number): number {
@@ -43,6 +46,8 @@ export class Watcher {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private ticking: Promise<void> | null = null;
   private now: () => number;
+  private webhookAt: number | null = null;
+  private webhookCount = 0;
 
   constructor(private d: WatcherDeps) {
     this.now = d.now ?? Date.now;
@@ -60,6 +65,22 @@ export class Watcher {
     this.d.logs.publish("orchestrator", `[ghr] runner for job ${jobId} exited before starting it; will retry`);
   }
 
+  webhookReceived(): void {
+    this.webhookAt = this.now();
+    this.webhookCount++;
+  }
+
+  /** A delivery arrived within the last hour, so GitHub can reach us. */
+  webhooksHealthy(): boolean {
+    return this.webhookAt !== null && this.now() - this.webhookAt < WEBHOOK_HEALTHY_MS;
+  }
+
+  /** Seconds between polls: the configured interval, relaxed to a safety net while webhooks are healthy. */
+  pollSeconds(): number {
+    const base = this.d.store.getSettings().pollInterval;
+    return this.webhooksHealthy() ? Math.max(base, SAFETY_NET_POLL_SEC) : base;
+  }
+
   start(): void {
     if (this.running) return;
     this.running = true;
@@ -75,7 +96,7 @@ export class Watcher {
   private schedule(ms: number): void {
     this.timer = setTimeout(async () => {
       await this.tick();
-      if (this.running) this.schedule(nextDelay(this.d.store.getSettings().pollInterval, this.d.gh.rate, this.now()));
+      if (this.running) this.schedule(nextDelay(this.pollSeconds(), this.d.gh.rate, this.now()));
     }, ms);
   }
 
@@ -149,7 +170,9 @@ export class Watcher {
       lastError: this.lastError,
       targetErrors: Object.fromEntries(this.targetErrors),
       rate: this.d.gh.rate,
-      api: this.d.gh.stats,
+      api: { ...this.d.gh.stats, lastHour: this.d.gh.requestsLastHour() },
+      webhook: { lastAt: this.webhookAt, count: this.webhookCount, healthy: this.webhooksHealthy() },
+      pollSeconds: this.pollSeconds(),
     };
   }
 }
