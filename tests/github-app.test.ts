@@ -34,7 +34,7 @@ describe("appManifest", () => {
       public: false,
       default_permissions: APP_PERMISSIONS,
     });
-    expect(m.name).toBe("ghar-ghr-example-com");
+    expect(m.name).toBe("ghaar-ghr-example-com");
     expect(m.hook_attributes).toBeUndefined();
     const w = appManifest("http://localhost:8080", true);
     expect(w.hook_attributes).toEqual({ url: "http://localhost:8080/api/webhooks/github", active: true });

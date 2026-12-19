@@ -408,7 +408,7 @@ export function createHandler(d: ServerDeps) {
     if (path === "/api/settings/test-alert" && method === "POST") {
       const s = store.getSettings();
       if (!s.discordWebhook && !s.ntfyUrl) throw new HttpError(400, "no alert destinations configured");
-      const errors = await sendAlert(s, d.fetch, { title: "Test alert", message: "GHAR (GitHub Auto Runner) alerts are working." });
+      const errors = await sendAlert(s, d.fetch, { title: "Test alert", message: "GHAAR (GitHub Automatic Actions Runner) alerts are working." });
       return json({ ok: errors.length === 0, errors });
     }
 
