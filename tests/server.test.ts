@@ -8,7 +8,8 @@ import { LogBus } from "../src/logs.ts";
 import { Orchestrator } from "../src/orchestrator.ts";
 import { createHandler, parseCookies, parseProfileInput } from "../src/server.ts";
 import { Watcher } from "../src/watcher.ts";
-import { FakeExec, FakeFetch, jsonRes, seedRunnerDist, testConfig, testStore, until } from "./helpers.ts";
+import { FakeExec, FakeFetch, jsonRes, pat, seedRunnerDist, testConfig, testStore, until } from "./helpers.ts";
+import { GitHubApp, Tokens } from "../src/github-app.ts";
 
 const HOOKS = new URL("../hooks", import.meta.url).pathname;
 
@@ -24,9 +25,11 @@ function setup() {
   const logs = new LogBus();
   const docker = new Docker(exec);
   const gh = new GitHub(fetch.fn, "https://api");
-  const orch = new Orchestrator({ cfg, store, docker, gh, logs, exec, fetch: fetch.fn, alert: async () => {} });
-  const watcher = new Watcher({ store, gh, orch, logs, alert: async () => {} });
-  const handle = createHandler({ cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetch.fn, indexHtml: "<html>ui</html>", appJs: "console.log(1)" });
+  const app = new GitHubApp(store, gh, fetch.fn, Date.now, "https://api", "https://gh");
+  const tokens = new Tokens(store, app);
+  const orch = new Orchestrator({ cfg, store, docker, gh, logs, exec, fetch: fetch.fn, alert: async () => {}, tokens });
+  const watcher = new Watcher({ store, gh, orch, logs, alert: async () => {}, tokens });
+  const handle = createHandler({ cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetch.fn, tokens, app, indexHtml: "<html>ui</html>", appJs: "console.log(1)" });
   const timeouts: number[] = [];
   const server = { timeout: (_r: Request, s: number) => timeouts.push(s) };
   let cookie = "";
@@ -51,7 +54,7 @@ function setup() {
     await store.setPassword("password123");
     await j("POST", "/api/auth/login", { password: "password123" });
   };
-  return { cfg, store, exec, fetch, logs, orch, watcher, handle, call, j, login, timeouts, server, getCookie: () => cookie, setCookie: (c: string) => (cookie = c) };
+  return { cfg, store, exec, fetch, logs, orch, watcher, handle, app, tokens, call, j, login, timeouts, server, getCookie: () => cookie, setCookie: (c: string) => (cookie = c) };
 }
 
 describe("helpers", () => {
@@ -170,7 +173,7 @@ describe("server", () => {
     // re-entering a PAT for an existing credential name updates it
     const t2b = await c.j("PUT", `/api/targets/${t2.body.id}`, { kind: "org", name: "acme", token: "ghp_SECRET3", credentialName: "acme" });
     expect(t2b.body.credentialId).toBe(t2.body.credentialId);
-    expect(c.store.getToken(t2.body.credentialId)).toBe("ghp_SECRET3");
+    expect(pat(c.store, t2.body.credentialId)).toBe("ghp_SECRET3");
     expect((await c.j("PUT", "/api/targets/999", { kind: "org", name: "acme", credentialId: cred.body.id })).status).toBe(404);
     c.watcher.targetErrors.set(t1.body.id, "oops");
     const list = await c.j("GET", "/api/targets");
@@ -321,5 +324,91 @@ describe("server", () => {
       throw new Error("kaput");
     };
     expect(await c.j("GET", "/api/status")).toEqual({ status: 500, body: { error: "kaput" } });
+  });
+});
+
+describe("GitHub App routes", () => {
+  const PEM = (() => {
+    const { generateKeyPairSync } = require("node:crypto") as typeof import("node:crypto");
+    return generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+  })();
+
+  test("status before connecting suggests the base URL (honours proxy headers)", async () => {
+    const c = setup();
+    await c.login();
+    expect((await c.j("GET", "/api/github-app")).body).toEqual({ suggestedBaseUrl: "http://localhost", configured: false });
+    const r = await c.j("GET", "/api/github-app", undefined, { "x-forwarded-proto": "https", "x-forwarded-host": "ghr.example.com" });
+    expect(r.body.suggestedBaseUrl).toBe("https://ghr.example.com");
+  });
+
+  test("manifest → callback (state checked) → install redirect → setup sync → status/sync/disconnect", async () => {
+    const c = setup();
+    await c.login();
+    expect((await c.j("POST", "/api/github-app/manifest", { baseUrl: "nope" })).status).toBe(400);
+    expect((await c.j("POST", "/api/github-app/manifest", { baseUrl: "http://x", owner: "bad org!" })).status).toBe(400);
+    expect((await c.j("POST", "/api/github-app/manifest", {})).status).toBe(400);
+    const m = await c.j("POST", "/api/github-app/manifest", { baseUrl: "http://192.168.1.5:8080/x", owner: "acme", webhooks: true });
+    expect(m.body.action).toStartWith("https://gh/organizations/acme/settings/apps/new?state=");
+    const manifest = JSON.parse(m.body.manifest);
+    expect(manifest.redirect_url).toBe("http://192.168.1.5:8080/api/github-app/callback");
+    expect(manifest.hook_attributes.url).toBe("http://192.168.1.5:8080/api/webhooks/github");
+    const state = new URL(m.body.action).searchParams.get("state")!;
+
+    expect((await c.j("GET", "/api/github-app/callback?code=c&state=wrong")).status).toBe(400);
+    c.fetch.on("POST", /app-manifests\/c1\/conversions/, () =>
+      jsonRes({ id: 1, slug: "ghr-x", client_id: "Iv1", pem: PEM, html_url: "https://gh/apps/ghr-x", webhook_secret: "whsec" }, 201),
+    );
+    const cb = await c.call("GET", `/api/github-app/callback?code=c1&state=${state}`);
+    expect(cb.status).toBe(302);
+    expect(cb.headers.get("location")).toBe("https://gh/apps/ghr-x/installations/new");
+    expect(c.store.getSettings().webhookSecret).toBe("whsec");
+    expect(c.logs.recent().some((l) => l.line.includes("GitHub App ghr-x created"))).toBe(true);
+    // state is single-use
+    expect((await c.j("GET", `/api/github-app/callback?code=c1&state=${state}`)).status).toBe(400);
+
+    let installs: unknown = [{ id: 3, account: { login: "acme", type: "Organization" }, repository_selection: "all" }];
+    c.fetch.on("GET", /\/app\/installations/, () => (installs === "fail" ? jsonRes({ message: "nope" }, 500) : jsonRes(installs)));
+    const setupRes = await c.call("GET", "/api/github-app/setup?installation_id=3&setup_action=install");
+    expect(setupRes.headers.get("location")).toBe("/#targets:synced:1");
+    expect(c.store.listTargets().map((t) => t.name)).toEqual(["acme"]);
+
+    const st = await c.j("GET", "/api/github-app");
+    expect(st.body).toMatchObject({ configured: true, slug: "ghr-x", installUrl: "https://gh/apps/ghr-x/installations/new", error: null });
+    expect(st.body.installations).toEqual([{ id: 3, account: "acme", type: "Organization", selection: "all" }]);
+    expect(JSON.stringify(st.body)).not.toContain("PRIVATE KEY");
+
+    expect((await c.j("POST", "/api/github-app/sync", {})).body.added).toEqual([]);
+    installs = "fail";
+    expect((await c.j("GET", "/api/github-app")).body.error).toContain("500");
+    expect((await c.j("POST", "/api/github-app/sync", {})).status).toBe(400);
+    expect((await c.call("GET", "/api/github-app/setup")).headers.get("location")).toStartWith("/#targets:error:GitHub%20500");
+
+    expect((await c.j("DELETE", "/api/github-app", {})).body).toEqual({ ok: true });
+    expect((await c.j("GET", "/api/github-app")).body.configured).toBe(false);
+  });
+
+  test("expired state is rejected; app-backed targets save and test-token without a PAT", async () => {
+    const c = setup();
+    await c.login();
+    const m = await c.j("POST", "/api/github-app/manifest", { baseUrl: "http://localhost:8080" });
+    const state = new URL(m.body.action).searchParams.get("state")!;
+    expect(m.body.action).toStartWith("https://gh/settings/apps/new?");
+    c.store.setRaw("githubAppState", `${state}:1`);
+    expect((await c.j("GET", `/api/github-app/callback?code=x&state=${state}`)).status).toBe(400);
+    c.store.db.query("DELETE FROM settings WHERE key = 'githubAppState'").run();
+    expect((await c.j("GET", "/api/github-app/callback?code=x&state=")).status).toBe(400);
+
+    c.store.setGitHubApp({ id: 1, slug: "s", clientId: "c", pem: PEM, htmlUrl: "https://gh/apps/s" });
+    const cred = c.store.upsertAppCredential("GitHub App · acme", 3);
+    c.fetch.on("POST", /installations\/3\/access_tokens/, () => jsonRes({ token: "ghs_x", expires_at: new Date(Date.now() + 3600_000).toISOString() }));
+    c.fetch.on("GET", /\/orgs\/acme\/actions\/runners/, () => jsonRes({ runners: [] }));
+    const t = await c.j("POST", "/api/targets", { kind: "org", name: "acme", credentialId: cred });
+    expect(t.status).toBe(201);
+    const tt = await c.j("POST", "/api/targets/test-token", { kind: "org", name: "acme", credentialId: cred });
+    expect(tt.body).toEqual({ ok: true, message: "OK: the GitHub App can manage runners on acme" });
+    // minting failure → treated as "no token"
+    const bad = c.store.upsertAppCredential("GitHub App · gone", 4);
+    c.fetch.on("POST", /installations\/4\/access_tokens/, () => jsonRes({}, 404));
+    expect((await c.j("POST", "/api/targets/test-token", { kind: "org", name: "gone", credentialId: bad })).status).toBe(400);
   });
 });

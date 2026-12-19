@@ -10,6 +10,9 @@ import {
   renderDashboard,
   renderJobs,
   renderLogLines,
+  renderGitHubApp,
+  renderMeta,
+  parseHash,
   renderProfiles,
   renderSettings,
   renderShell,
@@ -79,30 +82,40 @@ describe("pure helpers", () => {
       { seq: 1, ts: NOW, runner: "ghr-a", line: "banner junk" },
       { seq: 2, ts: NOW, runner: "ghr-a", line: "Listening for Jobs" },
       { seq: 3, ts: NOW, runner: "ghr-b", line: "Listening for Jobs" },
-      { seq: 3, ts: NOW, runner: "ghr-b", line: "✖ failed <x>" },
+      { seq: 4, ts: NOW, runner: "ghr-b", line: "✖ failed <x>" },
     ];
     const all = renderLogLines(lines, null);
     expect(all).not.toContain("banner junk");
     expect(all).toContain("&lt;x&gt;");
+    expect(all).toContain("log-fail");
     expect(renderLogLines(lines, "ghr-a")).not.toContain("failed");
-    expect(renderLogLines([], null)).toContain("No log output");
+    expect(renderLogLines([], null)).toContain("no log output");
   });
 
-  test("renderAuth / renderShell", () => {
+  test("renderAuth / renderShell / renderMeta", () => {
     expect(renderAuth(true)).toContain('data-form="setup"');
     const login = renderAuth(false, "nope <b>");
     expect(login).toContain('data-form="login"');
     expect(login).toContain("nope &lt;b&gt;");
     expect(renderShell("jobs", "BODY", "")).not.toContain("data-flash");
-    expect(renderShell("jobs", "BODY", "hi")).toContain("data-flash");
+    const sh = renderShell("jobs", "BODY", "hi", "META");
+    expect(sh).toContain("data-flash");
+    expect(sh).toContain("META");
+    expect(sh).toContain('class="tab on">history');
+    expect(renderMeta(status())).toContain("polling");
+    expect(renderMeta(status())).toContain("api <span class=\"hi\">?</span>");
+    const low = renderMeta(status({ draining: true, watcher: { running: true, rate: { remaining: 10, limit: 5000 } } }));
+    expect(low).toContain("draining");
+    expect(low).toContain('class="warn">10/5000');
+    expect(renderMeta(status({ watcher: { running: false, rate: { remaining: 4000, limit: 5000 } } }))).toContain("paused");
+    expect(renderMeta(status({ watcher: { running: true, rate: { remaining: 4000, limit: 5000 } } }))).toContain('class="hi">4000/5000');
   });
 
   test("renderDashboard variants", () => {
     const a = renderDashboard(status(), [], null, NOW);
-    expect(a).toContain("unknown");
-    expect(a).toContain("Graceful Drain");
-    expect(a).toContain("No runners.");
-    expect(a).toContain("polling");
+    expect(a).toContain(">drain<");
+    expect(a).toContain("no runners");
+    expect(a).toContain('class="tab on">all runners');
     const b = renderDashboard(
       status({
         draining: true,
@@ -117,46 +130,78 @@ describe("pure helpers", () => {
       "ghr-a",
       NOW,
     );
-    expect(b).toContain("10 / 5000 remaining");
-    expect(b).toContain("Resume");
-    expect(b).toContain("draining");
-    expect(b).toContain("paused");
+    expect(b).toContain(">resume<");
+    expect(b).toContain("watcher: rate");
     expect(b).toContain("boom");
-    expect(b).toContain("Live logs: ghr-a");
+    expect(b).toContain("log · ghr-a");
+    expect(b).toContain('class="click sel"');
+    expect(b).toContain("last poll never");
   });
 
   test("renderProfiles new and editing", () => {
     const n = renderProfiles(profiles, null);
-    expect(n).toContain("New specialized profile");
+    expect(n).toContain("new specialized profile");
+    expect(n).toContain("(default)");
     expect(n).toContain('data-action="profile-delete" data-id="2"');
     expect(n).not.toContain('data-action="profile-delete" data-id="1"');
     const e = renderProfiles(profiles, profiles[0]);
-    expect(e).toContain("Edit universal");
+    expect(e).toContain("edit profile: universal");
     expect(e).toContain("readonly");
     expect(e).toContain("profile-cancel");
     expect(renderProfiles(profiles, profiles[1])).not.toContain("checked>");
   });
 
+  test("renderGitHubApp: loading, connect form, connected", () => {
+    expect(renderGitHubApp(null)).toContain("loading");
+    const form = renderGitHubApp({ configured: false, suggestedBaseUrl: "http://h:8080" });
+    expect(form).toContain('data-form="github-app"');
+    expect(form).toContain('value="http://h:8080"');
+    const on = renderGitHubApp({
+      configured: true,
+      slug: "ghr-x",
+      htmlUrl: "https://gh/apps/ghr-x",
+      installUrl: "https://gh/apps/ghr-x/installations/new",
+      error: "boom",
+      installations: [
+        { id: 1, account: "acme", type: "Organization", selection: "all" },
+        { id: 2, account: "me", type: "User", selection: "selected" },
+      ],
+    });
+    expect(on).toContain('href="https://gh/apps/ghr-x/installations/new"');
+    expect(on).toContain("all repos");
+    expect(on).toContain("selected repos");
+    expect(on).toContain(">org<");
+    expect(on).toContain(">user<");
+    expect(on).toContain("boom");
+    expect(renderGitHubApp({ configured: true, slug: "s", htmlUrl: "", installUrl: "", error: null, installations: [] })).toContain("not installed anywhere yet");
+  });
+
   test("renderTargets variants", () => {
     const empty = renderTargets([], profiles, [], null, "");
-    expect(empty).toContain("No targets yet.");
-    expect(empty).toContain("None");
-    const full = renderTargets(targets, profiles, creds, targets[1], "✔ ok");
+    expect(empty).toContain("no targets yet");
+    expect(empty).toContain("loading github app");
+    expect(empty).toContain(">none<");
+    const full = renderTargets(targets, profiles, [...creds, { id: 5, name: "GitHub App · acme", kind: "app" }], targets[1], "✔ ok");
     expect(full).toContain("bad token");
     expect(full).toContain(">?<");
-    expect(full).toContain("Enable");
-    expect(full).toContain("Edit org");
-    expect(full).toContain("data-test-result");
+    expect(full).toContain(">main<");
+    expect(full).toContain(">enable<");
+    expect(full).toContain("edit target: org");
+    expect(full).toContain('data-test-result class="ok"');
     expect(full).toContain("target-cancel");
-    expect(renderTargets(targets, profiles, creds, targets[0], "")).toContain("leave blank to keep");
+    expect(full).toContain(">github app<");
+    const e = renderTargets(targets, profiles, creds, targets[0], "✖ no");
+    expect(e).toContain("blank = keep");
+    expect(e).toContain('data-test-result class="err"');
   });
 
   test("renderJobs / renderCache / renderSettings", () => {
-    expect(renderJobs([], null)).toContain("No jobs yet.");
+    expect(renderJobs([], null)).toContain("no jobs yet");
     const d = renderJobs(jobs, { jobName: "build", target: "o/r", log: "ok\n✖ failed" });
     expect(d).toContain("data-job-log");
-    expect(d).toContain("text-emerald-400");
-    expect(renderCache({ ttlDays: 0, images: [], disk: {} }, NOW)).toContain("No cached images.");
+    expect(d).toContain('class="ok">succeeded');
+    expect(d).toContain('class="">weird');
+    expect(renderCache({ ttlDays: 0, images: [], disk: {} }, NOW)).toContain("no cached images");
     const c = renderCache(cache, NOW);
     expect(c).toContain("expired");
     expect(c).toContain("left");
@@ -164,14 +209,20 @@ describe("pure helpers", () => {
     expect(renderSettings(settings)).toContain('name="globalMaxRunners"');
   });
 
+  test("parseHash", () => {
+    expect(parseHash("")).toBeNull();
+    expect(parseHash("#nope")).toBeNull();
+    expect(parseHash("#jobs")).toEqual({ tab: "jobs", flash: "" });
+    expect(parseHash("#targets:synced:3")).toEqual({ tab: "targets", flash: "github app connected — 3 new target(s) added" });
+    expect(parseHash("#targets:error:GitHub%20500%3A%20x")).toEqual({ tab: "targets", flash: "github app: GitHub 500: x" });
+  });
+
   test("formData reads checkboxes and values, skips unnamed", () => {
     const host = doc.createElement("div");
     host.innerHTML = `<form><input name="a" value="x"><input type="checkbox" name="b" checked><input type="checkbox" name="c"><button>go</button></form>`;
     expect(formData(host.querySelector("form")!)).toEqual({ a: "x", b: true, c: false });
   });
-});
-
-type Route = (body: any) => { status?: number; body: any } | Promise<{ status?: number; body: any }>;
+});type Route = (body: any) => { status?: number; body: any } | Promise<{ status?: number; body: any }>;
 
 class Harness {
   routes = new Map<string, Route>();
@@ -182,7 +233,7 @@ class Harness {
   es: any[] = [];
   root = doc.createElement("div");
   app: App;
-  constructor() {
+  constructor(hash?: string) {
     doc.body.innerHTML = "";
     doc.body.appendChild(this.root);
     const self = this;
@@ -214,6 +265,7 @@ class Harness {
         this.cleared++;
       }) as any,
       confirm: () => this.confirmAnswer,
+      hash,
     };
     this.app = new App(this.root as unknown as HTMLElement, deps);
   }
@@ -229,7 +281,8 @@ class Harness {
       .on("GET /api/credentials", creds)
       .on("GET /api/jobs?limit=200", jobs)
       .on("GET /api/cache", cache)
-      .on("GET /api/settings", settings);
+      .on("GET /api/settings", settings)
+      .on("GET /api/github-app", { configured: false, suggestedBaseUrl: "http://localhost" });
   }
   q(sel: string) {
     return this.root.querySelector(sel) as unknown as HTMLElement;
@@ -512,7 +565,52 @@ describe("App", () => {
     expect(H.app.flash).toBe("Alert errors: discord: HTTP 404; ntfy: x");
   });
 
-  test("unknown action and unknown form are ignored", async () => {
+  test("github app: post-install hash opens targets with a flash; sync; disconnect", async () => {
+    H = new Harness("#targets:synced:2");
+    const connected = {
+      configured: true, slug: "ghr-x", htmlUrl: "https://gh/apps/ghr-x", installUrl: "https://gh/apps/ghr-x/installations/new", error: null,
+      installations: [{ id: 1, account: "acme", type: "Organization", selection: "all" }],
+    };
+    H.authed().on("GET /api/github-app", connected).on("POST /api/github-app/sync", { added: ["acme", "me/x"], installations: [] }).on("DELETE /api/github-app", { ok: true });
+    await H.app.boot();
+    expect(H.app.tab).toBe("targets");
+    expect(H.q("[data-flash]").textContent).toBe("github app connected — 2 new target(s) added");
+    expect(H.root.innerHTML).toContain("install / change repo access");
+    await H.click('[data-action="app-sync"]');
+    expect(H.app.flash).toBe("synced: 2 new target(s)");
+    H.confirmAnswer = false;
+    await H.click('[data-action="app-disconnect"]');
+    expect(H.last("/api/github-app")).toBeUndefined();
+    H.confirmAnswer = true;
+    await H.click('[data-action="app-disconnect"]');
+    expect(H.last("/api/github-app")!.method).toBe("DELETE");
+    expect(H.app.flash).toBe("GitHub App disconnected.");
+  });
+
+  test("github app: connect posts the manifest to GitHub in a real form; errors flash", async () => {
+    H.authed();
+    await H.app.boot();
+    await H.click('[data-tab="targets"]');
+    const proto = (win as any).HTMLFormElement.prototype;
+    const orig = proto.submit;
+    const submitted: any[] = [];
+    proto.submit = function (this: any) {
+      submitted.push({ method: this.method, action: this.action, manifest: this.querySelector("input").value, name: this.querySelector("input").name });
+    };
+    try {
+      H.on("POST /api/github-app/manifest", (b: any) => ({ body: { action: "https://gh/settings/apps/new?state=s", manifest: JSON.stringify({ seen: b }) } }));
+      (H.q('input[name="owner"]') as HTMLInputElement).value = "acme";
+      (H.q('input[name="webhooks"]') as HTMLInputElement).checked = true;
+      await H.submit('[data-form="github-app"]');
+      expect(submitted).toEqual([{ method: "post", action: "https://gh/settings/apps/new?state=s", name: "manifest", manifest: JSON.stringify({ seen: { baseUrl: "http://localhost", owner: "acme", webhooks: true } }) }]);
+      H.on("POST /api/github-app/manifest", () => ({ status: 400, body: { error: "baseUrl must be an absolute URL" } }));
+      await H.submit('[data-form="github-app"]');
+      expect(H.q("[data-flash]").textContent).toBe("baseUrl must be an absolute URL");
+      expect(submitted).toHaveLength(1);
+    } finally {
+      proto.submit = orig;
+    }
+  });  test("unknown action and unknown form are ignored", async () => {
     H.authed();
     await H.app.boot();
     const b = doc.createElement("button");

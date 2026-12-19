@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { decrypt, deriveKey } from "../src/crypto.ts";
 import { JOB_HISTORY_LIMIT, SESSION_TTL_MS, Store } from "../src/db.ts";
-import { tempDir, testStore } from "./helpers.ts";
+import { pat, tempDir, testStore } from "./helpers.ts";
 
 const profileInput = { name: "php", image: "img", entrypoint: "echo hi", extraFlags: "--memory 1g", labels: ["php"], autoCommitCache: false, minStandby: 1, maxJobMinutes: 30 };
 
@@ -79,11 +79,11 @@ describe("Store", () => {
     const raw = s.db.query("SELECT token_enc FROM credentials").get() as { token_enc: string };
     expect(raw.token_enc).not.toContain("ghp_secret");
     expect(decrypt(deriveKey("test"), raw.token_enc)).toBe("ghp_secret");
-    expect(s.getToken(c.id)).toBe("ghp_secret");
-    expect(s.getToken(null)).toBeNull();
-    expect(s.getToken(999)).toBeNull();
+    expect(pat(s, c.id)).toBe("ghp_secret");
+    expect(pat(s, null)).toBeNull();
+    expect(pat(s, 999)).toBeNull();
     s.updateCredentialToken(c.id, "ghp_new");
-    expect(s.getToken(c.id)).toBe("ghp_new");
+    expect(pat(s, c.id)).toBe("ghp_new");
     expect(JSON.stringify(s.listCredentials())).not.toContain("ghp");
     const t = s.createTarget({ kind: "org", name: "acme", profileId: 1, credentialId: c.id, maxConcurrency: 2, minWarm: 1, enabled: false });
     expect(() => s.deleteCredential(c.id)).toThrow("in use");

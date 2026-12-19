@@ -2,10 +2,11 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { sendAlert } from "./alerts.ts";
 import type { Config } from "./config.ts";
-import { verifyGitHubSignature } from "./crypto.ts";
+import { randomId, verifyGitHubSignature } from "./crypto.ts";
 import type { ProfileInput, Store, TargetInput } from "./db.ts";
 import type { Docker } from "./docker.ts";
 import type { Exec } from "./exec.ts";
+import { appManifest, type GitHubApp, type Tokens } from "./github-app.ts";
 import type { FetchFn, GitHub } from "./github.ts";
 import type { LogBus, LogLine } from "./logs.ts";
 import type { Orchestrator } from "./orchestrator.ts";
@@ -21,6 +22,8 @@ export interface ServerDeps {
   docker: Docker;
   logs: LogBus;
   exec: Exec;
+  tokens: Tokens;
+  app: GitHubApp;
   fetch: FetchFn;
   indexHtml: string;
   appJs: string;
@@ -55,6 +58,10 @@ export function parseCookies(header: string | null): Record<string, string> {
 
 function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...headers } });
+}
+
+function redirect(location: string): Response {
+  return new Response(null, { status: 302, headers: { Location: location } });
 }
 
 async function body<T>(req: Request): Promise<T> {
@@ -117,7 +124,7 @@ export function createHandler(d: ServerDeps) {
         credentialId = store.createCredential(credName, b.token).id;
       }
     }
-    if (credentialId === null || store.getToken(credentialId) === null) throw new HttpError(400, "a PAT or saved credential is required");
+    if (!store.hasCredential(credentialId)) throw new HttpError(400, "a PAT or saved credential is required");
     const maxConcurrency = Math.min(intField(b.maxConcurrency, "maxConcurrency", 1, 2), globalMax);
     return {
       kind,
@@ -299,9 +306,10 @@ export function createHandler(d: ServerDeps) {
     }
     if (path === "/api/targets/test-token" && method === "POST") {
       const b = await body<{ kind: TargetKind; name: string; token?: string; credentialId?: number }>(req);
-      const tok = b.token || store.getToken(b.credentialId ?? null);
+      const credId = b.token ? null : (b.credentialId ?? null);
+      const tok = b.token || (await d.tokens.get(credId).catch(() => null));
       if (!tok) throw new HttpError(400, "provide a token or credentialId");
-      return json(await d.gh.testToken(b.kind, String(b.name ?? ""), tok));
+      return json(await d.gh.testToken(b.kind, String(b.name ?? ""), tok, d.tokens.isApp(credId)));
     }
     m = /^\/api\/targets\/(\d+)$/.exec(path);
     if (m) {
@@ -327,7 +335,65 @@ export function createHandler(d: ServerDeps) {
       return json(job);
     }
 
-    // ---- settings ----
+    // ---- GitHub App (manifest flow: create → install → targets synced) ----
+    if (path === "/api/github-app" && method === "GET") {
+      const cfg = d.app.config();
+      const proto = req.headers.get("x-forwarded-proto") ?? url.protocol.slice(0, -1);
+      const host = req.headers.get("x-forwarded-host") ?? url.host;
+      const base = { suggestedBaseUrl: `${proto}://${host}` };
+      if (!cfg) return json({ ...base, configured: false });
+      const info = { ...base, configured: true, slug: cfg.slug, htmlUrl: cfg.htmlUrl, installUrl: d.app.installUrl(cfg) };
+      try {
+        return json({ ...info, installations: await d.app.listInstallations(cfg), error: null });
+      } catch (e) {
+        return json({ ...info, installations: [], error: (e as Error).message });
+      }
+    }
+    if (path === "/api/github-app/manifest" && method === "POST") {
+      const b = await body<{ baseUrl?: string; owner?: string; webhooks?: boolean }>(req);
+      let baseUrl: string;
+      try {
+        baseUrl = new URL(String(b.baseUrl ?? "")).origin;
+      } catch {
+        throw new HttpError(400, "baseUrl must be an absolute URL");
+      }
+      const owner = String(b.owner ?? "").trim();
+      if (owner && !TARGET_RE.org.test(owner)) throw new HttpError(400, "invalid org name");
+      const state = randomId(16);
+      store.setRaw("githubAppState", `${state}:${Date.now() + 3_600_000}`);
+      return json({ action: d.app.manifestUrl(owner, state), manifest: JSON.stringify(appManifest(baseUrl, b.webhooks === true)) });
+    }
+    if (path === "/api/github-app/callback" && method === "GET") {
+      const [state, exp] = (store.getRaw("githubAppState") ?? ":0").split(":");
+      if (!state || url.searchParams.get("state") !== state || Number(exp) < Date.now()) throw new HttpError(400, "invalid or expired state");
+      store.setRaw("githubAppState", ":0");
+      const cfg = await d.app.convert(String(url.searchParams.get("code")));
+      if (cfg.webhookSecret) store.updateSettings({ webhookSecret: cfg.webhookSecret });
+      d.logs.publish("orchestrator", `[ghr] GitHub App ${cfg.slug} created`);
+      return redirect(d.app.installUrl(cfg));
+    }
+    if (path === "/api/github-app/setup" && method === "GET") {
+      try {
+        const r = await d.app.sync();
+        void orch.reconcile();
+        return redirect(`/#targets:synced:${r.added.length}`);
+      } catch (e) {
+        return redirect(`/#targets:error:${encodeURIComponent((e as Error).message)}`);
+      }
+    }
+    if (path === "/api/github-app/sync" && method === "POST") {
+      try {
+        const r = await d.app.sync();
+        void orch.reconcile();
+        return json(r);
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    }
+    if (path === "/api/github-app" && method === "DELETE") {
+      d.app.disconnect();
+      return json({ ok: true });
+    }    // ---- settings ----
     if (path === "/api/settings" && method === "GET") return json(store.getSettings());
     if (path === "/api/settings" && method === "PUT") {
       try {

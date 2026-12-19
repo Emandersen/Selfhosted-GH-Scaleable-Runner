@@ -91,6 +91,14 @@ describe("GitHub", () => {
     expect(r.message).toContain("403");
   });
 
+  test("testToken for GitHub App installation tokens skips /user", async () => {
+    const f = new FakeFetch().on("GET", /\/orgs\/acme\/actions\/runners/, () => jsonRes({ runners: [] })).on("GET", /\/repos\/o\/r\/actions\/runners/, () => jsonRes({}, 403));
+    const gh = new GitHub(f.fn, "https://api");
+    expect(await gh.testToken("org", "acme", "ghs", true)).toEqual({ ok: true, message: "OK: the GitHub App can manage runners on acme" });
+    expect((await gh.testToken("repo", "o/r", "ghs", true)).ok).toBe(false);
+    expect(f.calls.some((c) => c.url.endsWith("/user"))).toBe(false);
+  });
+
   test("default api base and clock", async () => {
     const f = new FakeFetch().on("GET", /^https:\/\/api\.github\.com\/orgs\/acme\/repos/, () => jsonRes([]));
     expect(await new GitHub(f.fn).reposFor(org, "t")).toEqual([]);

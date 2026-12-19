@@ -30,6 +30,8 @@ export interface Credential {
   id: number;
   name: string;
   createdAt: number;
+  /** `pat` = stored token; `app` = GitHub App installation. */
+  kind: "pat" | "app";
 }
 
 export type JobStatus = "succeeded" | "failed" | "timeout" | "cancelled";

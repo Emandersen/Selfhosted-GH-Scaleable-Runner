@@ -5,6 +5,7 @@ import { deriveKey, loadOrCreateSecret } from "./crypto.ts";
 import { Store } from "./db.ts";
 import { Docker } from "./docker.ts";
 import { realExec, type Exec } from "./exec.ts";
+import { GitHubApp, Tokens } from "./github-app.ts";
 import { GitHub, type FetchFn } from "./github.ts";
 import { LogBus } from "./logs.ts";
 import { Orchestrator } from "./orchestrator.ts";
@@ -50,12 +51,14 @@ export async function startApp(opts: AppOptions) {
   logs.subscribe((l) => stdout(`${new Date(l.ts).toISOString()} ${l.runner} ${l.line}`));
   const docker = new Docker(exec, cfg.dockerBin);
   const gh = new GitHub(fetchFn);
+  const app = new GitHubApp(store, gh, fetchFn);
+  const tokens = new Tokens(store, app);
   const alert = (a: { title: string; message: string }) => sendAlert(store.getSettings(), fetchFn, a);
-  const orch = new Orchestrator({ cfg, store, docker, gh, logs, exec, fetch: fetchFn, alert });
-  const watcher = new Watcher({ store, gh, orch, logs, alert });
+  const orch = new Orchestrator({ cfg, store, docker, gh, logs, exec, fetch: fetchFn, alert, tokens });
+  const watcher = new Watcher({ store, gh, orch, logs, alert, tokens });
 
   const handler = createHandler({
-    cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn,
+    cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
@@ -86,7 +89,7 @@ export async function startApp(opts: AppOptions) {
     process.on("SIGTERM", onSignal);
     process.on("SIGINT", onSignal);
   }
-  return { cfg, store, orch, watcher, server, logs, alert, onSignal };
+  return { cfg, store, orch, watcher, server, logs, alert, app, onSignal };
 }
 
 if (import.meta.main) await startApp({ env: process.env, signals: true });

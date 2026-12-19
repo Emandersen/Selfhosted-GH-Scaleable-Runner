@@ -3,12 +3,12 @@ import { classifyLine, escapeHtml as h, formatBytes, formatDuration, hideBanner 
 type Json = any;
 export type Tab = "dashboard" | "profiles" | "targets" | "jobs" | "cache" | "settings";
 const TABS: [Tab, string][] = [
-  ["dashboard", "Dashboard"],
-  ["profiles", "Runner Profiles"],
-  ["targets", "Repos & Orgs"],
-  ["jobs", "Job History"],
-  ["cache", "Cache"],
-  ["settings", "Settings"],
+  ["dashboard", "dashboard"],
+  ["profiles", "profiles"],
+  ["targets", "repos & orgs"],
+  ["jobs", "history"],
+  ["cache", "cache"],
+  ["settings", "settings"],
 ];
 
 export interface AppDeps {
@@ -17,6 +17,8 @@ export interface AppDeps {
   setInterval: typeof setInterval;
   clearInterval: typeof clearInterval;
   confirm: (msg: string) => boolean;
+  /** location.hash at boot; the GitHub App setup redirect lands on `#targets:synced:N` / `#targets:error:msg`. */
+  hash?: string;
 }
 
 export interface LogEntry {
@@ -26,15 +28,15 @@ export interface LogEntry {
   line: string;
 }
 
-const btn = "px-3 py-1.5 rounded-md text-sm font-medium transition";
-const btnPrimary = `${btn} bg-indigo-600 hover:bg-indigo-500 text-white`;
-const btnGhost = `${btn} bg-slate-800 hover:bg-slate-700 text-slate-200`;
-const btnDanger = `${btn} bg-red-700 hover:bg-red-600 text-white`;
-const input = "w-full rounded-md bg-slate-900 border border-slate-700 px-3 py-1.5 text-sm focus:outline-none focus:border-indigo-500";
-const card = "rounded-xl border border-slate-800 bg-slate-900/60 p-4";
+const DASH = '<span class="dim">—</span>';
 
-function field(label: string, html: string, hint = ""): string {
-  return `<label class="block space-y-1"><span class="text-xs uppercase tracking-wide text-slate-400">${label}</span>${html}${hint ? `<span class="text-xs text-slate-500">${hint}</span>` : ""}</label>`;
+function field(label: string, html: string, hint = "", cls = ""): string {
+  return `<label${cls ? ` class="${cls}"` : ""}><span>${label}</span>${html}${hint ? `<span class="hint">${hint}</span>` : ""}</label>`;
+}
+
+function table(head: string[], rows: string, empty: string, cols = head.length): string {
+  const th = head.map((c) => `<th${c.startsWith(">") ? ' class="r"' : ""}>${c.replace(/^>/, "")}</th>`).join("");
+  return `<div class="scroll"><table><thead><tr>${th}</tr></thead><tbody>${rows || `<tr class="empty"><td colspan="${cols}">${empty}</td></tr>`}</tbody></table></div>`;
 }
 
 export function ago(ts: number | null, now: number): string {
@@ -44,193 +46,206 @@ export function ago(ts: number | null, now: number): string {
 
 export function renderLogLines(lines: LogEntry[], filter: string | null): string {
   const visible = hideBanner(lines).filter((l) => !filter || l.runner === filter);
-  if (!visible.length) return `<div class="text-slate-500">No log output yet.</div>`;
+  if (!visible.length) return `<div class="dim">no log output yet</div>`;
   return visible
-    .map(
-      (l) =>
-        `<div class="log-${classifyLine(l.line)} whitespace-pre-wrap"><span class="text-slate-600">${new Date(l.ts).toLocaleTimeString()} ${h(l.runner)}</span> ${h(l.line)}</div>`,
-    )
+    .map((l) => `<div class="log-${classifyLine(l.line)}"><span class="ts">${new Date(l.ts).toLocaleTimeString()} ${h(l.runner)}</span> ${h(l.line)}</div>`)
     .join("");
 }
 
 export function renderAuth(setup: boolean, error = ""): string {
-  return `<div class="min-h-screen flex items-center justify-center p-4">
-    <form data-form="${setup ? "setup" : "login"}" class="${card} w-full max-w-sm space-y-4">
-      <h1 class="text-xl font-semibold">${setup ? "Create admin password" : "Sign in"}</h1>
-      <p class="text-sm text-slate-400">${setup ? "First boot: choose a password (min 8 chars) for the web UI." : "GH Scaleable Runner"}</p>
-      ${field("Password", `<input name="password" type="password" required minlength="${setup ? 8 : 1}" class="${input}" autofocus>`)}
-      ${error ? `<p class="text-sm text-red-400" data-error>${h(error)}</p>` : ""}
-      <button class="${btnPrimary} w-full">${setup ? "Save & continue" : "Sign in"}</button>
-    </form></div>`;
+  return `<form data-form="${setup ? "setup" : "login"}" class="auth">
+      <div class="brand">GHR</div>
+      <p class="note">${setup ? "first boot — choose an admin password (min 8 chars)" : "self-hosted runner orchestrator"}</p>
+      <div class="form" style="padding:0;border:0">${field("password", `<input name="password" type="password" required minlength="${setup ? 8 : 1}" autofocus>`)}</div>
+      ${error ? `<p class="err" data-error>${h(error)}</p>` : ""}
+      <button class="btn pri">${setup ? "save & continue" : "sign in"}</button>
+    </form>`;
 }
 
-export function renderShell(tab: Tab, body: string, flash: string): string {
-  return `<div class="max-w-7xl mx-auto p-4 space-y-4">
-    <header class="flex flex-wrap items-center gap-3 justify-between">
-      <h1 class="text-lg font-semibold">⚡ GH Scaleable Runner</h1>
-      <nav class="flex flex-wrap gap-1">${TABS.map(
-        ([id, label]) => `<button data-action="tab" data-tab="${id}" class="${btn} ${id === tab ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800"}">${label}</button>`,
-      ).join("")}
-      <button data-action="logout" class="${btnGhost}">Logout</button></nav>
+export function renderShell(tab: Tab, body: string, flash: string, meta = ""): string {
+  return `<header class="bar">
+      <span class="brand">GHR ▸</span>
+      <nav class="tabs">${TABS.map(([id, label]) => `<button data-action="tab" data-tab="${id}" class="tab${id === tab ? " on" : ""}">${label}</button>`).join("")}</nav>
+      <span class="meta">${meta}<button data-action="logout" class="tab">logout</button></span>
     </header>
-    ${flash ? `<div class="rounded-md bg-slate-800 px-3 py-2 text-sm" data-flash>${h(flash)}</div>` : ""}
-    <main>${body}</main></div>`;
+    ${flash ? `<div class="flash" data-flash>${h(flash)}</div>` : ""}
+    <main>${body}</main>`;
+}
+
+/** Watcher + API status for the top bar. */
+export function renderMeta(s: Json): string {
+  const polling = s.watcher.running && !s.draining;
+  const rate = s.watcher.rate;
+  const low = rate.remaining !== null && rate.remaining < rate.limit * 0.2;
+  return `<span class="${polling ? "ok" : "warn"} dot">${s.draining ? "draining" : polling ? "polling" : "paused"}</span>
+    <span data-rate>api <span class="${low ? "warn" : "hi"}">${rate.remaining === null ? "?" : `${rate.remaining}/${rate.limit}`}</span></span>`;
 }
 
 export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null, now: number): string {
   const c = s.capacity;
   const pct = (n: number) => `${Math.min(100, (n / c.max) * 100)}%`;
-  const rate = s.watcher.rate;
   const runners = s.runners as Json[];
-  return `<div class="grid gap-4 md:grid-cols-4">
-    <div class="${card} md:col-span-2 space-y-2">
-      <div class="flex justify-between text-sm"><span>Capacity</span><span data-capacity>${c.active} active + ${c.standby} standby / ${c.max}</span></div>
-      <div class="h-3 rounded-full bg-slate-800 overflow-hidden flex">
-        <div class="bg-indigo-500" style="width:${pct(c.active)}"></div><div class="bg-emerald-500" style="width:${pct(c.standby)}"></div>
-      </div>
-      <div class="text-xs text-slate-400">Warm standby: ${c.standby} idle${s.draining ? ' · <span class="text-amber-400">draining</span>' : ""}</div>
+  const rows = runners
+    .map(
+      (r) => `<tr class="click${filter === r.name ? " sel" : ""}" data-action="filter" data-runner="${h(r.name)}">
+        <td class="hi">${h(r.name)}</td><td class="${r.kind === "active" ? "warn" : "ok"}">${r.kind}</td><td>${h(r.profile)}</td>
+        <td>${r.target ? h(r.target) : DASH}</td><td>${r.jobName ? h(r.jobName) : DASH}</td><td class="r dim">${ago(r.assignedAt ?? r.startedAt, now).replace(" ago", "")}</td></tr>`,
+    )
+    .join("");
+  return `<div class="cap">
+      <span class="dim">CAPACITY</span>
+      <span class="meter"><i class="a" style="width:${pct(c.active)}"></i><i class="s" style="width:${pct(c.standby)}"></i></span>
+      <span data-capacity><span class="warn">${c.active} active</span> · <span class="ok">${c.standby} standby</span> / ${c.max}</span>
+      <span class="dim">last poll ${ago(s.watcher.lastPollAt, now)}</span>
+      <span class="row" style="margin-left:auto">
+        ${s.draining ? `<button data-action="resume" class="btn pri">resume</button>` : `<button data-action="drain" class="btn">drain</button>`}
+        <button data-action="kill-all" class="btn bad">kill all</button>
+        <button data-action="spawn" class="btn">spawn standby</button>
+      </span>
     </div>
-    <div class="${card} text-sm space-y-1">
-      <div>Watcher: <span class="${s.watcher.running && !s.draining ? "text-emerald-400" : "text-amber-400"}">${s.watcher.running && !s.draining ? "polling" : "paused"}</span></div>
-      <div class="text-slate-400">Last poll ${ago(s.watcher.lastPollAt, now)}</div>
-      ${s.watcher.lastError ? `<div class="text-red-400 text-xs">${h(s.watcher.lastError)}</div>` : ""}
-    </div>
-    <div class="${card} text-sm space-y-1">
-      <div>GitHub API</div>
-      <div class="text-slate-400" data-rate>${rate.remaining === null ? "unknown" : `${rate.remaining} / ${rate.limit} remaining`}</div>
-    </div></div>
-  <div class="flex flex-wrap gap-2 my-4">
-    ${s.draining ? `<button data-action="resume" class="${btnPrimary}">Resume</button>` : `<button data-action="drain" class="${btnGhost}">Graceful Drain</button>`}
-    <button data-action="kill-all" class="${btnDanger}">Force Kill All</button>
-    <button data-action="spawn" class="${btnGhost}">Manual Spawn</button>
-  </div>
-  ${s.lastError ? `<div class="text-xs text-red-400 mb-2">${h(s.lastError)}</div>` : ""}
-  <div class="grid gap-4 lg:grid-cols-3">
-    <div class="${card} space-y-2">
-      <h2 class="font-semibold">Runners</h2>
-      <button data-action="filter" data-runner="" class="block w-full text-left text-sm ${filter ? "text-slate-400" : "text-indigo-400"}">All (combined stream)</button>
-      ${
-        runners.length
-          ? runners
-              .map(
-                (r) => `<button data-action="filter" data-runner="${h(r.name)}" class="block w-full text-left rounded-md p-2 hover:bg-slate-800 ${filter === r.name ? "bg-slate-800" : ""}">
-          <div class="flex justify-between text-sm"><span class="font-mono">${h(r.name)}</span><span class="${r.kind === "active" ? "text-indigo-400" : "text-emerald-400"}">${r.kind}</span></div>
-          <div class="text-xs text-slate-400">${h(r.profile)}${r.target ? ` · ${h(r.target)}` : ""}${r.jobName ? ` · ${h(r.jobName)}` : ""} · ${ago(r.assignedAt ?? r.startedAt, now)}</div></button>`,
-              )
-              .join("")
-          : `<div class="text-sm text-slate-500">No runners.</div>`
-      }
-    </div>
-    <div class="${card} lg:col-span-2"><h2 class="font-semibold mb-2">Live logs${filter ? `: ${h(filter)}` : ""}</h2>
-      <div data-logs class="font-mono text-xs h-[28rem] overflow-y-auto bg-black/40 rounded-md p-2">${renderLogLines(logs, filter)}</div></div>
-  </div>`;
+    ${s.watcher.lastError ? `<div class="err">watcher: ${h(s.watcher.lastError)}</div>` : ""}
+    ${s.lastError ? `<div class="err">${h(s.lastError)}</div>` : ""}
+    <div class="split">
+      <section><h2>runners</h2>
+        ${table(["runner", "kind", "profile", "target", "job", ">age"], rows, "no runners")}
+        <p class="note"><button data-action="filter" data-runner="" class="tab${filter ? "" : " on"}">all runners (combined log)</button></p>
+      </section>
+      <section><h2>log${filter ? ` · ${h(filter)}` : ""}</h2><div data-logs class="logs">${renderLogLines(logs, filter)}</div></section>
+    </div>`;
 }
 
 export function renderProfiles(profiles: Json[], editing: Json | null): string {
   const p = editing ?? {};
-  const form = `<form data-form="profile" data-id="${p.id ?? ""}" class="${card} grid gap-3 md:grid-cols-2">
-    <h2 class="font-semibold md:col-span-2">${p.id ? `Edit ${h(p.name)}` : "New specialized profile"}</h2>
-    ${field("Name", `<input name="name" required value="${h(p.name ?? "")}" class="${input}" ${p.isUniversal ? "readonly" : ""}>`)}
-    ${field("Docker image", `<input name="image" value="${h(p.image ?? "")}" placeholder="catthehacker/ubuntu:full-latest" class="${input}">`, "Blank inherits the default image.")}
-    ${field("Extra labels", `<input name="labels" value="${h((p.labels ?? []).join(", "))}" placeholder="gpu, php" class="${input}">`, "Appended to self-hosted-autoscale.")}
-    ${field("RUNNER_ENTRYPOINT", `<input name="entrypoint" value="${h(p.entrypoint ?? "")}" class="${input}">`, "Optional command run before the runner starts.")}
-    ${field("Extra docker flags", `<input name="extraFlags" value="${h(p.extraFlags ?? "")}" placeholder="--memory 8g -v /srv/x:/x" class="${input}">`)}
-    ${field("MIN_STANDBY_RUNNERS", `<input name="minStandby" type="number" min="0" value="${p.minStandby ?? 0}" class="${input}">`)}
-    ${field("MAX_JOB_MINUTES", `<input name="maxJobMinutes" type="number" min="1" value="${p.maxJobMinutes ?? 60}" class="${input}">`)}
-    <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="autoCommitCache" ${p.autoCommitCache === false ? "" : "checked"}> AUTO_COMMIT_CACHE</label>
-    <div class="md:col-span-2 flex gap-2"><button class="${btnPrimary}">Save</button>${p.id ? `<button type="button" data-action="profile-cancel" class="${btnGhost}">Cancel</button>` : ""}</div>
+  const form = `<form data-form="profile" data-id="${p.id ?? ""}" class="form">
+    <div class="wide hi">${p.id ? `edit profile: ${h(p.name)}` : "new specialized profile"}</div>
+    ${field("name", `<input name="name" required value="${h(p.name ?? "")}" ${p.isUniversal ? "readonly" : ""}>`)}
+    ${field("docker image", `<input name="image" value="${h(p.image ?? "")}" placeholder="catthehacker/ubuntu:full-latest">`, "blank = default image")}
+    ${field("extra labels", `<input name="labels" value="${h((p.labels ?? []).join(", "))}" placeholder="gpu, php">`, "appended to self-hosted-autoscale")}
+    ${field("RUNNER_ENTRYPOINT", `<input name="entrypoint" value="${h(p.entrypoint ?? "")}">`, "runs before the runner starts")}
+    ${field("extra docker flags", `<input name="extraFlags" value="${h(p.extraFlags ?? "")}" placeholder="--memory 8g -v /srv/x:/x">`)}
+    ${field("MIN_STANDBY_RUNNERS", `<input name="minStandby" type="number" min="0" value="${p.minStandby ?? 0}">`)}
+    ${field("MAX_JOB_MINUTES", `<input name="maxJobMinutes" type="number" min="1" value="${p.maxJobMinutes ?? 60}">`)}
+    <label class="check"><input type="checkbox" name="autoCommitCache" ${p.autoCommitCache === false ? "" : "checked"}> AUTO_COMMIT_CACHE</label>
+    <div class="wide row"><button class="btn pri">save</button>${p.id ? `<button type="button" data-action="profile-cancel" class="btn">cancel</button>` : ""}</div>
   </form>`;
   const rows = profiles
     .map(
-      (x) => `<tr class="border-t border-slate-800"><td class="py-2">${h(x.name)}${x.isUniversal ? ' <span class="text-xs text-emerald-400">default</span>' : ""}</td>
-      <td class="font-mono text-xs">${h(x.image || "(default)")}</td><td class="text-xs">${h(["self-hosted-autoscale", ...x.labels].join(", "))}</td>
-      <td>${x.minStandby}</td><td>${x.maxJobMinutes}m</td><td>${x.autoCommitCache ? "on" : "off"}</td>
-      <td class="text-right space-x-1"><button data-action="profile-edit" data-id="${x.id}" class="${btnGhost}">Edit</button>${x.isUniversal ? "" : `<button data-action="profile-delete" data-id="${x.id}" class="${btnDanger}">Delete</button>`}</td></tr>`,
+      (x) => `<tr><td class="hi">${h(x.name)}${x.isUniversal ? ' <span class="tag">default</span>' : ""}</td>
+      <td>${x.image ? h(x.image) : '<span class="dim">(default)</span>'}</td><td>${h(["self-hosted-autoscale", ...x.labels].join(", "))}</td>
+      <td class="r">${x.minStandby}</td><td class="r">${x.maxJobMinutes}m</td><td>${x.autoCommitCache ? "on" : '<span class="dim">off</span>'}</td>
+      <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="profile-edit" data-id="${x.id}" class="btn">edit</button>${x.isUniversal ? "" : `<button data-action="profile-delete" data-id="${x.id}" class="btn bad">delete</button>`}</span></td></tr>`,
     )
     .join("");
-  return `<div class="space-y-4"><div class="${card} overflow-x-auto"><table class="w-full text-sm"><thead class="text-left text-slate-400"><tr><th>Name</th><th>Image</th><th>Labels</th><th>Standby</th><th>Timeout</th><th>Cache</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>${form}</div>`;
+  return `<h2>runner profiles</h2>${table(["name", "image", "labels", ">standby", ">timeout", "cache", ""], rows, "no profiles")}<h2>${p.id ? "edit" : "add"}</h2>${form}`;
 }
 
-export function renderTargets(targets: Json[], profiles: Json[], creds: Json[], editing: Json | null, testResult: string): string {
+/** GitHub App panel: one-click app creation, then GitHub's own install / repo-access screen. */
+export function renderGitHubApp(a: Json | null): string {
+  if (!a) return `<p class="note">loading github app status…</p>`;
+  if (!a.configured) {
+    return `<form data-form="github-app" class="form">
+      <div class="wide"><span class="hi">connect github</span> <span class="dim">— creates a private GitHub App for this orchestrator, then lets you pick which repos/orgs it can use. No PATs needed; tokens are short-lived and minted automatically.</span></div>
+      ${field("orchestrator url", `<input name="baseUrl" required value="${h(a.suggestedBaseUrl)}">`, "where your browser reaches this UI; GitHub redirects back here")}
+      ${field("app owner org", `<input name="owner" placeholder="(your personal account)">`, "optional: create the app under an organization")}
+      <label class="check"><input type="checkbox" name="webhooks"> deliver workflow_job webhooks (url must be reachable from GitHub)</label>
+      <div class="wide row"><button class="btn pri">connect github ↗</button></div>
+    </form>`;
+  }
+  const rows = (a.installations as Json[])
+    .map((i) => `<tr><td class="hi">${h(i.account)}</td><td>${i.type === "Organization" ? "org" : "user"}</td><td>${i.selection === "all" ? "all repos" : "selected repos"}</td></tr>`)
+    .join("");
+  return `<div class="row">
+      <span>github app <a href="${h(a.htmlUrl)}" target="_blank" rel="noopener">${h(a.slug)}</a></span>
+      <a class="btn pri" href="${h(a.installUrl)}">install / change repo access ↗</a>
+      <button data-action="app-sync" class="btn">sync targets</button>
+      <button data-action="app-disconnect" class="btn bad">disconnect</button>
+    </div>
+    ${a.error ? `<p class="err">${h(a.error)}</p>` : ""}
+    ${table(["installed on", "type", "access"], rows, "not installed anywhere yet — use “install”")}`;
+}
+
+export function renderTargets(targets: Json[], profiles: Json[], creds: Json[], editing: Json | null, testResult: string, app: Json | null = null): string {
   const t = editing ?? {};
   const profName = (id: number) => profiles.find((p) => p.id === id)?.name ?? "?";
+  const credName = (id: number | null) => creds.find((c) => c.id === id)?.name ?? null;
   const rows = targets
     .map(
-      (x) => `<tr class="border-t border-slate-800"><td class="py-2">${h(x.name)} <span class="text-xs text-slate-500">${x.kind}</span>${x.error ? `<div class="text-xs text-red-400">${h(x.error)}</div>` : ""}</td>
-      <td>${h(profName(x.profileId))}</td><td>${x.active ?? 0} / ${x.maxConcurrency}</td><td>${x.minWarm}</td>
-      <td>${x.enabled ? '<span class="text-emerald-400">enabled</span>' : '<span class="text-slate-500">disabled</span>'}</td>
-      <td class="text-right space-x-1"><button data-action="target-toggle" data-id="${x.id}" class="${btnGhost}">${x.enabled ? "Disable" : "Enable"}</button><button data-action="target-edit" data-id="${x.id}" class="${btnGhost}">Edit</button><button data-action="target-delete" data-id="${x.id}" class="${btnDanger}">Delete</button></td></tr>`,
+      (x) => `<tr><td class="hi">${h(x.name)} <span class="tag">${x.kind}</span>${x.error ? `<div class="err">${h(x.error)}</div>` : ""}</td>
+      <td>${h(profName(x.profileId))}</td><td>${credName(x.credentialId) ? h(credName(x.credentialId)!) : DASH}</td><td class="r">${x.active ?? 0}/${x.maxConcurrency}</td><td class="r">${x.minWarm}</td>
+      <td>${x.enabled ? '<span class="ok">enabled</span>' : '<span class="dim">disabled</span>'}</td>
+      <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="target-toggle" data-id="${x.id}" class="btn">${x.enabled ? "disable" : "enable"}</button><button data-action="target-edit" data-id="${x.id}" class="btn">edit</button><button data-action="target-delete" data-id="${x.id}" class="btn bad">delete</button></span></td></tr>`,
     )
     .join("");
-  const form = `<form data-form="target" data-id="${t.id ?? ""}" class="${card} grid gap-3 md:grid-cols-2">
-    <h2 class="font-semibold md:col-span-2">${t.id ? `Edit ${h(t.name)}` : "Add repository or organization"}</h2>
-    ${field("Type", `<select name="kind" class="${input}"><option value="repo" ${t.kind === "org" ? "" : "selected"}>Repository (owner/repo)</option><option value="org" ${t.kind === "org" ? "selected" : ""}>Organization</option></select>`)}
-    ${field("Name", `<input name="name" required value="${h(t.name ?? "")}" placeholder="owner/repo or org" class="${input}">`)}
-    ${field("Runner profile", `<select name="profileId" class="${input}">${profiles.map((p) => `<option value="${p.id}" ${t.profileId === p.id ? "selected" : ""}>${h(p.name)}${p.isUniversal ? " (universal)" : ""}</option>`).join("")}</select>`)}
-    ${field("Saved credential", `<select name="credentialId" class="${input}"><option value="">— enter new PAT below —</option>${creds.map((c) => `<option value="${c.id}" ${t.credentialId === c.id ? "selected" : ""}>${h(c.name)}</option>`).join("")}</select>`)}
-    ${field("GitHub PAT", `<input name="token" type="password" autocomplete="off" placeholder="${t.id ? "leave blank to keep" : "ghp_… / github_pat_…"}" class="${input}">`, "Stored encrypted; never shown again.")}
-    ${field("Credential name", `<input name="credentialName" placeholder="defaults to target name" class="${input}">`)}
-    ${field("Max concurrency", `<input name="maxConcurrency" type="number" min="1" value="${t.maxConcurrency ?? 2}" class="${input}">`, "Bounded by GLOBAL_MAX_RUNNERS.")}
-    ${field("MIN_WARM_RUNNERS", `<input name="minWarm" type="number" min="0" value="${t.minWarm ?? 0}" class="${input}">`)}
-    <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="enabled" ${t.enabled === false ? "" : "checked"}> Enabled</label>
-    <div class="md:col-span-2 flex flex-wrap gap-2 items-center"><button class="${btnPrimary}">Save</button>
-      <button type="button" data-action="test-token" class="${btnGhost}">Test Token</button>
-      ${t.id ? `<button type="button" data-action="target-cancel" class="${btnGhost}">Cancel</button>` : ""}
-      ${testResult ? `<span class="text-sm" data-test-result>${h(testResult)}</span>` : ""}</div>
+  const form = `<form data-form="target" data-id="${t.id ?? ""}" class="form">
+    <div class="wide hi">${t.id ? `edit target: ${h(t.name)}` : "add repository or organization manually"}</div>
+    ${field("type", `<select name="kind"><option value="repo" ${t.kind === "org" ? "" : "selected"}>repository (owner/repo)</option><option value="org" ${t.kind === "org" ? "selected" : ""}>organization</option></select>`)}
+    ${field("name", `<input name="name" required value="${h(t.name ?? "")}" placeholder="owner/repo or org">`)}
+    ${field("runner profile", `<select name="profileId">${profiles.map((p) => `<option value="${p.id}" ${t.profileId === p.id ? "selected" : ""}>${h(p.name)}${p.isUniversal ? " (universal)" : ""}</option>`).join("")}</select>`)}
+    ${field("credential", `<select name="credentialId"><option value="">— new PAT below —</option>${creds.map((c) => `<option value="${c.id}" ${t.credentialId === c.id ? "selected" : ""}>${h(c.name)}</option>`).join("")}</select>`)}
+    ${field("github pat", `<input name="token" type="password" autocomplete="off" placeholder="${t.id ? "blank = keep" : "ghp_… / github_pat_…"}">`, "stored encrypted, never shown again")}
+    ${field("credential name", `<input name="credentialName" placeholder="defaults to target name">`)}
+    ${field("max concurrency", `<input name="maxConcurrency" type="number" min="1" value="${t.maxConcurrency ?? 2}">`, "bounded by GLOBAL_MAX_RUNNERS")}
+    ${field("MIN_WARM_RUNNERS", `<input name="minWarm" type="number" min="0" value="${t.minWarm ?? 0}">`)}
+    <label class="check"><input type="checkbox" name="enabled" ${t.enabled === false ? "" : "checked"}> enabled</label>
+    <div class="wide row"><button class="btn pri">save</button>
+      <button type="button" data-action="test-token" class="btn">test token</button>
+      ${t.id ? `<button type="button" data-action="target-cancel" class="btn">cancel</button>` : ""}
+      ${testResult ? `<span data-test-result class="${testResult.startsWith("✔") ? "ok" : "err"}">${h(testResult)}</span>` : ""}</div>
   </form>`;
   const credRows = creds
-    .map((c) => `<li class="flex justify-between items-center py-1"><span>${h(c.name)}</span><button data-action="cred-delete" data-id="${c.id}" class="${btnDanger}">Delete</button></li>`)
+    .map((c) => `<tr><td class="hi">${h(c.name)}</td><td>${c.kind === "app" ? "github app" : "pat"}</td><td class="r"><button data-action="cred-delete" data-id="${c.id}" class="btn bad">delete</button></td></tr>`)
     .join("");
-  return `<div class="space-y-4"><div class="${card} overflow-x-auto"><table class="w-full text-sm"><thead class="text-left text-slate-400"><tr><th>Target</th><th>Profile</th><th>Active</th><th>Warm</th><th>Status</th><th></th></tr></thead><tbody>${rows || '<tr><td class="py-2 text-slate-500">No targets yet.</td></tr>'}</tbody></table></div>
-    ${form}<div class="${card}"><h2 class="font-semibold mb-2">Saved credentials</h2><ul class="text-sm">${credRows || '<li class="text-slate-500">None</li>'}</ul></div></div>`;
+  return `<h2>github app</h2>${renderGitHubApp(app)}
+    <h2>targets</h2>${table(["target", "profile", "credential", ">active", ">warm", "status", ""], rows, "no targets yet — connect github above, or add one manually")}
+    <h2>${t.id ? "edit" : "add manually"}</h2>${form}
+    <h2>saved credentials</h2>${table(["name", "kind", ""], credRows, "none")}`;
 }
 
-const STATUS_CLASS: Record<string, string> = { succeeded: "text-emerald-400", failed: "text-red-400", timeout: "text-amber-400", cancelled: "text-slate-400" };
+const STATUS_CLASS: Record<string, string> = { succeeded: "ok", failed: "err", timeout: "warn", cancelled: "dim" };
 
 export function renderJobs(jobs: Json[], detail: Json | null): string {
   const rows = jobs
     .map(
-      (j) => `<tr class="border-t border-slate-800 hover:bg-slate-800/50 cursor-pointer" data-action="job-open" data-id="${j.id}">
-      <td class="py-2">${h(j.target)}</td><td>${h(j.jobName)}</td><td>${h(j.profile)}</td><td>${formatDuration(j.durationSec)}</td>
-      <td class="${STATUS_CLASS[j.status] ?? ""}">${j.status}</td><td class="text-xs text-slate-400">${new Date(j.finishedAt).toLocaleString()}</td></tr>`,
+      (j) => `<tr class="click" data-action="job-open" data-id="${j.id}">
+      <td class="hi">${h(j.target)}</td><td>${h(j.jobName)}</td><td>${h(j.profile)}</td><td class="r">${formatDuration(j.durationSec)}</td>
+      <td class="${STATUS_CLASS[j.status] ?? ""}">${j.status}</td><td class="dim">${new Date(j.finishedAt).toLocaleString()}</td></tr>`,
     )
     .join("");
   const detailHtml = detail
-    ? `<div class="${card}"><div class="flex justify-between mb-2"><h2 class="font-semibold">${h(detail.jobName)} · ${h(detail.target)}</h2><button data-action="job-close" class="${btnGhost}">Close</button></div>
-       <div data-job-log class="font-mono text-xs max-h-[28rem] overflow-y-auto bg-black/40 rounded-md p-2">${detail.log
+    ? `<h2>${h(detail.jobName)} · ${h(detail.target)} <button data-action="job-close" class="btn">close</button></h2>
+       <div data-job-log class="logs">${detail.log
          .split("\n")
-         .map((l: string) => `<div class="log-${classifyLine(l)} whitespace-pre-wrap">${h(l)}</div>`)
-         .join("")}</div></div>`
+         .map((l: string) => `<div class="log-${classifyLine(l)}">${h(l)}</div>`)
+         .join("")}</div>`
     : "";
-  return `<div class="space-y-4">${detailHtml}<div class="${card} overflow-x-auto"><table class="w-full text-sm"><thead class="text-left text-slate-400"><tr><th>Repo</th><th>Job</th><th>Profile</th><th>Duration</th><th>Status</th><th>Finished</th></tr></thead><tbody>${rows || '<tr><td class="py-2 text-slate-500">No jobs yet.</td></tr>'}</tbody></table></div></div>`;
+  return `${detailHtml}<h2>job history</h2>${table(["repo", "job", "profile", ">duration", "status", "finished"], rows, "no jobs yet")}`;
 }
 
 export function renderCache(c: Json, now: number): string {
   const rows = c.images
     .map(
-      (i: Json) => `<tr class="border-t border-slate-800"><td class="py-2 font-mono text-xs">${h(i.ref)}</td><td>${h(i.size)}</td><td>${ago(i.createdAt, now)}</td>
-      <td class="${i.expiresAt < now ? "text-amber-400" : ""}">${i.expiresAt < now ? "expired" : `${formatDuration(Math.round((i.expiresAt - now) / 1000))} left`}</td>
-      <td class="text-right"><button data-action="cache-clear-image" data-ref="${h(i.ref)}" class="${btnDanger}">Clear</button></td></tr>`,
+      (i: Json) => `<tr><td class="hi">${h(i.ref)}</td><td class="r">${h(i.size)}</td><td>${ago(i.createdAt, now)}</td>
+      <td class="${i.expiresAt < now ? "warn" : ""}">${i.expiresAt < now ? "expired" : `${formatDuration(Math.round((i.expiresAt - now) / 1000))} left`}</td>
+      <td class="r"><button data-action="cache-clear-image" data-ref="${h(i.ref)}" class="btn bad">clear</button></td></tr>`,
     )
     .join("");
   const disk = Object.entries(c.disk as Record<string, number>)
-    .map(([k, v]) => `<li class="flex justify-between"><span>.cache/${h(k)}</span><span>${formatBytes(v)}</span></li>`)
+    .map(([k, v]) => `<tr><td class="hi">.cache/${h(k)}</td><td class="r">${formatBytes(v)}</td></tr>`)
     .join("");
-  return `<div class="space-y-4"><div class="${card} overflow-x-auto"><h2 class="font-semibold mb-2">Cached images (TTL ${c.ttlDays} days)</h2>
-    <table class="w-full text-sm"><thead class="text-left text-slate-400"><tr><th>Image</th><th>Size</th><th>Age</th><th>TTL</th><th></th></tr></thead><tbody>${rows || '<tr><td class="py-2 text-slate-500">No cached images.</td></tr>'}</tbody></table></div>
-    <div class="${card}"><h2 class="font-semibold mb-2">Shared host caches</h2><ul class="text-sm space-y-1">${disk}</ul>
-    <div class="flex gap-2 mt-3"><button data-action="cache-clear-disk" class="${btnGhost}">Clear disk caches</button><button data-action="cache-clear-all" class="${btnDanger}">Clear all caches</button></div></div></div>`;
+  return `<h2>cached images <span class="dim">· ttl ${c.ttlDays}d</span></h2>${table(["image", ">size", "age", "ttl", ""], rows, "no cached images")}
+    <h2>shared host caches</h2>${table(["dir", ">size"], disk, "none")}
+    <p class="row"><button data-action="cache-clear-disk" class="btn">clear disk caches</button><button data-action="cache-clear-all" class="btn bad">clear all caches</button></p>`;
 }
 
 export function renderSettings(s: Json): string {
-  return `<form data-form="settings" class="${card} grid gap-3 md:grid-cols-2 max-w-3xl">
-    ${field("GLOBAL_MAX_RUNNERS", `<input name="globalMaxRunners" type="number" min="1" value="${s.globalMaxRunners}" class="${input}">`)}
-    ${field("POLL_INTERVAL (s)", `<input name="pollInterval" type="number" min="1" value="${s.pollInterval}" class="${input}">`)}
-    ${field("CACHE_TTL_DAYS", `<input name="cacheTtlDays" type="number" min="0" value="${s.cacheTtlDays}" class="${input}">`, "0 disables the docker-commit cache.")}
-    ${field("GitHub webhook secret", `<input name="webhookSecret" type="password" value="${h(s.webhookSecret)}" class="${input}">`, "Enables POST /api/webhooks/github (workflow_job).")}
-    ${field("Discord webhook URL", `<input name="discordWebhook" value="${h(s.discordWebhook)}" class="${input}">`)}
-    ${field("ntfy URL", `<input name="ntfyUrl" value="${h(s.ntfyUrl)}" placeholder="https://ntfy.sh/my-topic" class="${input}">`)}
-    <div class="md:col-span-2 flex gap-2"><button class="${btnPrimary}">Save settings</button><button type="button" data-action="test-alert" class="${btnGhost}">Send Test Alert</button></div>
+  return `<h2>settings</h2><form data-form="settings" class="form">
+    ${field("GLOBAL_MAX_RUNNERS", `<input name="globalMaxRunners" type="number" min="1" value="${s.globalMaxRunners}">`)}
+    ${field("POLL_INTERVAL (s)", `<input name="pollInterval" type="number" min="1" value="${s.pollInterval}">`)}
+    ${field("CACHE_TTL_DAYS", `<input name="cacheTtlDays" type="number" min="0" value="${s.cacheTtlDays}">`, "0 disables the docker-commit cache")}
+    ${field("github webhook secret", `<input name="webhookSecret" type="password" value="${h(s.webhookSecret)}">`, "enables POST /api/webhooks/github")}
+    ${field("discord webhook url", `<input name="discordWebhook" value="${h(s.discordWebhook)}">`)}
+    ${field("ntfy url", `<input name="ntfyUrl" value="${h(s.ntfyUrl)}" placeholder="https://ntfy.sh/my-topic">`)}
+    <div class="wide row"><button class="btn pri">save</button><button type="button" data-action="test-alert" class="btn">send test alert</button></div>
   </form>`;
 }
 
@@ -241,6 +256,15 @@ export function formData(form: HTMLFormElement): Record<string, string | boolean
     out[el.name] = el.type === "checkbox" ? el.checked : el.value;
   }
   return out;
+}
+
+/** Parses the post-install redirect hash into a tab + flash message. */
+export function parseHash(hash: string): { tab: Tab; flash: string } | null {
+  const [tab, kind, ...rest] = hash.replace(/^#/, "").split(":");
+  if (!TABS.some(([id]) => id === tab)) return null;
+  const msg = decodeURIComponent(rest.join(":"));
+  const flash = kind === "synced" ? `github app connected — ${msg} new target(s) added` : kind === "error" ? `github app: ${msg}` : "";
+  return { tab: tab as Tab, flash };
 }
 
 export class App {
@@ -289,6 +313,11 @@ export class App {
       this.root.innerHTML = renderAuth(st.setupRequired);
       return;
     }
+    const fromHash = parseHash(this.d.hash ?? "");
+    if (fromHash) {
+      this.tab = fromHash.tab;
+      this.flash = fromHash.flash;
+    }
     this.connectLogs();
     this.poll = this.d.setInterval(() => void this.refreshStatus(), 2000);
     await this.show(this.tab);
@@ -335,10 +364,11 @@ export class App {
       if (tab === "dashboard") this.status = await this.api("GET", "/api/status");
       if (tab === "profiles") this.data.profiles = await this.api("GET", "/api/profiles");
       if (tab === "targets") {
-        [this.data.targets, this.data.profiles, this.data.creds] = await Promise.all([
+        [this.data.targets, this.data.profiles, this.data.creds, this.data.app] = await Promise.all([
           this.api("GET", "/api/targets"),
           this.api("GET", "/api/profiles"),
           this.api("GET", "/api/credentials"),
+          this.api("GET", "/api/github-app"),
         ]);
       }
       if (tab === "jobs") this.data.jobs = await this.api("GET", "/api/jobs?limit=200");
@@ -356,7 +386,7 @@ export class App {
     const views: Record<Tab, () => string> = {
       dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) : ""),
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
-      targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult),
+      targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
       settings: () => (this.data.settings ? renderSettings(this.data.settings) : ""),
@@ -364,13 +394,13 @@ export class App {
     const active = document.activeElement as HTMLInputElement | null;
     // Avoid clobbering a form the operator is typing into during status polls.
     if (active && active.form && this.root.contains(active)) return;
-    this.root.innerHTML = renderShell(this.tab, views[this.tab](), this.flash);
+    this.root.innerHTML = renderShell(this.tab, views[this.tab](), this.flash, this.status ? renderMeta(this.status) : "");
   }
 
   async run(fn: () => Promise<unknown>, success: string): Promise<void> {
     try {
       await fn();
-      this.flash = success;
+      if (success) this.flash = success;
     } catch (e) {
       this.flash = (e as Error).message;
     }
@@ -456,6 +486,14 @@ export class App {
       case "cache-clear-all":
         if (!this.d.confirm("Clear every cached image and disk cache?")) return;
         return this.run(() => this.api("POST", "/api/cache/clear", { all: true }), "All caches cleared.");
+      case "app-sync":
+        return this.run(async () => {
+          const r = await this.api("POST", "/api/github-app/sync", {});
+          this.flash = `synced: ${r.added.length} new target(s)`;
+        }, "");
+      case "app-disconnect":
+        if (!this.d.confirm("Disconnect the GitHub App? Targets using it stop working until reconnected. (Delete the app itself on GitHub.)")) return;
+        return this.run(() => this.api("DELETE", "/api/github-app", {}), "GitHub App disconnected.");
       case "test-alert":
         return this.run(async () => {
           const r = await this.api("POST", "/api/settings/test-alert", {});
@@ -493,6 +531,25 @@ export class App {
         this.testResult = "";
         return this.run(() => this.api(id ? "PUT" : "POST", id ? `/api/targets/${id}` : "/api/targets", payload), "Target saved.");
       }
+      case "github-app": {
+        try {
+          const r = await this.api("POST", "/api/github-app/manifest", { baseUrl: f.baseUrl, owner: f.owner, webhooks: f.webhooks });
+          const post = document.createElement("form");
+          post.method = "post";
+          post.action = r.action;
+          const input = document.createElement("input");
+          input.type = "hidden";
+          input.name = "manifest";
+          input.value = r.manifest;
+          post.appendChild(input);
+          this.root.appendChild(post);
+          post.submit();
+        } catch (err) {
+          this.flash = (err as Error).message;
+          this.render();
+        }
+        return;
+      }
       case "settings":
         (document.activeElement as HTMLElement | null)?.blur();
         return this.run(() => this.api("PUT", "/api/settings", f), "Settings saved.");
@@ -509,6 +566,7 @@ export function autoStart(w: Json): App | null {
     setInterval: w.setInterval.bind(w),
     clearInterval: w.clearInterval.bind(w),
     confirm: w.confirm.bind(w),
+    hash: w.location?.hash,
   });
   void app.boot();
   return app;

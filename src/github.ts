@@ -119,8 +119,12 @@ export class GitHub {
   }
 
   /** Validates that the token can manage self-hosted runners on the target. */
-  async testToken(kind: Target["kind"], name: string, token: string): Promise<TokenCheck> {
+  async testToken(kind: Target["kind"], name: string, token: string, isApp = false): Promise<TokenCheck> {
     try {
+      if (isApp) {
+        await this.request(token, `${kind === "org" ? `/orgs/${name}` : `/repos/${name}`}/actions/runners?per_page=1`);
+        return { ok: true, message: `OK: the GitHub App can manage runners on ${name}` };
+      }
       const res = await this.fetchFn(`${this.api}/user`, {
         headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "selfhosted-gh-scaleable-runner" },
       });

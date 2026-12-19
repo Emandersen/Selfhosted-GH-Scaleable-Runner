@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { decrypt, encrypt, randomId } from "./crypto.ts";
+import type { AppConfig } from "./github-app.ts";
 import type { Credential, JobRecord, JobStatus, Profile, Settings, Target, TargetKind } from "./types.ts";
 
 const SCHEMA = `
@@ -86,6 +87,10 @@ export class Store {
     this.db = new Database(path, { create: true });
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec(SCHEMA);
+    // Migration: credentials backed by a GitHub App installation.
+    if (!(this.db.query("PRAGMA table_info(credentials)").all() as Row[]).some((c) => c.name === "installation_id")) {
+      this.db.exec("ALTER TABLE credentials ADD COLUMN installation_id INTEGER");
+    }
     if (!this.db.query("SELECT 1 FROM profiles WHERE is_universal = 1").get()) {
       this.db
         .query(
@@ -214,10 +219,11 @@ export class Store {
 
   // ---- credentials ----
   listCredentials(): Credential[] {
-    return (this.db.query("SELECT id, name, created_at FROM credentials ORDER BY name").all() as Row[]).map((r) => ({
+    return (this.db.query("SELECT id, name, created_at, installation_id FROM credentials ORDER BY name").all() as Row[]).map((r) => ({
       id: r.id,
       name: r.name,
       createdAt: r.created_at,
+      kind: r.installation_id === null ? "pat" : "app",
     }));
   }
 
@@ -226,22 +232,54 @@ export class Store {
     const r = this.db
       .query("INSERT INTO credentials (name, token_enc, created_at) VALUES (?, ?, ?) RETURNING id, name, created_at")
       .get(name, encrypt(this.key, token), this.now()) as Row;
-    return { id: r.id, name: r.name, createdAt: r.created_at };
+    return { id: r.id, name: r.name, createdAt: r.created_at, kind: "pat" };
+  }
+
+  /** Credential backed by a GitHub App installation (tokens are minted on demand). Returns its id. */
+  upsertAppCredential(name: string, installationId: number): number {
+    const existing = this.db.query("SELECT id FROM credentials WHERE installation_id = ?").get(installationId) as Row | null;
+    if (existing) {
+      this.db.query("UPDATE credentials SET name = ? WHERE id = ?").run(name, existing.id);
+      return existing.id;
+    }
+    const r = this.db
+      .query("INSERT INTO credentials (name, token_enc, created_at, installation_id) VALUES (?, '', ?, ?) RETURNING id")
+      .get(name, this.now(), installationId) as Row;
+    return r.id;
   }
 
   updateCredentialToken(id: number, token: string): void {
-    this.db.query("UPDATE credentials SET token_enc = ? WHERE id = ?").run(encrypt(this.key, token), id);
+    this.db.query("UPDATE credentials SET token_enc = ?, installation_id = NULL WHERE id = ?").run(encrypt(this.key, token), id);
   }
 
-  getToken(id: number | null): string | null {
+  getCredentialSource(id: number | null): { token: string } | { installationId: number } | null {
     if (id === null) return null;
-    const r = this.db.query("SELECT token_enc FROM credentials WHERE id = ?").get(id) as Row | null;
-    return r ? decrypt(this.key, r.token_enc) : null;
+    const r = this.db.query("SELECT token_enc, installation_id FROM credentials WHERE id = ?").get(id) as Row | null;
+    if (!r) return null;
+    return r.installation_id === null ? { token: decrypt(this.key, r.token_enc) } : { installationId: r.installation_id };
+  }
+
+  hasCredential(id: number | null): boolean {
+    return id !== null && !!this.db.query("SELECT 1 FROM credentials WHERE id = ?").get(id);
   }
 
   deleteCredential(id: number): void {
     if (this.db.query("SELECT 1 FROM targets WHERE credential_id = ?").get(id)) throw new Error("credential is in use by a target");
     this.db.query("DELETE FROM credentials WHERE id = ?").run(id);
+  }
+
+  // ---- GitHub App ----
+  getGitHubApp(): AppConfig | null {
+    const raw = this.getRaw("githubApp");
+    return raw ? (JSON.parse(decrypt(this.key, raw)) as AppConfig) : null;
+  }
+
+  setGitHubApp(cfg: AppConfig): void {
+    this.setRaw("githubApp", encrypt(this.key, JSON.stringify(cfg)));
+  }
+
+  clearGitHubApp(): void {
+    this.db.query("DELETE FROM settings WHERE key = 'githubApp'").run();
   }
 
   // ---- targets ----

@@ -126,3 +126,12 @@ export async function until(cond: () => boolean, ms = 2000): Promise<void> {
     await new Promise((r) => setTimeout(r, 2));
   }
 }
+
+/** The stored PAT for a credential (null for missing or GitHub App credentials). */
+export function pat(store: Store, id: number | null): string | null {
+  const s = store.getCredentialSource(id);
+  return s && "token" in s ? s.token : null;
+}
+
+/** Token source that only resolves PATs (no GitHub App). */
+export const patTokens = (store: Store) => ({ get: async (id: number | null) => pat(store, id) });

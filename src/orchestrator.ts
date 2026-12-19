@@ -1,3 +1,4 @@
+import type { TokenSource } from "./github-app.ts";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import type { Alert } from "./alerts.ts";
@@ -19,6 +20,7 @@ export interface OrchestratorDeps {
   logs: LogBus;
   exec: Exec;
   fetch: FetchFn;
+  tokens: TokenSource;
   alert: (a: Alert) => Promise<unknown>;
   now?: () => number;
 }
@@ -353,9 +355,9 @@ export class Orchestrator {
   /** Hands a queued job to a warm standby runner, or spawns a fresh one. */
   async dispatch(target: Target): Promise<boolean> {
     if (this.draining || this.stopping) return false;
+    const token = await this.d.tokens.get(target.credentialId);
     const profile = this.d.store.getProfile(target.profileId);
-    const token = this.d.store.getToken(target.credentialId);
-    if (!profile || !token) return false;
+    if (this.draining || this.stopping || !profile || !token) return false;
     if (this.activeForTarget(target.id) >= target.maxConcurrency) return false;
     const standby = [...this.runners.values()].find((r) => r.kind === "standby" && r.ready && r.profileId === profile.id);
     if (!standby && this.counts().total >= this.counts().max) return false;

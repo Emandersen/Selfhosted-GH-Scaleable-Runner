@@ -72,27 +72,38 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Open `http://<host>:8080`. Set the admin password, unless you set `ADMIN_PASSWORD` in `.env`. Then:
+Open `http://<host>:8080`. Set the admin password, unless you set `ADMIN_PASSWORD` in `.env`. Then connect GitHub.
 
-1. **Repos & Orgs → Add**: enter `owner/repo` or an org name, choose a profile, and paste a PAT. Click **Test Token** to check it.
-2. Use the label in your workflows:
+### Option A: Connect GitHub (recommended, no PATs)
 
-   ```yaml
-   jobs:
-     build:
-       runs-on: [self-hosted-autoscale]          # universal profile
-     gpu:
-       runs-on: [self-hosted-autoscale, gpu]     # a specialized profile with the extra label "gpu"
-   ```
+1. Go to **repos & orgs → github app** and click **connect github**. GitHub opens with a prefilled, private app for this orchestrator. Click *Create GitHub App*.
+2. GitHub sends you to the app's **install** screen. Choose your account or an organization, then *All repositories* or *Only select repositories*.
+3. You land back in the UI. Organizations become org targets, and personal repos become repo targets, all on the universal profile.
 
-### PAT permissions
+The orchestrator mints short-lived installation tokens on demand, so nothing expires or needs rotating. To grant access to more repos or orgs later, click **install / change repo access**, then **sync targets**. This works from `localhost` or a LAN address, because GitHub only redirects your browser. Tick *deliver workflow_job webhooks* only if the URL is reachable from GitHub (for example through a Cloudflare Tunnel); the webhook secret is set up automatically.
+
+App permissions: repository *Administration: write* (repo runners), organization *Self-hosted runners: write*, *Actions: read*, *Metadata: read*.
+
+### Option B: Personal access token
+
+Under **add manually**, enter `owner/repo` or an org name, paste a PAT, and click **test token**.
 
 | Target | Classic PAT | Fine-grained PAT |
 |---|---|---|
 | Repository | `repo` | Repository → **Administration: read & write**, Actions: read |
 | Organization | `repo` + `admin:org` | Organization → **Self-hosted runners: read & write**, plus repository Actions: read |
 
-PATs are encrypted at rest (AES-256-GCM) and never returned by the API.
+PATs and the app's private key are encrypted at rest (AES-256-GCM) and never returned by the API.
+
+### Use it in workflows
+
+```yaml
+jobs:
+  build:
+    runs-on: [self-hosted-autoscale]          # universal profile
+  gpu:
+    runs-on: [self-hosted-autoscale, gpu]     # a specialized profile with the extra label "gpu"
+```
 
 > **Note:** the server binds to `0.0.0.0:8080`. Don't expose it to the public internet without a tunnel or reverse proxy that uses TLS (Tailscale, Cloudflare Tunnel, …). The session cookie is marked `Secure` automatically behind HTTPS (`X-Forwarded-Proto: https`).
 
@@ -149,11 +160,11 @@ Polling keeps running as a fallback.
 
 ## Known limitations
 
+- The GitHub App sync adds targets but never removes them. If you revoke repo access on GitHub, delete the target in the UI.
 - Runner containers run as root (`RUNNER_ALLOW_RUNASROOT=1`, as the `catthehacker` images expect).
 - An ephemeral runner exits 0 even when its job fails, so the layer-1 cache can be committed from a failed job's environment.
 - Org targets list their repositories every 5 minutes and poll each repository's queued runs. For large orgs, use the webhook.
 - GitHub assigns a queued job to *any* matching idle runner, not necessarily the one minted for it. This is normal GitHub behaviour.
-- The Tailwind CSS for the UI is loaded from a CDN, so the browser needs internet access.
 
 ---
 

@@ -8,7 +8,7 @@ import { GitHub } from "../src/github.ts";
 import { LogBus } from "../src/logs.ts";
 import { Orchestrator, profileMatches, runnerLabels, slug } from "../src/orchestrator.ts";
 import type { Target } from "../src/types.ts";
-import { FakeExec, FakeFetch, flush, jsonRes, seedRunnerDist, testConfig, testStore, until } from "./helpers.ts";
+import { FakeExec, FakeFetch, flush, jsonRes, patTokens, seedRunnerDist, testConfig, testStore, until } from "./helpers.ts";
 
 const HOOKS = new URL("../hooks", import.meta.url).pathname;
 
@@ -44,6 +44,7 @@ function setup(opts: { seed?: boolean; env?: Record<string, string> } = {}): Ctx
     exec,
     fetch: fetch.fn,
     alert: async (a) => alerts.push(a),
+    tokens: patTokens(store),
     now: () => clock.now,
   });
   return { cfg, store, exec, fetch, logs, orch, alerts, target, clock };

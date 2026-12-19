@@ -1,20 +1,89 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>GH Scaleable Runner</title>
-  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <title>ghr</title>
   <style>
-    body { background: #0b0f17; color: #e5e7eb; }
-    .log-job { color: #60a5fa; font-weight: 600; }
-    .log-ok { color: #4ade80; }
-    .log-fail { color: #f87171; font-weight: 600; }
-    .log-error { color: #fbbf24; }
-    .log-plain { color: #cbd5e1; }
+    :root {
+      --bg: #0c0d0f; --panel: #111215; --line: #24262b; --line2: #33363c;
+      --fg: #c8cbd0; --dim: #7a7f88; --hi: #eceef1;
+      --accent: #e0a526; --ok: #5fb760; --err: #e5534b; --info: #6ea8d8;
+      --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--fg); font: 12.5px/1.5 var(--mono); }
+    a { color: var(--info); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    #app { max-width: 1400px; margin: 0 auto; padding: 0 16px 24px; }
+
+    /* top bar */
+    .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .brand { color: var(--hi); font-weight: 700; letter-spacing: .04em; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+    .tab { background: none; border: 0; padding: 2px 0; color: var(--dim); font: inherit; cursor: pointer; border-bottom: 1px solid transparent; }
+    .tab:hover { color: var(--fg); }
+    .tab.on { color: var(--hi); border-bottom-color: var(--accent); }
+    .meta { margin-left: auto; display: flex; gap: 14px; color: var(--dim); }
+
+    /* text */
+    .dim { color: var(--dim); } .hi { color: var(--hi); } .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--accent); } .info { color: var(--info); }
+    .dot::before { content: "●"; margin-right: 5px; }
+    h2 { font-size: 11px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; margin: 18px 0 6px; }
+    .flash { margin: 10px 0 0; padding: 4px 8px; border-left: 2px solid var(--accent); background: var(--panel); color: var(--hi); }
+    .note { color: var(--dim); margin: 4px 0; }
+    .tag { color: var(--dim); border: 1px solid var(--line2); padding: 0 4px; font-size: 11px; }
+
+    /* controls */
+    .btn { background: var(--panel); color: var(--fg); border: 1px solid var(--line2); padding: 2px 9px; font: inherit; cursor: pointer; border-radius: 2px; white-space: nowrap; }
+    .btn:hover { border-color: var(--dim); color: var(--hi); }
+    .btn.pri { border-color: var(--accent); color: var(--accent); }
+    .btn.pri:hover { background: var(--accent); color: var(--bg); }
+    .btn.bad { color: var(--err); }
+    .btn.bad:hover { border-color: var(--err); }
+    .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    input, select { background: var(--bg); color: var(--hi); border: 1px solid var(--line2); border-radius: 2px; padding: 3px 6px; font: inherit; width: 100%; }
+    input:focus, select:focus { outline: none; border-color: var(--accent); }
+    input[type=checkbox] { width: auto; accent-color: var(--accent); }
+    input:-webkit-autofill, input:-webkit-autofill:focus { -webkit-box-shadow: 0 0 0 100px var(--bg) inset; -webkit-text-fill-color: var(--hi); caret-color: var(--hi); }
+    .form { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 16px; padding: 10px; border: 1px solid var(--line); background: var(--panel); }
+    .form label { display: block; }
+    .form label > span { display: block; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
+    .form .hint { font-size: 11px; color: var(--dim); }
+    .form .wide { grid-column: 1 / -1; }
+    .check { display: flex !important; gap: 6px; align-items: center; padding-top: 14px; }
+
+    /* tables */
+    .scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th { text-align: left; font-weight: 600; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; padding: 4px 8px; border-bottom: 1px solid var(--line2); white-space: nowrap; }
+    td { padding: 3px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    td.r, th.r { text-align: right; }
+    tr.click { cursor: pointer; }
+    tr.click:hover td, tr.sel td { background: var(--panel); }
+    .empty td { color: var(--dim); }
+
+    /* dashboard */
+    .cap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .meter { display: inline-flex; width: 180px; height: 10px; background: var(--line); }
+    .meter i { display: block; height: 100%; }
+    .meter .a { background: var(--accent); } .meter .s { background: var(--ok); }
+    .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0 20px; }
+    @media (max-width: 900px) { .split { grid-template-columns: 1fr; } .meta { margin-left: 0; } }
+    .logs { height: 32rem; overflow-y: auto; background: #08090a; border: 1px solid var(--line); padding: 6px 8px; white-space: pre-wrap; word-break: break-word; }
+    .logs .ts { color: #4a4e55; }
+    .log-job { color: var(--info); font-weight: 600; }
+    .log-ok { color: var(--ok); }
+    .log-fail { color: var(--err); font-weight: 600; }
+    .log-error { color: var(--accent); }
+    .log-plain { color: var(--fg); }
+
+    /* auth */
+    .auth { max-width: 340px; margin: 18vh auto 0; border: 1px solid var(--line); background: var(--panel); padding: 16px; }
+    .auth .btn { margin-top: 10px; }
   </style>
 </head>
-<body class="min-h-screen font-sans antialiased">
+<body>
   <div id="app"></div>
   <script type="module" src="/app.js"></script>
 </body>

@@ -4,7 +4,7 @@ import { LogBus } from "../src/logs.ts";
 import type { Orchestrator } from "../src/orchestrator.ts";
 import type { QueuedJob, Target } from "../src/types.ts";
 import { nextDelay, Watcher } from "../src/watcher.ts";
-import { testStore, until } from "./helpers.ts";
+import { patTokens, testStore, until } from "./helpers.ts";
 
 describe("nextDelay", () => {
   test("backoff tiers", () => {
@@ -43,7 +43,7 @@ function setup() {
   } as unknown as Orchestrator;
   const alerts: string[] = [];
   const logs = new LogBus();
-  const w = new Watcher({ store, gh, orch, logs, alert: async (a) => alerts.push(a.title), now: () => now });
+  const w = new Watcher({ store, gh, orch, logs, alert: async (a) => alerts.push(a.title), tokens: patTokens(store), now: () => now });
   return {
     store, gh, orch, w, logs, alerts, dispatched, target,
     setJobs: (j: QueuedJob[]) => (jobs = j),
@@ -103,7 +103,7 @@ describe("Watcher", () => {
     c.setFail(new GitHubAuthError("bad token"));
     await c.w.tick();
     await c.w.tick();
-    expect(c.alerts).toEqual(["GitHub PAT expired or invalid"]);
+    expect(c.alerts).toEqual(["GitHub credential expired or invalid"]);
     expect(c.w.status().targetErrors[c.target.id]).toBe("bad token");
     expect(c.w.status().lastError).toBe("o/r: bad token");
     c.setFail(new Error("boom"));
@@ -115,6 +115,15 @@ describe("Watcher", () => {
     c.setFail(new GitHubAuthError("again"));
     await c.w.tick();
     expect(c.alerts).toHaveLength(2);
+  });
+
+  test("token resolution failures (e.g. revoked app installation) are recorded and alerted", async () => {
+    const c = setup();
+    const w = new Watcher({ store: c.store, gh: c.gh, orch: c.orch, logs: c.logs, alert: async (a) => c.alerts.push(a.title), tokens: { get: async () => { throw new GitHubAuthError("installation revoked"); } } });
+    await w.pollTarget(c.target);
+    expect(w.status().targetErrors[c.target.id]).toBe("installation revoked");
+    expect(c.alerts).toEqual(["GitHub credential expired or invalid"]);
+    expect(c.dispatched).toEqual([]);
   });
 
   test("missing credential or profile is reported", async () => {
@@ -160,7 +169,7 @@ describe("Watcher", () => {
 
   test("default clock", async () => {
     const c = setup();
-    const w = new Watcher({ store: c.store, gh: c.gh, orch: c.orch, logs: c.logs, alert: async () => {} });
+    const w = new Watcher({ store: c.store, gh: c.gh, orch: c.orch, logs: c.logs, alert: async () => {}, tokens: patTokens(c.store) });
     await w.tick();
     expect(w.status().lastPollAt).toBeGreaterThan(1_000_000_000_000);
   });

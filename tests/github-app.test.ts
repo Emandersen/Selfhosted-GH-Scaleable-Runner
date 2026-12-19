@@ -1,0 +1,211 @@
+import { Database } from "bun:sqlite";
+import { describe, expect, test } from "bun:test";
+import { createVerify, generateKeyPairSync } from "node:crypto";
+import { join } from "node:path";
+import { appJwt, appManifest, APP_PERMISSIONS, GitHubApp, Tokens, type AppConfig } from "../src/github-app.ts";
+import { GitHub, GitHubAuthError } from "../src/github.ts";
+import { FakeFetch, jsonRes, tempDir, testStore } from "./helpers.ts";
+
+const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const PEM = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+const CFG: AppConfig = { id: 42, slug: "ghr-x", clientId: "Iv1.x", pem: PEM, htmlUrl: "https://gh/apps/ghr-x" };
+const NOW = 1_700_000_000_000;
+
+function setup(opts: { configured?: boolean } = {}) {
+  const clock = { now: NOW };
+  const store = testStore(() => clock.now);
+  const f = new FakeFetch();
+  const gh = new GitHub(f.fn, "https://api");
+  const app = new GitHubApp(store, gh, f.fn, () => clock.now, "https://api", "https://gh");
+  if (opts.configured !== false) store.setGitHubApp(CFG);
+  return { store, f, gh, app, clock, tokens: new Tokens(store, app) };
+}
+
+const decode = (s: string) => JSON.parse(Buffer.from(s, "base64url").toString());
+
+describe("appManifest", () => {
+  test("points GitHub back at this orchestrator; webhooks optional", () => {
+    const m = appManifest("https://ghr.example.com/", false);
+    expect(m).toMatchObject({
+      url: "https://ghr.example.com",
+      redirect_url: "https://ghr.example.com/api/github-app/callback",
+      setup_url: "https://ghr.example.com/api/github-app/setup",
+      setup_on_update: true,
+      public: false,
+      default_permissions: APP_PERMISSIONS,
+    });
+    expect(m.name).toBe("ghr-autoscale-ghr-example-com");
+    expect(m.hook_attributes).toBeUndefined();
+    const w = appManifest("http://localhost:8080", true);
+    expect(w.hook_attributes).toEqual({ url: "http://localhost:8080/api/webhooks/github", active: true });
+    expect(w.default_events).toEqual(["workflow_job"]);
+    expect(String(appManifest(`https://${"a".repeat(60)}.io`, false).name).length).toBe(34);
+  });
+});
+
+describe("appJwt", () => {
+  test("RS256 signed, backdated, <=10 min lifetime, issuer = app id", () => {
+    const jwt = appJwt(42, PEM, NOW);
+    const [h, p, s] = jwt.split(".");
+    expect(decode(h!)).toEqual({ alg: "RS256", typ: "JWT" });
+    const claims = decode(p!);
+    expect(claims.iss).toBe("42");
+    expect(claims.iat).toBe(NOW / 1000 - 60);
+    expect(claims.exp - claims.iat).toBeLessThanOrEqual(600);
+    expect(createVerify("RSA-SHA256").update(`${h}.${p}`).verify(publicKey, Buffer.from(s!, "base64url"))).toBe(true);
+  });
+});
+
+describe("GitHubApp", () => {
+  test("urls", () => {
+    const { app } = setup();
+    expect(app.manifestUrl("", "s t")).toBe("https://gh/settings/apps/new?state=s%20t");
+    expect(app.manifestUrl("acme", "s")).toBe("https://gh/organizations/acme/settings/apps/new?state=s");
+    expect(app.installUrl(CFG)).toBe("https://gh/apps/ghr-x/installations/new");
+  });
+
+  test("convert saves the app (encrypted) and returns the webhook secret; failures throw", async () => {
+    const { app, f, store } = setup({ configured: false });
+    expect(app.config()).toBeNull();
+    f.on("POST", /app-manifests\/good\/conversions$/, (_u, init) => {
+      expect((init.headers as Record<string, string>).Authorization).toBeUndefined();
+      return jsonRes({ id: 7, slug: "s", client_id: "c", pem: PEM, html_url: "https://gh/apps/s", webhook_secret: "whs" }, 201);
+    });
+    f.on("POST", /app-manifests\/bad\/conversions$/, () => jsonRes({}, 404));
+    const r = await app.convert("good");
+    expect(r).toMatchObject({ id: 7, slug: "s", clientId: "c", htmlUrl: "https://gh/apps/s", webhookSecret: "whs" });
+    expect(app.config()!.pem).toBe(PEM);
+    expect(store.getRaw("githubApp")).not.toContain("PRIVATE KEY");
+    await expect(app.convert("bad")).rejects.toThrow("GitHub App creation failed: HTTP 404");
+  });
+
+  test("listInstallations maps account type and repo selection, authenticating with the app JWT", async () => {
+    const { app, f } = setup();
+    f.on("GET", /\/app\/installations\?per_page=100$/, (_u, init) => {
+      expect((init.headers as Record<string, string>).Authorization).toMatch(/^Bearer ey/);
+      return jsonRes([
+        { id: 1, account: { login: "acme", type: "Organization" }, repository_selection: "selected" },
+        { id: 2, account: { login: "me", type: "User" }, repository_selection: "all" },
+      ]);
+    });
+    expect(await app.listInstallations(CFG)).toEqual([
+      { id: 1, account: "acme", type: "Organization", selection: "selected" },
+      { id: 2, account: "me", type: "User", selection: "all" },
+    ]);
+  });
+
+  test("installation tokens are cached until 5 minutes before expiry; null without an app", async () => {
+    const { app, f, clock } = setup();
+    let n = 0;
+    f.on("POST", /\/app\/installations\/9\/access_tokens$/, () => jsonRes({ token: `ghs_${++n}`, expires_at: new Date(clock.now + 3600_000).toISOString() }, 201));
+    expect(await app.installationToken(9)).toBe("ghs_1");
+    clock.now += 50 * 60_000;
+    expect(await app.installationToken(9)).toBe("ghs_1");
+    clock.now += 6 * 60_000;
+    expect(await app.installationToken(9)).toBe("ghs_2");
+    app.disconnect();
+    expect(await app.installationToken(9)).toBeNull();
+  });
+
+  test("installationRepos paginates and skips archived repos", async () => {
+    const { app, f } = setup();
+    const page1 = Array.from({ length: 100 }, (_, i) => ({ full_name: `me/r${i}`, archived: i === 0 }));
+    f.on("GET", /installation\/repositories\?per_page=100&page=1$/, () => jsonRes({ repositories: page1 }));
+    f.on("GET", /installation\/repositories\?per_page=100&page=2$/, () => jsonRes({ repositories: [{ full_name: "me/last", archived: false }] }));
+    const repos = await app.installationRepos("ghs");
+    expect(repos).toHaveLength(100);
+    expect(repos[0]).toBe("me/r1");
+    expect(repos.at(-1)).toBe("me/last");
+  });
+
+  test("sync creates credentials + targets, is idempotent, and only re-points targets without a working credential", async () => {
+    const { app, f, store, tokens } = setup();
+    expect((await setup({ configured: false }).app.sync().catch((e) => e)).message).toBe("no GitHub App is connected");
+    f.on("GET", /\/app\/installations/, () =>
+      jsonRes([
+        { id: 1, account: { login: "acme", type: "Organization" }, repository_selection: "all" },
+        { id: 2, account: { login: "me", type: "User" }, repository_selection: "selected" },
+      ]),
+    );
+    f.on("POST", /installations\/2\/access_tokens/, () => jsonRes({ token: "ghs_me", expires_at: new Date(NOW + 3600_000).toISOString() }));
+    f.on("GET", /installation\/repositories/, () =>
+      jsonRes({ repositories: [{ full_name: "me/a", archived: false }, { full_name: "me/b", archived: false }, { full_name: "me/c", archived: false }] }),
+    );
+    // me/b already exists with its own PAT; me/c exists but its credential was deleted
+    const own = store.createCredential("own", "ghp_own");
+    store.createTarget({ kind: "repo", name: "me/b", profileId: 1, credentialId: own.id, maxConcurrency: 1, minWarm: 0, enabled: true });
+    const tmp = store.createCredential("tmp", "x");
+    const c = store.createTarget({ kind: "repo", name: "me/c", profileId: 1, credentialId: tmp.id, maxConcurrency: 1, minWarm: 0, enabled: true });
+    store.db.query("UPDATE targets SET credential_id = NULL WHERE id = ?").run(c.id);
+    store.deleteCredential(tmp.id);
+
+    const r = await app.sync();
+    expect(r.added).toEqual(["acme", "me/a"]);
+    expect(r.installations).toHaveLength(2);
+    const byName = Object.fromEntries(store.listTargets().map((t) => [t.name, t]));
+    expect(byName.acme).toMatchObject({ kind: "org", profileId: store.universalProfile().id, maxConcurrency: 2, enabled: true });
+    expect(byName["me/b"]!.credentialId).toBe(own.id);
+    expect(byName["me/c"]!.credentialId).toBe(byName["me/a"]!.credentialId);
+    expect(tokens.isApp(byName.acme!.credentialId)).toBe(true);
+    expect(tokens.isApp(own.id)).toBe(false);
+    expect(await tokens.get(byName["me/a"]!.credentialId)).toBe("ghs_me");
+    expect(store.listCredentials().filter((x) => x.kind === "app").map((x) => x.name)).toEqual(["GitHub App · acme", "GitHub App · me"]);
+
+    expect((await app.sync()).added).toEqual([]);
+    expect(store.listCredentials()).toHaveLength(3);
+    expect(store.listTargets()).toHaveLength(4);
+  });
+
+  test("sync caps default concurrency at GLOBAL_MAX_RUNNERS", async () => {
+    const { app, f, store } = setup();
+    store.updateSettings({ globalMaxRunners: 1 });
+    f.on("GET", /\/app\/installations/, () => jsonRes([{ id: 1, account: { login: "acme", type: "Organization" }, repository_selection: "all" }]));
+    await app.sync();
+    expect(store.listTargets()[0]!.maxConcurrency).toBe(1);
+  });
+});
+
+describe("Tokens", () => {
+  test("null / PAT / installation token; mint errors propagate", async () => {
+    const { tokens, store, f } = setup();
+    expect(await tokens.get(null)).toBeNull();
+    expect(await tokens.get(999)).toBeNull();
+    expect(tokens.isApp(null)).toBe(false);
+    const p = store.createCredential("p", "ghp_1");
+    expect(await tokens.get(p.id)).toBe("ghp_1");
+    const a = store.upsertAppCredential("app", 5);
+    f.on("POST", /installations\/5\/access_tokens/, () => jsonRes({ message: "Bad credentials" }, 401));
+    await expect(tokens.get(a)).rejects.toBeInstanceOf(GitHubAuthError);
+  });
+});
+
+describe("Store: GitHub App credentials", () => {
+  test("upsert by installation, PAT overwrite converts to PAT, app config encrypted round-trip", () => {
+    const s = testStore();
+    const id = s.upsertAppCredential("GitHub App · a", 11);
+    expect(s.upsertAppCredential("GitHub App · renamed", 11)).toBe(id);
+    expect(s.listCredentials()).toEqual([{ id, name: "GitHub App · renamed", createdAt: expect.any(Number), kind: "app" }]);
+    expect(s.getCredentialSource(id)).toEqual({ installationId: 11 });
+    expect(s.hasCredential(id)).toBe(true);
+    expect(s.hasCredential(null)).toBe(false);
+    expect(s.hasCredential(999)).toBe(false);
+    s.updateCredentialToken(id, "ghp_now");
+    expect(s.getCredentialSource(id)).toEqual({ token: "ghp_now" });
+    expect(s.getGitHubApp()).toBeNull();
+    s.setGitHubApp(CFG);
+    expect(s.getGitHubApp()).toEqual(CFG);
+    s.clearGitHubApp();
+    expect(s.getGitHubApp()).toBeNull();
+  });
+
+  test("migrates a pre-GitHub-App database in place", () => {
+    const path = join(tempDir(), "old.sqlite");
+    const old = new Database(path, { create: true });
+    old.exec("CREATE TABLE credentials (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, token_enc TEXT NOT NULL, created_at INTEGER NOT NULL)");
+    old.close();
+    const s = testStore(Date.now, path);
+    expect(s.upsertAppCredential("x", 1)).toBe(1);
+    s.close();
+    expect(testStore(Date.now, path).listCredentials()[0]!.kind).toBe("app");
+  });
+});

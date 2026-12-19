@@ -1,3 +1,4 @@
+import type { TokenSource } from "./github-app.ts";
 import type { Alert } from "./alerts.ts";
 import type { Store } from "./db.ts";
 import { GitHubAuthError, type GitHub, type RateLimit } from "./github.ts";
@@ -23,6 +24,7 @@ export interface WatcherDeps {
   gh: GitHub;
   orch: Orchestrator;
   logs: LogBus;
+  tokens: TokenSource;
   alert: (a: Alert) => Promise<unknown>;
   now?: () => number;
 }
@@ -81,7 +83,12 @@ export class Watcher {
   }
 
   async pollTarget(target: Target): Promise<void> {
-    const token = this.d.store.getToken(target.credentialId);
+    let token: string | null;
+    try {
+      token = await this.d.tokens.get(target.credentialId);
+    } catch (e) {
+      return this.fail(target, e as Error);
+    }
     const profile = this.d.store.getProfile(target.profileId);
     if (!token || !profile) {
       this.targetErrors.set(target.id, "missing credential or profile");
@@ -98,13 +105,16 @@ export class Watcher {
         this.d.logs.publish("orchestrator", `[ghr] dispatched ${job.repo} › ${job.name}`);
       }
     } catch (e) {
-      const msg = (e as Error).message;
-      this.targetErrors.set(target.id, msg);
-      this.lastError = `${target.name}: ${msg}`;
-      if (e instanceof GitHubAuthError && !this.authAlerted.has(target.id)) {
-        this.authAlerted.add(target.id);
-        await this.d.alert({ title: `GitHub PAT expired or invalid`, message: `Target ${target.name}: ${msg}` });
-      }
+      await this.fail(target, e as Error);
+    }
+  }
+
+  private async fail(target: Target, e: Error): Promise<void> {
+    this.targetErrors.set(target.id, e.message);
+    this.lastError = `${target.name}: ${e.message}`;
+    if (e instanceof GitHubAuthError && !this.authAlerted.has(target.id)) {
+      this.authAlerted.add(target.id);
+      await this.d.alert({ title: `GitHub credential expired or invalid`, message: `Target ${target.name}: ${e.message}` });
     }
   }
 
