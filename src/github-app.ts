@@ -32,6 +32,8 @@ export interface HookStatus {
 export interface SyncResult {
   installations: Installation[];
   added: string[];
+  disabled: string[];
+  reenabled: string[];
 }
 
 /** Permissions an installation needs to mint JIT runners and see queued jobs. */
@@ -68,6 +70,7 @@ export function appJwt(appId: number, pem: string, now: number): string {
   return `${head}.${b64url(sig)}`;
 }
 
+const REVOKED = "GitHub App access revoked on GitHub";
 const TOKEN_MARGIN_MS = 5 * 60 * 1000;
 
 export class GitHubApp {
@@ -165,6 +168,7 @@ export class GitHubApp {
     if (!cfg) throw new Error("no GitHub App is connected");
     const installations = await this.listInstallations(cfg);
     const added: string[] = [];
+    const covered = new Set<string>();
     const profileId = this.store.universalProfile().id;
     const maxConcurrency = Math.min(2, this.store.getSettings().globalMaxRunners);
     for (const inst of installations) {
@@ -174,6 +178,7 @@ export class GitHubApp {
           ? [{ kind: "org" as const, name: inst.account }]
           : (await this.installationRepos((await this.installationToken(inst.id))!)).map((name) => ({ kind: "repo" as const, name }));
       for (const n of names) {
+        covered.add(n.name);
         const existing = this.store.listTargets().find((t) => t.name === n.name);
         if (!existing) {
           this.store.createTarget({ ...n, profileId, credentialId, maxConcurrency, minWarm: 0, enabled: true });
@@ -183,7 +188,21 @@ export class GitHubApp {
         }
       }
     }
-    return { installations, added };
+    // Targets served by the app but no longer accessible are disabled (not deleted); restored access re-enables them.
+    const appCreds = new Set(this.store.listCredentials().filter((c) => c.kind === "app").map((c) => c.id));
+    const disabled: string[] = [];
+    const reenabled: string[] = [];
+    for (const t of this.store.listTargets()) {
+      if (t.credentialId === null || !appCreds.has(t.credentialId)) continue;
+      if (!covered.has(t.name) && t.enabled) {
+        this.store.setTargetSyncState(t.id, false, REVOKED);
+        disabled.push(t.name);
+      } else if (covered.has(t.name) && !t.enabled && t.disabledReason === REVOKED) {
+        this.store.setTargetSyncState(t.id, true, null);
+        reenabled.push(t.name);
+      }
+    }
+    return { installations, added, disabled, reenabled };
   }
 
   /** GitHub page where the app's events/permissions are edited. */

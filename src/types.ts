@@ -24,6 +24,8 @@ export interface Target {
   maxConcurrency: number;
   minWarm: number;
   enabled: boolean;
+  /** Set when GitHub App sync disabled the target (e.g. access revoked); cleared on re-enable or user edit. */
+  disabledReason: string | null;
 }
 
 export interface Credential {

@@ -50,6 +50,7 @@ function toTarget(r: Row): Target {
     maxConcurrency: r.max_concurrency,
     minWarm: r.min_warm,
     enabled: !!r.enabled,
+    disabledReason: r.disabled_reason ?? null,
   };
 }
 
@@ -70,7 +71,7 @@ function toJob(r: Row): JobRecord {
 }
 
 export type ProfileInput = Omit<Profile, "id" | "isUniversal">;
-export type TargetInput = Omit<Target, "id">;
+export type TargetInput = Omit<Target, "id" | "disabledReason">;
 
 export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 export const JOB_HISTORY_LIMIT = 500;
@@ -90,6 +91,10 @@ export class Store {
     // Migration: credentials backed by a GitHub App installation.
     if (!(this.db.query("PRAGMA table_info(credentials)").all() as Row[]).some((c) => c.name === "installation_id")) {
       this.db.exec("ALTER TABLE credentials ADD COLUMN installation_id INTEGER");
+    }
+    // Migration: why a target was disabled automatically (null = enabled, or disabled by the user).
+    if (!(this.db.query("PRAGMA table_info(targets)").all() as Row[]).some((c) => c.name === "disabled_reason")) {
+      this.db.exec("ALTER TABLE targets ADD COLUMN disabled_reason TEXT");
     }
     if (!this.db.query("SELECT 1 FROM profiles WHERE is_universal = 1").get()) {
       this.db
@@ -304,10 +309,15 @@ export class Store {
   updateTarget(id: number, t: TargetInput): Target | null {
     const r = this.db
       .query(
-        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ? WHERE id = ? RETURNING *",
+        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ?, disabled_reason = NULL WHERE id = ? RETURNING *",
       )
       .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, id) as Row | null;
     return r ? toTarget(r) : null;
+  }
+
+  /** Enable/disable on behalf of GitHub App sync, recording why (null reason = user-controlled again). */
+  setTargetSyncState(id: number, enabled: boolean, reason: string | null): void {
+    this.db.query("UPDATE targets SET enabled = ?, disabled_reason = ? WHERE id = ?").run(enabled ? 1 : 0, reason, id);
   }
 
   deleteTarget(id: number): void {

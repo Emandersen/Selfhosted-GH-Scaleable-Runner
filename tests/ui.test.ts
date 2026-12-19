@@ -214,7 +214,8 @@ describe("pure helpers", () => {
     expect(empty).toContain("no targets yet");
     expect(empty).toContain("loading github app");
     expect(empty).toContain(">none<");
-    const full = renderTargets(targets, profiles, [...creds, { id: 5, name: "GitHub App · acme", kind: "app" }], targets[1], "✔ ok");
+    const full = renderTargets([{ ...targets[0], disabledReason: "GitHub App access revoked on GitHub" }, targets[1]], profiles, [...creds, { id: 5, name: "GitHub App · acme", kind: "app" }], targets[1], "✔ ok");
+    expect(full).toContain('<div class="warn">GitHub App access revoked on GitHub</div>');
     expect(full).toContain("bad token");
     expect(full).toContain(">?<");
     expect(full).toContain(">main<");

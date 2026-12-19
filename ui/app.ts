@@ -193,7 +193,7 @@ export function renderWebhook(a: Json, now: number): string {
   const credName = (id: number | null) => creds.find((c) => c.id === id)?.name ?? null;
   const rows = targets
     .map(
-      (x) => `<tr><td class="hi">${h(x.name)} <span class="tag">${x.kind}</span>${x.error ? `<div class="err">${h(x.error)}</div>` : ""}</td>
+      (x) => `<tr><td class="hi">${h(x.name)} <span class="tag">${x.kind}</span>${x.disabledReason ? `<div class="warn">${h(x.disabledReason)}</div>` : ""}${x.error ? `<div class="err">${h(x.error)}</div>` : ""}</td>
       <td>${h(profName(x.profileId))}</td><td>${credName(x.credentialId) ? h(credName(x.credentialId)!) : DASH}</td><td class="r">${x.active ?? 0}/${x.maxConcurrency}</td><td class="r">${x.minWarm}</td>
       <td>${x.enabled ? '<span class="ok">enabled</span>' : '<span class="dim">disabled</span>'}</td>
       <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="target-toggle" data-id="${x.id}" class="btn">${x.enabled ? "disable" : "enable"}</button><button data-action="target-edit" data-id="${x.id}" class="btn">edit</button><button data-action="target-delete" data-id="${x.id}" class="btn bad">delete</button></span></td></tr>`,

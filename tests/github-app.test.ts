@@ -209,3 +209,43 @@ describe("Store: GitHub App credentials", () => {
     expect(testStore(Date.now, path).listCredentials()[0]!.kind).toBe("app");
   });
 });
+
+describe("sync keeps targets consistent with GitHub access (#14)", () => {
+  test("revoked repos are disabled with a reason; restored access re-enables; user-disabled and PAT targets are untouched", async () => {
+    const { app, f, store } = setup();
+    let repos = ["me/a", "me/b"];
+    f.on("GET", /\/app\/installations/, () => jsonRes([{ id: 2, account: { login: "me", type: "User" }, repository_selection: "selected" }]));
+    f.on("POST", /installations\/2\/access_tokens/, () => jsonRes({ token: "ghs", expires_at: new Date(NOW + 3600_000).toISOString() }));
+    f.on("GET", /installation\/repositories/, () => jsonRes({ repositories: repos.map((full_name) => ({ full_name, archived: false })) }));
+    const pat = store.createCredential("pat", "ghp");
+    store.createTarget({ kind: "repo", name: "me/pat-only", profileId: 1, credentialId: pat.id, maxConcurrency: 1, minWarm: 0, enabled: true });
+    await app.sync();
+    // user disables me/a themselves
+    const a = store.listTargets().find((t) => t.name === "me/a")!;
+    store.updateTarget(a.id, { ...a, enabled: false });
+
+    repos = []; // all access revoked
+    const r = await app.sync();
+    expect(r.disabled).toEqual(["me/b"]);
+    const byName = () => Object.fromEntries(store.listTargets().map((t) => [t.name, t]));
+    expect(byName()["me/b"]).toMatchObject({ enabled: false, disabledReason: "GitHub App access revoked on GitHub" });
+    expect(byName()["me/a"]).toMatchObject({ enabled: false, disabledReason: null });
+    expect(byName()["me/pat-only"]).toMatchObject({ enabled: true, disabledReason: null });
+    expect((await app.sync()).disabled).toEqual([]); // idempotent
+
+    repos = ["me/a", "me/b"]; // access restored
+    const r2 = await app.sync();
+    expect(r2.reenabled).toEqual(["me/b"]);
+    expect(byName()["me/b"]).toMatchObject({ enabled: true, disabledReason: null });
+    expect(byName()["me/a"]!.enabled).toBe(false); // the user's choice stands
+  });
+
+  test("a user edit clears the sync reason (target becomes user-controlled)", async () => {
+    const { store } = setup();
+    const t = store.createTarget({ kind: "repo", name: "x/y", profileId: 1, credentialId: null, maxConcurrency: 1, minWarm: 0, enabled: true });
+    store.setTargetSyncState(t.id, false, "why");
+    expect(store.listTargets()[0]!.disabledReason).toBe("why");
+    store.updateTarget(t.id, { ...t, enabled: false });
+    expect(store.listTargets()[0]!.disabledReason).toBeNull();
+  });
+});
