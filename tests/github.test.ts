@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { GitHub, GitHubAuthError, GitHubError, latestRunnerAsset } from "../src/github.ts";
+import { GitHub, GitHubAuthError, GitHubError, latestRunnerAsset, parseGitHubJson } from "../src/github.ts";
 import { buildRunArgs } from "../src/runner-spec.ts";
 import type { Target } from "../src/types.ts";
 import { FakeFetch, jsonRes } from "./helpers.ts";
@@ -242,5 +242,26 @@ describe("requestsLastHour", () => {
     expect(gh.requestsLastHour()).toBe(2);
     clock.now = 61 * 60_000;
     expect(gh.requestsLastHour()).toBe(1);
+  });
+});
+
+describe("parseGitHubJson", () => {
+  test("keeps ids beyond 2^53 exact as strings; leaves safe ids, other numbers and strings alone", () => {
+    const raw = '{"id":3860578081412489217,"installation_id":9007199254740993,"run_id":12345,"count":3860578081412489217,"guid":"3860578081412489217","items":[{"id":42},{"id":1234567890123456789}]}';
+    expect(parseGitHubJson(raw)).toEqual({
+      id: "3860578081412489217",
+      installation_id: "9007199254740993",
+      run_id: 12345,
+      count: 3860578081412489000, // not an id: plain JSON semantics
+      guid: "3860578081412489217",
+      items: [{ id: 42 }, { id: "1234567890123456789" }],
+    });
+    expect(parseGitHubJson('{"id":1000000000000000}')).toEqual({ id: 1000000000000000 }); // 16 digits but safe
+  });
+
+  test("request() uses it, so huge delivery ids survive a round trip", async () => {
+    const f = new FakeFetch().on("GET", /deliveries/, () => new Response('[{"id":3860578081412489217}]', { status: 200 }));
+    const gh = new GitHub(f.fn, "https://api");
+    expect(await gh.request("t", "/app/hook/deliveries")).toEqual([{ id: "3860578081412489217" }]);
   });
 });

@@ -7,7 +7,7 @@ import type { ProfileInput, Store, TargetInput } from "./db.ts";
 import type { Docker } from "./docker.ts";
 import type { Exec } from "./exec.ts";
 import { appManifest, type GitHubApp, type Tokens } from "./github-app.ts";
-import type { FetchFn, GitHub } from "./github.ts";
+import { parseGitHubJson, type FetchFn, type GitHub } from "./github.ts";
 import type { LogBus, LogLine } from "./logs.ts";
 import type { Orchestrator } from "./orchestrator.ts";
 import { AUTOSCALE_LABEL, type Settings, type TargetKind } from "./types.ts";
@@ -187,12 +187,16 @@ export function createHandler(d: ServerDeps) {
       return json({ syncing: true });
     }
     if (event !== "workflow_job") return json({ ignored: true });
-    const ev = JSON.parse(raw) as { action: string; workflow_job?: { labels: string[] }; repository?: { full_name: string } };
-    if (ev.action !== "queued" || !ev.workflow_job?.labels.includes(AUTOSCALE_LABEL)) return json({ ignored: true });
-    const repo = ev.repository?.full_name ?? "";
-    const owner = repo.split("/")[0];
-    void d.watcher.tick((t) => (t.kind === "repo" ? t.name === repo : t.name === owner));
-    return json({ triggered: true });
+    const ev = parseGitHubJson(raw) as {
+      action: string;
+      workflow_job?: { id: number; run_id: number; name: string; labels: string[] };
+      repository?: { full_name: string };
+    };
+    const wj = ev.workflow_job;
+    if (ev.action !== "queued" || !wj?.labels.includes(AUTOSCALE_LABEL) || !ev.repository) return json({ ignored: true });
+    const job = { id: wj.id, runId: wj.run_id, name: wj.name, repo: ev.repository.full_name, labels: wj.labels };
+    // Respond right away (GitHub times out after 10s); dispatch continues in the background.
+    return json({ dispatching: d.watcher.jobQueued(job) !== null });
   }
 
   async function api(req: Request, server: ServerLike, url: URL): Promise<Response> {
@@ -416,8 +420,12 @@ export function createHandler(d: ServerDeps) {
       } catch {
         throw new HttpError(400, "publicUrl must be an absolute URL");
       }
+      // Without a shared secret every delivery would be rejected; mint one on first use.
+      const fresh = store.getSettings().webhookSecret ? undefined : randomId(32);
       try {
-        return json({ url: await d.app.setHookUrl(cfg, publicUrl) });
+        const url = await d.app.setHookUrl(cfg, publicUrl, fresh);
+        if (fresh) store.updateSettings({ webhookSecret: fresh });
+        return json({ url, secretCreated: !!fresh });
       } catch (e) {
         throw new HttpError(502, (e as Error).message);
       }

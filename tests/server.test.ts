@@ -291,7 +291,7 @@ describe("server", () => {
     }
   });
 
-  test("GitHub webhook with HMAC verification triggers a targeted poll", async () => {
+  test("GitHub webhook with HMAC verification dispatches straight from the payload", async () => {
     const c = setup();
     const payload = (action: string, labels: string[]) => JSON.stringify({ action, workflow_job: { labels }, repository: { full_name: "acme/app" } });
     const send = (body: string, sig: string | null, event = "workflow_job") =>
@@ -307,17 +307,16 @@ describe("server", () => {
     expect((await send(payload("completed", ["self-hosted-autoscale"]), sign(payload("completed", ["self-hosted-autoscale"])))).body).toEqual({ ignored: true });
     expect((await send(payload("queued", ["ubuntu-latest"]), sign(payload("queued", ["ubuntu-latest"])))).body).toEqual({ ignored: true });
     expect((await send(JSON.stringify({ action: "queued" }), sign(JSON.stringify({ action: "queued" })))).body).toEqual({ ignored: true });
-    const polled: string[] = [];
-    c.watcher.tick = async (only) => {
-      for (const t of [{ kind: "org", name: "acme" }, { kind: "repo", name: "acme/app" }, { kind: "repo", name: "acme/other" }, { kind: "org", name: "else" }] as any[]) {
-        if (only!(t)) polled.push(t.name);
-      }
-    };
-    const good = payload("queued", ["self-hosted-autoscale"]);
-    expect((await send(good, sign(good))).body).toEqual({ triggered: true });
-    expect(polled).toEqual(["acme", "acme/app"]);
-    const noRepo = JSON.stringify({ action: "queued", workflow_job: { labels: ["self-hosted-autoscale"] } });
-    expect((await send(noRepo, sign(noRepo))).body).toEqual({ triggered: true });
+    const offered: any[] = [];
+    c.watcher.jobQueued = (job) => (offered.push(job), job.repo === "acme/app" ? Promise.resolve() : null);
+    // raw text: a JS number literal would already be rounded before reaching JSON
+    const good = '{"action":"queued","workflow_job":{"id":9007199254740993,"run_id":5,"name":"build","labels":["self-hosted-autoscale"]},"repository":{"full_name":"acme/app"}}';
+    expect((await send(good, sign(good))).body).toEqual({ dispatching: true });
+    expect(offered).toEqual([{ id: "9007199254740993", runId: 5, name: "build", repo: "acme/app", labels: ["self-hosted-autoscale"] }]);
+    const other = good.replace("acme/app", "else/x");
+    expect((await send(other, sign(other))).body).toEqual({ dispatching: false });
+    const noRepo = JSON.stringify({ action: "queued", workflow_job: { id: 1, run_id: 1, name: "x", labels: ["self-hosted-autoscale"] } });
+    expect((await send(noRepo, sign(noRepo))).body).toEqual({ ignored: true });
   });
 
   test("unexpected errors become 500", async () => {
@@ -453,8 +452,10 @@ describe("GitHub App webhooks", () => {
     c.fetch.on("GET", /\/app$/, () => jsonRes({ events: [] }));
     c.fetch.on("GET", /\/app\/hook\/config$/, () => jsonRes({ url: hookUrl }));
     c.fetch.on("GET", /\/app\/hook\/deliveries/, () => jsonRes(deliveries));
+    const patches: any[] = [];
     c.fetch.on("PATCH", /\/app\/hook\/config$/, (_u, init) => {
       hookUrl = JSON.parse(String(init.body)).url;
+      patches.push(JSON.parse(String(init.body)));
       return jsonRes({ url: hookUrl });
     });
     const redelivered: string[] = [];
@@ -465,9 +466,18 @@ describe("GitHub App webhooks", () => {
     expect(st.webhook).toEqual({ enabled: true, url: hookUrl, subscribed: false, deliveries: [], lastAt: null, count: 0, healthy: false, pollSeconds: 3 });
 
     expect((await c.j("POST", "/api/github-app/webhook", { publicUrl: "nope" })).status).toBe(400);
+    expect(c.store.getSettings().webhookSecret).toBe("");
     expect((await c.j("POST", "/api/github-app/webhook", { publicUrl: "https://ghaar.example.com/ignored/path" })).body).toEqual({
       url: "https://ghaar.example.com/api/webhooks/github",
+      secretCreated: true,
     });
+    // a secret is minted, stored, and sent to GitHub in the same call; later saves keep it
+    const secret = c.store.getSettings().webhookSecret;
+    expect(secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(patches[0]).toEqual({ url: "https://ghaar.example.com/api/webhooks/github", content_type: "json", insecure_ssl: "0", secret });
+    expect((await c.j("POST", "/api/github-app/webhook", { publicUrl: "https://b.example.com" })).body.secretCreated).toBe(false);
+    expect(patches[1].secret).toBeUndefined();
+    expect(c.store.getSettings().webhookSecret).toBe(secret);
     expect((await c.j("POST", "/api/github-app/webhook/test", {})).body.error).toContain("no deliveries to resend yet");
     deliveries = [{ id: 77, event: "workflow_job", action: "queued", status_code: 502, delivered_at: "2026-01-01T00:00:00Z", redelivery: false }];
     expect((await c.j("POST", "/api/github-app/webhook/test", {})).body).toEqual({ ok: true });

@@ -26,7 +26,7 @@ export interface HookStatus {
   url: string;
   /** App is subscribed to workflow_job events (apps made before webhooks were default may not be). */
   subscribed: boolean;
-  deliveries: { id: number; event: string; status: number; at: number }[];
+  deliveries: { id: number | string; event: string; status: number; at: number }[];
 }
 
 export interface SyncResult {
@@ -199,7 +199,7 @@ export class GitHubApp {
     const [app, config, deliveries] = await Promise.all([
       this.gh.request<{ events: string[] }>(this.jwt(cfg), "/app"),
       orNull(this.gh.request<{ url: string }>(this.jwt(cfg), "/app/hook/config")),
-      orNull(this.gh.request<{ id: number; event: string; action: string | null; status_code: number; delivered_at: string; redelivery: boolean }[]>(this.jwt(cfg), "/app/hook/deliveries?per_page=10")),
+      orNull(this.gh.request<{ id: number | string; event: string; action: string | null; status_code: number; delivered_at: string; redelivery: boolean }[]>(this.jwt(cfg), "/app/hook/deliveries?per_page=10")),
     ]);
     return {
       enabled: config !== null && !!config.url,
@@ -215,15 +215,16 @@ export class GitHubApp {
   }
 
   /** Points the app's webhook at this orchestrator's public URL. */
-  async setHookUrl(cfg: AppConfig, baseUrl: string): Promise<string> {
+  async setHookUrl(cfg: AppConfig, baseUrl: string, secret?: string): Promise<string> {
     const url = `${baseUrl.replace(/\/+$/, "")}/api/webhooks/github`;
-    await this.gh.request(this.jwt(cfg), "/app/hook/config", { method: "PATCH", body: JSON.stringify({ url, content_type: "json", insecure_ssl: "0" }) });
+    const config = { url, content_type: "json", insecure_ssl: "0", ...(secret ? { secret } : {}) };
+    await this.gh.request(this.jwt(cfg), "/app/hook/config", { method: "PATCH", body: JSON.stringify(config) });
     return url;
   }
 
   /** Re-sends the most recent delivery so the user can check that GitHub reaches us. */
   async testHook(cfg: AppConfig): Promise<void> {
-    const recent = await this.gh.request<{ id: number }[]>(this.jwt(cfg), "/app/hook/deliveries?per_page=1");
+    const recent = await this.gh.request<{ id: number | string }[]>(this.jwt(cfg), "/app/hook/deliveries?per_page=1");
     if (!recent.length) throw new Error("GitHub has no deliveries to resend yet — queue a job or change the app's repo access to trigger one");
     await this.gh.request(this.jwt(cfg), `/app/hook/deliveries/${recent[0]!.id}/attempts`, { method: "POST" });
   }  disconnect(): void {

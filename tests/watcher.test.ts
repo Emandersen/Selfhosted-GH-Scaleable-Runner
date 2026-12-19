@@ -118,6 +118,46 @@ describe("Watcher", () => {
     c.advance(61 * 60 * 1000);
     expect(c.w.webhooksHealthy()).toBe(false);
     expect(c.w.status()).toMatchObject({ pollSeconds: 60, webhook: { count: 1, healthy: false } });
+  });  test("webhook fast path: dispatches the payload's job without listing; dedupes with polling; routes repo before org", async () => {
+    const c = setup();
+    c.store.createTarget({ kind: "org", name: "o", profileId: 1, credentialId: c.target.credentialId, maxConcurrency: 5, minWarm: 0, enabled: true });
+    let listed = 0;
+    const list = c.gh.listQueuedJobs;
+    c.gh.listQueuedJobs = async (t) => (listed++, list(t, ""));
+    await c.w.jobQueued(job(7));
+    expect(listed).toBe(0);
+    expect(c.dispatched).toEqual(["o/r"]); // repo target wins over org target
+    expect(c.jobIds).toEqual([7]);
+    expect(c.logs.recent().at(-1)!.line).toContain("dispatched o/r › j7");
+    // the next poll sees the same job and does not dispatch it twice
+    c.setJobs([job(7)]);
+    await c.w.tick();
+    expect(c.dispatched).toEqual(["o/r"]);
+    // other repo in the org -> org target
+    await c.w.jobQueued({ ...job(8), repo: "o/elsewhere" });
+    expect(c.dispatched).toEqual(["o/r", "o"]);
+    // unlabelled job matches no profile -> nothing
+    await c.w.jobQueued({ ...job(9), labels: ["ubuntu-latest"] });
+    expect(c.jobIds).toEqual([7, 8]);
+  });
+
+  test("webhook fast path: unknown repo, disabled target, draining → null; dispatch errors are recorded", async () => {
+    const c = setup();
+    expect(c.w.jobQueued({ ...job(1), repo: "x/y" })).toBeNull();
+    expect(c.w.jobQueued({ ...job(1), repo: "o/disabled" })).toBeNull();
+    // profile missing → null
+    c.store.updateTarget(c.target.id, { ...c.target, profileId: 999 });
+    expect(c.w.jobQueued(job(1))).toBeNull();
+    c.store.updateTarget(c.target.id, c.target);
+    (c.orch as any).draining = true;
+    expect(c.w.jobQueued(job(1))).toBeNull();
+    (c.orch as any).draining = false;
+    (c.orch as any).dispatch = async () => {
+      throw new GitHubAuthError("revoked");
+    };
+    await c.w.jobQueued(job(1));
+    expect(c.w.status().targetErrors[c.target.id]).toBe("revoked");
+    expect(c.alerts).toEqual(["GitHub credential expired or invalid"]);
   });  test("stops dispatching for a target once capacity is refused", async () => {
     const c = setup();
     c.setAccept(false);

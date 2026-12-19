@@ -4,7 +4,7 @@ import type { Store } from "./db.ts";
 import { GitHubAuthError, type GitHub, type RateLimit } from "./github.ts";
 import type { LogBus } from "./logs.ts";
 import { profileMatches, type Orchestrator } from "./orchestrator.ts";
-import type { Target } from "./types.ts";
+import type { Profile, QueuedJob, Target } from "./types.ts";
 
 const DISPATCH_TTL_MS = 10 * 60 * 1000;
 const MAX_DISPATCH_ATTEMPTS = 3;
@@ -139,22 +139,40 @@ export class Watcher {
       const jobs = await this.d.gh.listQueuedJobs(target, token);
       this.targetErrors.delete(target.id);
       this.authAlerted.delete(target.id);
-      for (const job of jobs) {
-        if (this.dispatched.has(job.id) || !profileMatches(profile, job.labels)) continue;
-        this.dispatched.set(job.id, this.now());
-        if (!(await this.d.orch.dispatch(target, job.id))) {
-          this.dispatched.delete(job.id);
-          break;
-        }
-        this.attempts.set(job.id, (this.attempts.get(job.id) ?? 0) + 1);
-        this.d.logs.publish("orchestrator", `[ghr] dispatched ${job.repo} › ${job.name}`);
-      }
+      await this.offer(target, profile, jobs);
     } catch (e) {
       await this.fail(target, e as Error);
     }
   }
 
-  private async fail(target: Target, e: Error): Promise<void> {
+  /** Dispatches queued jobs for a target (deduplicated, label-matched) until capacity is refused. */
+  private async offer(target: Target, profile: Profile, jobs: QueuedJob[]): Promise<void> {
+    for (const job of jobs) {
+      if (this.dispatched.has(job.id) || !profileMatches(profile, job.labels)) continue;
+      this.dispatched.set(job.id, this.now());
+      if (!(await this.d.orch.dispatch(target, job.id))) {
+        this.dispatched.delete(job.id);
+        break;
+      }
+      this.attempts.set(job.id, (this.attempts.get(job.id) ?? 0) + 1);
+      this.d.logs.publish("orchestrator", `[ghr] dispatched ${job.repo} › ${job.name}`);
+    }
+  }
+
+  /**
+   * Webhook fast path: dispatch straight from a `workflow_job.queued` payload. GitHub's REST listing lags
+   * its webhooks by seconds, so polling on a webhook would usually find nothing yet.
+   * Returns null when no enabled target serves the repo (or we are draining).
+   */
+  jobQueued(job: QueuedJob): Promise<void> | null {
+    if (this.d.orch.draining || this.d.orch.stopping) return null;
+    const owner = job.repo.split("/")[0];
+    const targets = this.d.store.listTargets().filter((t) => t.enabled);
+    const target = targets.find((t) => t.kind === "repo" && t.name === job.repo) ?? targets.find((t) => t.kind === "org" && t.name === owner);
+    const profile = target && this.d.store.getProfile(target.profileId);
+    if (!target || !profile) return null;
+    return this.offer(target, profile, [job]).catch((e: Error) => this.fail(target, e));
+  }  private async fail(target: Target, e: Error): Promise<void> {
     this.targetErrors.set(target.id, e.message);
     this.lastError = `${target.name}: ${e.message}`;
     if (e instanceof GitHubAuthError && !this.authAlerted.has(target.id)) {

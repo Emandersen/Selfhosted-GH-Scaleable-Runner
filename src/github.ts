@@ -32,6 +32,16 @@ export interface TokenCheck {
 const ORG_REPO_TTL_MS = 5 * 60 * 1000;
 const ETAG_CACHE_MAX = 2000;
 
+/**
+ * JSON.parse that keeps integer ids beyond Number.MAX_SAFE_INTEGER exact by turning them into strings.
+ * GitHub webhook delivery ids (~3.9e18) are already past 2^53; rounding them breaks redelivery.
+ */
+export function parseGitHubJson(text: string): unknown {
+  return JSON.parse(text.replace(/("(?:id|[a-z_]+_id)"\s*:\s*)(\d{16,})(?=\s*[,}\]])/g, (m, key: string, digits: string) =>
+    Number.isSafeInteger(Number(digits)) ? m : `${key}"${digits}"`,
+  ));
+}
+
 export class GitHub {
   rate: RateLimit = { remaining: null, limit: null, resetAt: null };
   /** Request counters; `notModified` are 304s, which GitHub does not count against the rate limit. */
@@ -81,7 +91,7 @@ export class GitHub {
     }
     if (res.status === 401) throw new GitHubAuthError(`GitHub rejected the token for ${path}`);
     if (!res.ok) throw new GitHubError(`GitHub ${res.status} for ${path}: ${(await res.text()).slice(0, 200)}`, res.status);
-    const body = res.status === 204 ? null : await res.json();
+    const body = res.status === 204 ? null : parseGitHubJson(await res.text());
     const etag = res.headers.get("etag");
     if (get && etag) {
       this.etags.delete(path);
