@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { decrypt, encrypt, randomId } from "./crypto.ts";
 import type { AppConfig } from "./github-app.ts";
-import type { Credential, JobRecord, JobStatus, Profile, Settings, Target, TargetKind } from "./types.ts";
+import type { Credential, JobRecord, JobStatus, Profile, ResourceLimits, Settings, Target, TargetKind } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -37,6 +37,7 @@ function toProfile(r: Row): Profile {
     minStandby: r.min_standby,
     maxJobMinutes: r.max_job_minutes,
     isUniversal: !!r.is_universal,
+    limits: JSON.parse(r.limits),
   };
 }
 
@@ -70,7 +71,7 @@ function toJob(r: Row): JobRecord {
   };
 }
 
-export type ProfileInput = Omit<Profile, "id" | "isUniversal">;
+export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits"> & { limits?: ResourceLimits };
 export type TargetInput = Omit<Target, "id" | "disabledReason">;
 
 export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
@@ -95,6 +96,9 @@ export class Store {
     // Migration: why a target was disabled automatically (null = enabled, or disabled by the user).
     if (!(this.db.query("PRAGMA table_info(targets)").all() as Row[]).some((c) => c.name === "disabled_reason")) {
       this.db.exec("ALTER TABLE targets ADD COLUMN disabled_reason TEXT");
+    }
+    if (!(this.db.query("PRAGMA table_info(profiles)").all() as Row[]).some((c) => c.name === "limits")) {
+      this.db.exec("ALTER TABLE profiles ADD COLUMN limits TEXT NOT NULL DEFAULT '{}'");
     }
     if (!this.db.query("SELECT 1 FROM profiles WHERE is_universal = 1").get()) {
       this.db
@@ -199,18 +203,18 @@ export class Store {
   createProfile(p: ProfileInput): Profile {
     const r = this.db
       .query(
-        "INSERT INTO profiles (name, image, entrypoint, extra_flags, labels, auto_commit_cache, min_standby, max_job_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO profiles (name, image, entrypoint, extra_flags, labels, auto_commit_cache, min_standby, max_job_minutes, limits) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes) as Row;
+      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {})) as Row;
     return toProfile(r);
   }
 
   updateProfile(id: number, p: ProfileInput): Profile | null {
     const r = this.db
       .query(
-        "UPDATE profiles SET name = ?, image = ?, entrypoint = ?, extra_flags = ?, labels = ?, auto_commit_cache = ?, min_standby = ?, max_job_minutes = ? WHERE id = ? RETURNING *",
+        "UPDATE profiles SET name = ?, image = ?, entrypoint = ?, extra_flags = ?, labels = ?, auto_commit_cache = ?, min_standby = ?, max_job_minutes = ?, limits = ? WHERE id = ? RETURNING *",
       )
-      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, id) as Row | null;
+      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), id) as Row | null;
     return r ? toProfile(r) : null;
   }
 

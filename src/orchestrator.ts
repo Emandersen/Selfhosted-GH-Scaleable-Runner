@@ -309,6 +309,7 @@ export class Orchestrator {
           image,
           entrypoint: profile.entrypoint,
           extraFlags: profile.extraFlags,
+          limits: profile.limits,
           hostTmp: join(this.d.cfg.hostTmpDir, name, "tmp"),
           hostRunnerDir: this.hostRunnerDir(name),
           hostDataDir: this.d.cfg.hostDataDir,

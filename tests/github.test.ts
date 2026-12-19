@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { GitHub, GitHubAuthError, GitHubError, latestRunnerAsset, parseGitHubJson } from "../src/github.ts";
-import { buildRunArgs } from "../src/runner-spec.ts";
+import { buildRunArgs, limitFlags } from "../src/runner-spec.ts";
 import type { Target } from "../src/types.ts";
 import { FakeFetch, jsonRes } from "./helpers.ts";
 
@@ -263,5 +263,20 @@ describe("parseGitHubJson", () => {
     const f = new FakeFetch().on("GET", /deliveries/, () => new Response('[{"id":3860578081412489217}]', { status: 200 }));
     const gh = new GitHub(f.fn, "https://api");
     expect(await gh.request("t", "/app/hook/deliveries")).toEqual([{ id: "3860578081412489217" }]);
+  });
+});
+
+describe("limitFlags (#13)", () => {
+  test("maps limits to docker run flags; swap capped to memory; empty = none", () => {
+    expect(limitFlags()).toEqual([]);
+    expect(limitFlags({ cpus: "2", memory: "8g", pidsLimit: 512, gpus: "all", shmSize: "1g" })).toEqual([
+      "--cpus", "2", "--memory", "8g", "--memory-swap", "8g", "--pids-limit", "512", "--gpus", "all", "--shm-size", "1g",
+    ]);
+  });
+
+  test("buildRunArgs places limit flags before user extra flags (so extra flags can still override)", () => {
+    const a = buildRunArgs({ name: "ghr-x", kind: "active", profileId: 1, image: "img", entrypoint: "", extraFlags: "--cpus 1", limits: { cpus: "4" }, hostTmp: "/t", hostRunnerDir: "/r", hostDataDir: "/d" });
+    expect(a.indexOf("4")).toBeLessThan(a.lastIndexOf("1"));
+    expect(a.join(" ")).toContain("--cpus 4");
   });
 });

@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { availableParallelism, totalmem } from "node:os";
 import { sendAlert } from "./alerts.ts";
 import type { Config } from "./config.ts";
 import { randomId, verifyGitHubSignature } from "./crypto.ts";
@@ -10,7 +11,8 @@ import { appManifest, type GitHubApp, type Tokens } from "./github-app.ts";
 import { parseGitHubJson, type FetchFn, type GitHub } from "./github.ts";
 import type { LogBus, LogLine } from "./logs.ts";
 import type { Orchestrator } from "./orchestrator.ts";
-import { AUTOSCALE_LABEL, type Settings, type TargetKind } from "./types.ts";
+import { formatBytes } from "./shared.ts";
+import { AUTOSCALE_LABEL, type ResourceLimits, type Settings, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
 
 export interface ServerDeps {
@@ -83,7 +85,55 @@ function intField(v: unknown, name: string, min: number, fallback?: number): num
   return n;
 }
 
-export function parseProfileInput(b: Record<string, unknown>): ProfileInput {
+/** CPUs and memory visible to this process (the host's, since the orchestrator container is unconstrained). */
+export function hostCapacity(): HostCapacity {
+  return { cpus: availableParallelism(), memBytes: totalmem() };
+}
+
+export interface HostCapacity {
+  cpus: number;
+  memBytes: number;
+}
+
+const SIZE_RE = /^(\d+(?:\.\d+)?)([bkmg]?)$/i;
+const UNIT: Record<string, number> = { "": 1, b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 };
+
+/** Bytes for a docker size string ("512m", "8g"), or null if malformed. */
+export function parseSize(s: string): number | null {
+  const m = SIZE_RE.exec(s.trim());
+  return m ? Number(m[1]) * UNIT[m[2]!.toLowerCase()]! : null;
+}
+
+/** Validates resource limits from a form (flat fields) or API (`limits` object) against the host's capacity. */
+export function parseLimits(b: Record<string, unknown>, host: HostCapacity): ResourceLimits {
+  const src = (b.limits && typeof b.limits === "object" ? b.limits : b) as Record<string, unknown>;
+  const str = (k: string) => String(src[k] ?? "").trim();
+  const out: ResourceLimits = {};
+  const cpus = str("cpus");
+  if (cpus) {
+    const n = Number(cpus);
+    if (!(n > 0)) throw new HttpError(400, "cpus must be a positive number");
+    if (n > host.cpus) throw new HttpError(400, `cpus ${cpus} exceeds this host's ${host.cpus} CPUs`);
+    out.cpus = cpus;
+  }
+  for (const k of ["memory", "shmSize"] as const) {
+    const v = str(k);
+    if (!v) continue;
+    const bytes = parseSize(v);
+    if (bytes === null || bytes <= 0) throw new HttpError(400, `${k} must look like 512m or 8g`);
+    if (k === "memory" && bytes < 6 * 1024 ** 2) throw new HttpError(400, "memory must be at least 6m (docker minimum)");
+    if (bytes > host.memBytes) throw new HttpError(400, `${k} ${v} exceeds this host's ${formatBytes(host.memBytes)} of memory`);
+    out[k] = v;
+  }
+  const pids = str("pidsLimit");
+  if (pids) out.pidsLimit = intField(pids, "pidsLimit", 1);
+  const gpus = str("gpus");
+  if (gpus) {
+    if (!/^(all|\d+|device=[\w,.:-]+)$/.test(gpus)) throw new HttpError(400, 'gpus must be "all", a count, or device=…');
+    out.gpus = gpus;
+  }
+  return out;
+}export function parseProfileInput(b: Record<string, unknown>, host: HostCapacity = hostCapacity()): ProfileInput {
   const name = String(b.name ?? "").trim();
   if (!name) throw new HttpError(400, "name is required");
   const labels = (Array.isArray(b.labels) ? b.labels : String(b.labels ?? "").split(","))
@@ -98,6 +148,7 @@ export function parseProfileInput(b: Record<string, unknown>): ProfileInput {
     autoCommitCache: b.autoCommitCache !== false,
     minStandby: intField(b.minStandby, "minStandby", 0, 0),
     maxJobMinutes: intField(b.maxJobMinutes, "maxJobMinutes", 1, 60),
+    limits: parseLimits(b, host),
   };
 }
 

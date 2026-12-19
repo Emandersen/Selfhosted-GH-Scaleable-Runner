@@ -1,3 +1,4 @@
+import type { ResourceLimits } from "./types.ts";
 import { shellSplit } from "./shared.ts";
 
 export interface RunnerPaths {
@@ -15,6 +16,18 @@ export interface RunnerSpec extends RunnerPaths {
   profileId: number;
   entrypoint: string;
   extraFlags: string;
+  limits?: ResourceLimits;
+}
+
+/** docker run flags for a profile's resource limits. */
+export function limitFlags(l: ResourceLimits = {}): string[] {
+  return [
+    ...(l.cpus ? ["--cpus", l.cpus] : []),
+    ...(l.memory ? ["--memory", l.memory, "--memory-swap", l.memory] : []),
+    ...(l.pidsLimit ? ["--pids-limit", String(l.pidsLimit)] : []),
+    ...(l.gpus ? ["--gpus", l.gpus] : []),
+    ...(l.shmSize ? ["--shm-size", l.shmSize] : []),
+  ];
 }
 
 export const CONTAINER_RUNNER_DIR = "/workspace/actions-runner";
@@ -63,6 +76,7 @@ export function buildRunArgs(s: RunnerSpec): string[] {
     `ghr.profile=${s.profileId}`,
     ...volumes.flatMap((v) => ["-v", v]),
     ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+    ...limitFlags(s.limits),
     ...shellSplit(s.extraFlags),
     "--entrypoint",
     "/bin/bash",

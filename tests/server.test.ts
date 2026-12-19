@@ -6,7 +6,7 @@ import { Docker } from "../src/docker.ts";
 import { GitHub } from "../src/github.ts";
 import { LogBus } from "../src/logs.ts";
 import { Orchestrator } from "../src/orchestrator.ts";
-import { createHandler, parseCookies, parseProfileInput } from "../src/server.ts";
+import { createHandler, hostCapacity, parseCookies, parseProfileInput, parseSize } from "../src/server.ts";
 import { Watcher } from "../src/watcher.ts";
 import { FakeExec, FakeFetch, jsonRes, pat, seedRunnerDist, testConfig, testStore, until } from "./helpers.ts";
 import { GitHubApp, Tokens } from "../src/github-app.ts";
@@ -64,12 +64,37 @@ describe("helpers", () => {
   });
   test("parseProfileInput", () => {
     expect(parseProfileInput({ name: " p ", labels: "a, self-hosted-autoscale, ,b" })).toEqual({
-      name: "p", image: "", entrypoint: "", extraFlags: "", labels: ["a", "b"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60,
+      name: "p", image: "", entrypoint: "", extraFlags: "", labels: ["a", "b"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, limits: {},
     });
     expect(parseProfileInput({ name: "p", labels: ["x"], autoCommitCache: false, minStandby: "2", maxJobMinutes: 5 })).toMatchObject({ labels: ["x"], autoCommitCache: false, minStandby: 2, maxJobMinutes: 5 });
     expect(() => parseProfileInput({})).toThrow("name is required");
     expect(() => parseProfileInput({ name: "p", maxJobMinutes: 0 })).toThrow("maxJobMinutes");
     expect(() => parseProfileInput({ name: "p", minStandby: 1.5 })).toThrow("minStandby");
+  });
+
+  test("resource limits: parsed from form fields or a limits object, validated against host capacity (#13)", () => {
+    const host = { cpus: 8, memBytes: 16 * 1024 ** 3 };
+    const p = (x: Record<string, unknown>) => parseProfileInput({ name: "p", ...x }, host).limits;
+    expect(p({})).toEqual({});
+    expect(p({ cpus: "1.5", memory: "8g", pidsLimit: "512", gpus: "all", shmSize: "1g" })).toEqual({ cpus: "1.5", memory: "8g", pidsLimit: 512, gpus: "all", shmSize: "1g" });
+    expect(p({ limits: { cpus: "2", gpus: "device=0,1" } })).toEqual({ cpus: "2", gpus: "device=0,1" });
+    expect(p({ cpus: " ", memory: "", gpus: "" })).toEqual({});
+    expect(() => p({ cpus: "0" })).toThrow("cpus must be a positive number");
+    expect(() => p({ cpus: "abc" })).toThrow("cpus must be a positive number");
+    expect(() => p({ cpus: "16" })).toThrow("exceeds this host's 8 CPUs");
+    expect(() => p({ memory: "lots" })).toThrow("memory must look like 512m or 8g");
+    expect(() => p({ memory: "1m" })).toThrow("at least 6m");
+    expect(() => p({ memory: "32g" })).toThrow("exceeds this host's 16.0 GB of memory");
+    expect(() => p({ shmSize: "0" })).toThrow("shmSize must look like");
+    expect(() => p({ pidsLimit: "0" })).toThrow("pidsLimit");
+    expect(() => p({ gpus: "some" })).toThrow('gpus must be "all"');
+    expect(parseSize("512m")).toBe(512 * 1024 ** 2);
+    expect(parseSize("2048")).toBe(2048);
+    expect(parseSize("1.5G")).toBe(1.5 * 1024 ** 3);
+    expect(parseSize("x")).toBeNull();
+    // default host capacity comes from the OS
+    expect(hostCapacity().cpus).toBeGreaterThan(0);
+    expect(parseProfileInput({ name: "p", cpus: "1" }).limits).toEqual({ cpus: "1" });
   });
 });
 

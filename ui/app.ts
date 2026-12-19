@@ -115,6 +115,12 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
     </div>`;
 }
 
+/** Compact summary of a profile's resource limits. */
+export function limitsText(l: Json = {}): string {
+  const parts = [l.cpus && `${l.cpus} cpu`, l.memory && `${l.memory} mem`, l.pidsLimit && `${l.pidsLimit} pids`, l.gpus && `gpu ${l.gpus}`, l.shmSize && `${l.shmSize} shm`].filter(Boolean);
+  return parts.length ? h(parts.join(" · ")) : '<span class="dim">unlimited</span>';
+}
+
 export function renderProfiles(profiles: Json[], editing: Json | null): string {
   const p = editing ?? {};
   const form = `<form data-form="profile" data-id="${p.id ?? ""}" class="form">
@@ -126,6 +132,11 @@ export function renderProfiles(profiles: Json[], editing: Json | null): string {
     ${field("extra docker flags", `<input name="extraFlags" value="${h(p.extraFlags ?? "")}" placeholder="--memory 8g -v /srv/x:/x">`)}
     ${field("MIN_STANDBY_RUNNERS", `<input name="minStandby" type="number" min="0" value="${p.minStandby ?? 0}">`)}
     ${field("MAX_JOB_MINUTES", `<input name="maxJobMinutes" type="number" min="1" value="${p.maxJobMinutes ?? 60}">`)}
+    ${field("cpus", `<input name="cpus" value="${h(p.limits?.cpus ?? "")}" placeholder="unlimited">`, "e.g. 2 or 1.5")}
+    ${field("memory", `<input name="memory" value="${h(p.limits?.memory ?? "")}" placeholder="unlimited">`, "e.g. 8g; swap is capped to the same")}
+    ${field("pids limit", `<input name="pidsLimit" type="number" min="1" value="${p.limits?.pidsLimit ?? ""}" placeholder="unlimited">`)}
+    ${field("gpus", `<input name="gpus" value="${h(p.limits?.gpus ?? "")}" placeholder="none">`, "all, a count, or device=0,1")}
+    ${field("shm size", `<input name="shmSize" value="${h(p.limits?.shmSize ?? "")}" placeholder="docker default (64m)">`)}
     <label class="check"><input type="checkbox" name="autoCommitCache" ${p.autoCommitCache === false ? "" : "checked"}> AUTO_COMMIT_CACHE</label>
     <div class="wide row"><button class="btn pri">save</button>${p.id ? `<button type="button" data-action="profile-cancel" class="btn">cancel</button>` : ""}</div>
   </form>`;
@@ -133,11 +144,11 @@ export function renderProfiles(profiles: Json[], editing: Json | null): string {
     .map(
       (x) => `<tr><td class="hi">${h(x.name)}${x.isUniversal ? ' <span class="tag">default</span>' : ""}</td>
       <td>${x.image ? h(x.image) : '<span class="dim">(default)</span>'}</td><td>${h(["self-hosted-autoscale", ...x.labels].join(", "))}</td>
-      <td class="r">${x.minStandby}</td><td class="r">${x.maxJobMinutes}m</td><td>${x.autoCommitCache ? "on" : '<span class="dim">off</span>'}</td>
+      <td class="r">${x.minStandby}</td><td class="r">${x.maxJobMinutes}m</td><td>${limitsText(x.limits)}</td><td>${x.autoCommitCache ? "on" : '<span class="dim">off</span>'}</td>
       <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="profile-edit" data-id="${x.id}" class="btn">edit</button>${x.isUniversal ? "" : `<button data-action="profile-delete" data-id="${x.id}" class="btn bad">delete</button>`}</span></td></tr>`,
     )
     .join("");
-  return `<h2>runner profiles</h2>${table(["name", "image", "labels", ">standby", ">timeout", "cache", ""], rows, "no profiles")}<h2>${p.id ? "edit" : "add"}</h2>${form}`;
+  return `<h2>runner profiles</h2>${table(["name", "image", "labels", ">standby", ">timeout", "limits", "cache", ""], rows, "no profiles")}<h2>${p.id ? "edit" : "add"}</h2>${form}`;
 }
 
 /** GitHub App panel: one-click app creation, then GitHub's own install / repo-access screen. */

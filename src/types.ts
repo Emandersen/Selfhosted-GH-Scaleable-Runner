@@ -10,6 +10,21 @@ export interface Profile {
   minStandby: number;
   maxJobMinutes: number;
   isUniversal: boolean;
+  /** Per-runner container limits; empty = unlimited. */
+  limits: ResourceLimits;
+}
+
+export interface ResourceLimits {
+  /** docker --cpus, e.g. "2" or "1.5" */
+  cpus?: string;
+  /** docker --memory (swap capped to the same value), e.g. "8g" */
+  memory?: string;
+  /** docker --pids-limit */
+  pidsLimit?: number;
+  /** docker --gpus, e.g. "all", "1" or "device=0,1" */
+  gpus?: string;
+  /** docker --shm-size, e.g. "1g" */
+  shmSize?: string;
 }
 
 export type TargetKind = "org" | "repo";

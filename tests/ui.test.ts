@@ -15,6 +15,7 @@ import {
   renderMeta,
   parseHash,
   renderProfiles,
+  limitsText,
   renderSettings,
   renderShell,
   renderTargets,
@@ -154,6 +155,11 @@ describe("pure helpers", () => {
     expect(e).toContain("readonly");
     expect(e).toContain("profile-cancel");
     expect(renderProfiles(profiles, profiles[1])).not.toContain("checked>");
+    expect(limitsText()).toContain("unlimited");
+    expect(limitsText({ cpus: "2", memory: "8g", pidsLimit: 100, gpus: "all", shmSize: "1g" })).toBe("2 cpu · 8g mem · 100 pids · gpu all · 1g shm");
+    const lim = renderProfiles([{ ...profiles[1], limits: { cpus: "2" } }], { ...profiles[1], limits: { cpus: "2", memory: "4g", pidsLimit: 50, gpus: "1", shmSize: "256m" } });
+    expect(lim).toContain(">2 cpu<");
+    for (const v of ['name="cpus" value="2"', 'name="memory" value="4g"', 'name="pidsLimit" type="number" min="1" value="50"', 'name="gpus" value="1"', 'name="shmSize" value="256m"']) expect(lim).toContain(v);
   });
 
   test("renderGitHubApp: loading, connect form, connected", () => {
