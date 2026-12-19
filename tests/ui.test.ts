@@ -1,0 +1,552 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import {
+  App,
+  ago,
+  autoStart,
+  formData,
+  renderAuth,
+  renderCache,
+  renderDashboard,
+  renderJobs,
+  renderLogLines,
+  renderProfiles,
+  renderSettings,
+  renderShell,
+  renderTargets,
+  type AppDeps,
+} from "../ui/app.ts";
+
+const win = new Window({ url: "http://localhost/" });
+const doc = win.document as unknown as Document;
+const g = globalThis as any;
+let prevDoc: unknown;
+beforeAll(() => {
+  prevDoc = g.document;
+  g.document = doc;
+});
+afterAll(() => {
+  g.document = prevDoc;
+  void win.happyDOM.close();
+});
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const settle = async () => {
+  for (let i = 0; i < 10; i++) await tick();
+};
+
+const NOW = 1_700_000_000_000;
+const status = (over: any = {}) => ({
+  capacity: { active: 1, standby: 1, max: 4 },
+  draining: false,
+  lastError: "",
+  watcher: { running: true, lastPollAt: NOW - 5000, lastError: "", rate: { remaining: null, limit: null } },
+  runners: [],
+  ...over,
+});
+const profiles = [
+  { id: 1, name: "universal", isUniversal: true, image: "", labels: [], minStandby: 1, maxJobMinutes: 60, autoCommitCache: true },
+  { id: 2, name: "gpu", isUniversal: false, image: "img/gpu", labels: ["gpu"], minStandby: 0, maxJobMinutes: 30, autoCommitCache: false },
+];
+const targets = [
+  { id: 1, name: "o/r", kind: "repo", profileId: 1, credentialId: 1, maxConcurrency: 2, minWarm: 0, enabled: true, active: 1, error: "bad token" },
+  { id: 2, name: "org", kind: "org", profileId: 9, credentialId: null, maxConcurrency: 3, minWarm: 1, enabled: false },
+];
+const creds = [{ id: 1, name: "main" }];
+const jobs = [
+  { id: 7, target: "o/r", jobName: "build", profile: "universal", durationSec: 65, status: "succeeded", finishedAt: NOW },
+  { id: 8, target: "o/r", jobName: "x", profile: "universal", durationSec: 1, status: "weird", finishedAt: NOW },
+];
+const cache = {
+  ttlDays: 7,
+  images: [
+    { ref: "ghr-cache/universal:latest", size: "1GB", createdAt: NOW - 1000, expiresAt: NOW + 3600_000 },
+    { ref: "ghr-cache/old:latest", size: "2GB", createdAt: NOW - 1000, expiresAt: NOW - 1 },
+  ],
+  disk: { toolcache: 2048, pkg: 0 },
+};
+const settings = { globalMaxRunners: 4, pollInterval: 3, cacheTtlDays: 7, webhookSecret: "s", discordWebhook: "", ntfyUrl: "" };
+
+describe("pure helpers", () => {
+  test("ago", () => {
+    expect(ago(null, NOW)).toBe("never");
+    expect(ago(NOW - 65_000, NOW)).toContain("ago");
+    expect(ago(NOW + 5000, NOW)).toContain("ago");
+  });
+
+  test("renderLogLines hides banner and filters", () => {
+    const lines = [
+      { seq: 1, ts: NOW, runner: "ghr-a", line: "banner junk" },
+      { seq: 2, ts: NOW, runner: "ghr-a", line: "Listening for Jobs" },
+      { seq: 3, ts: NOW, runner: "ghr-b", line: "Listening for Jobs" },
+      { seq: 3, ts: NOW, runner: "ghr-b", line: "✖ failed <x>" },
+    ];
+    const all = renderLogLines(lines, null);
+    expect(all).not.toContain("banner junk");
+    expect(all).toContain("&lt;x&gt;");
+    expect(renderLogLines(lines, "ghr-a")).not.toContain("failed");
+    expect(renderLogLines([], null)).toContain("No log output");
+  });
+
+  test("renderAuth / renderShell", () => {
+    expect(renderAuth(true)).toContain('data-form="setup"');
+    const login = renderAuth(false, "nope <b>");
+    expect(login).toContain('data-form="login"');
+    expect(login).toContain("nope &lt;b&gt;");
+    expect(renderShell("jobs", "BODY", "")).not.toContain("data-flash");
+    expect(renderShell("jobs", "BODY", "hi")).toContain("data-flash");
+  });
+
+  test("renderDashboard variants", () => {
+    const a = renderDashboard(status(), [], null, NOW);
+    expect(a).toContain("unknown");
+    expect(a).toContain("Graceful Drain");
+    expect(a).toContain("No runners.");
+    expect(a).toContain("polling");
+    const b = renderDashboard(
+      status({
+        draining: true,
+        lastError: "boom",
+        watcher: { running: true, lastPollAt: null, lastError: "rate", rate: { remaining: 10, limit: 5000 } },
+        runners: [
+          { name: "ghr-a", kind: "active", profile: "universal", target: "o/r", jobName: "build", assignedAt: NOW - 1000, startedAt: NOW - 9000 },
+          { name: "ghr-b", kind: "standby", profile: "universal", target: null, jobName: null, assignedAt: null, startedAt: NOW - 9000 },
+        ],
+      }),
+      [],
+      "ghr-a",
+      NOW,
+    );
+    expect(b).toContain("10 / 5000 remaining");
+    expect(b).toContain("Resume");
+    expect(b).toContain("draining");
+    expect(b).toContain("paused");
+    expect(b).toContain("boom");
+    expect(b).toContain("Live logs: ghr-a");
+  });
+
+  test("renderProfiles new and editing", () => {
+    const n = renderProfiles(profiles, null);
+    expect(n).toContain("New specialized profile");
+    expect(n).toContain('data-action="profile-delete" data-id="2"');
+    expect(n).not.toContain('data-action="profile-delete" data-id="1"');
+    const e = renderProfiles(profiles, profiles[0]);
+    expect(e).toContain("Edit universal");
+    expect(e).toContain("readonly");
+    expect(e).toContain("profile-cancel");
+    expect(renderProfiles(profiles, profiles[1])).not.toContain("checked>");
+  });
+
+  test("renderTargets variants", () => {
+    const empty = renderTargets([], profiles, [], null, "");
+    expect(empty).toContain("No targets yet.");
+    expect(empty).toContain("None");
+    const full = renderTargets(targets, profiles, creds, targets[1], "✔ ok");
+    expect(full).toContain("bad token");
+    expect(full).toContain(">?<");
+    expect(full).toContain("Enable");
+    expect(full).toContain("Edit org");
+    expect(full).toContain("data-test-result");
+    expect(full).toContain("target-cancel");
+    expect(renderTargets(targets, profiles, creds, targets[0], "")).toContain("leave blank to keep");
+  });
+
+  test("renderJobs / renderCache / renderSettings", () => {
+    expect(renderJobs([], null)).toContain("No jobs yet.");
+    const d = renderJobs(jobs, { jobName: "build", target: "o/r", log: "ok\n✖ failed" });
+    expect(d).toContain("data-job-log");
+    expect(d).toContain("text-emerald-400");
+    expect(renderCache({ ttlDays: 0, images: [], disk: {} }, NOW)).toContain("No cached images.");
+    const c = renderCache(cache, NOW);
+    expect(c).toContain("expired");
+    expect(c).toContain("left");
+    expect(c).toContain(".cache/toolcache");
+    expect(renderSettings(settings)).toContain('name="globalMaxRunners"');
+  });
+
+  test("formData reads checkboxes and values, skips unnamed", () => {
+    const host = doc.createElement("div");
+    host.innerHTML = `<form><input name="a" value="x"><input type="checkbox" name="b" checked><input type="checkbox" name="c"><button>go</button></form>`;
+    expect(formData(host.querySelector("form")!)).toEqual({ a: "x", b: true, c: false });
+  });
+});
+
+type Route = (body: any) => { status?: number; body: any } | Promise<{ status?: number; body: any }>;
+
+class Harness {
+  routes = new Map<string, Route>();
+  calls: { method: string; path: string; body: any }[] = [];
+  intervals: (() => void)[] = [];
+  cleared = 0;
+  confirmAnswer = true;
+  es: any[] = [];
+  root = doc.createElement("div");
+  app: App;
+  constructor() {
+    doc.body.innerHTML = "";
+    doc.body.appendChild(this.root);
+    const self = this;
+    class FakeES {
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      closed = false;
+      constructor(readonly url: string) {
+        self.es.push(this);
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+    const deps: AppDeps = {
+      fetch: (async (path: string, init: RequestInit) => {
+        const method = init.method!;
+        const body = init.body ? JSON.parse(init.body as string) : undefined;
+        this.calls.push({ method, path, body });
+        const r = this.routes.get(`${method} ${path}`);
+        const out = r ? await r(body) : { status: 404, body: {} };
+        return new Response(JSON.stringify(out.body), { status: out.status ?? 200 });
+      }) as any,
+      EventSource: FakeES as any,
+      setInterval: ((fn: () => void) => {
+        this.intervals.push(fn);
+        return 42;
+      }) as any,
+      clearInterval: (() => {
+        this.cleared++;
+      }) as any,
+      confirm: () => this.confirmAnswer,
+    };
+    this.app = new App(this.root as unknown as HTMLElement, deps);
+  }
+  on(key: string, r: Route | any) {
+    this.routes.set(key, typeof r === "function" ? r : () => ({ body: r }));
+    return this;
+  }
+  authed() {
+    return this.on("GET /api/auth/state", { authenticated: true, setupRequired: false })
+      .on("GET /api/status", status())
+      .on("GET /api/profiles", profiles)
+      .on("GET /api/targets", targets)
+      .on("GET /api/credentials", creds)
+      .on("GET /api/jobs?limit=200", jobs)
+      .on("GET /api/cache", cache)
+      .on("GET /api/settings", settings);
+  }
+  q(sel: string) {
+    return this.root.querySelector(sel) as unknown as HTMLElement;
+  }
+  async click(sel: string) {
+    const el = this.q(sel);
+    if (!el) throw new Error(`no element ${sel}`);
+    el.click();
+    await settle();
+  }
+  async submit(sel: string) {
+    const f = this.q(sel) as HTMLFormElement;
+    f.dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+    await settle();
+  }
+  last(path: string) {
+    return [...this.calls].reverse().find((c) => c.path === path && c.method !== "GET");
+  }
+}
+
+describe("App", () => {
+  let H: Harness;
+  beforeEach(() => {
+    H = new Harness();
+  });
+
+  test("unauthenticated boot shows setup; setup error then success", async () => {
+    let ok = false;
+    H.on("GET /api/auth/state", () => ({ body: ok ? { authenticated: true } : { authenticated: false, setupRequired: true } }))
+      .on("POST /api/auth/setup", (b: any) => (b.password === "good-pass" ? ((ok = true), { body: { ok: true } }) : { status: 400, body: { error: "too short" } }))
+      .on("GET /api/status", status());
+    await H.app.boot();
+    expect(H.q('[data-form="setup"]')).toBeTruthy();
+    expect(H.app.render()).toBeUndefined(); // not authed: no-op
+    (H.q('input[name="password"]') as HTMLInputElement).value = "x";
+    await H.submit('[data-form="setup"]');
+    expect(H.q("[data-error]").textContent).toBe("too short");
+    (H.q('input[name="password"]') as HTMLInputElement).value = "good-pass";
+    await H.submit('[data-form="setup"]');
+    expect(H.app.authed).toBe(true);
+    expect(H.q("[data-capacity]")).toBeTruthy();
+  });
+
+  test("login screen and error falls back to HTTP status", async () => {
+    H.on("GET /api/auth/state", { authenticated: false, setupRequired: false }).on("POST /api/auth/login", () => ({ status: 403, body: {} }));
+    await H.app.boot();
+    expect(H.q('[data-form="login"]')).toBeTruthy();
+    await H.submit('[data-form="login"]');
+    expect(H.q("[data-error]").textContent).toBe("HTTP 403");
+  });
+
+  test("authed boot: SSE logs, cap, stick-to-bottom, status polling", async () => {
+    H.authed();
+    await H.app.boot();
+    expect(H.es[0].url).toBe("/api/logs/stream");
+    const es = H.es[0];
+    es.onmessage({ data: JSON.stringify({ seq: 1, ts: NOW, runner: "ghr-a", line: "[ghr] hello" }) });
+    expect(H.q("[data-logs]").textContent).toContain("hello");
+    H.app.logs.length = 0;
+    for (let i = 0; i < 3000; i++) H.app.logs.push({ seq: i, ts: NOW, runner: "r", line: "[ghr] x" });
+    es.onmessage({ data: JSON.stringify({ seq: 9, ts: NOW, runner: "r", line: "[ghr] y" }) });
+    expect(H.app.logs.length).toBe(3000);
+    expect(H.app.logs.at(-1)!.line).toBe("[ghr] y");
+    // non-stick: pretend scrolled up
+    const el = H.q("[data-logs]") as any;
+    Object.defineProperty(el, "scrollHeight", { value: 1000, configurable: true });
+    Object.defineProperty(el, "clientHeight", { value: 100, configurable: true });
+    el.scrollTop = 0;
+    H.app.renderLogs();
+    expect(el.scrollTop).toBe(0);
+    // poll
+    H.on("GET /api/status", status({ capacity: { active: 2, standby: 0, max: 4 } }));
+    H.intervals[0]!();
+    await settle();
+    expect(H.q("[data-capacity]").textContent).toContain("2 active");
+    // poll error swallowed
+    H.on("GET /api/status", () => ({ status: 500, body: { error: "x" } }));
+    await H.app.refreshStatus();
+    // non-dashboard: no fetch, no logs element
+    await H.click('[data-tab="jobs"]');
+    const n = H.calls.length;
+    await H.app.refreshStatus();
+    H.app.renderLogs();
+    expect(H.calls.length).toBe(n);
+  });
+
+  test("render skips when a form input is focused", async () => {
+    H.authed();
+    await H.app.boot();
+    await H.click('[data-tab="settings"]');
+    const inp = H.q('input[name="pollInterval"]') as HTMLInputElement;
+    inp.focus();
+    H.app.flash = "should not appear";
+    H.app.render();
+    expect(H.q("[data-flash]")).toBeNull();
+    inp.blur();
+  });
+
+  test("tabs render each view; empty dashboard/cache/settings; fetch error flashes", async () => {
+    H.authed();
+    await H.app.boot();
+    for (const t of ["profiles", "targets", "jobs", "cache", "settings", "dashboard"]) {
+      await H.click(`[data-tab="${t}"]`);
+      expect(H.app.tab).toBe(t as any);
+    }
+    H.on("GET /api/cache", () => ({ status: 500, body: { error: "cache down" } }));
+    (H.app as any).data = {};
+    await H.app.show("cache");
+    expect(H.q("[data-flash]").textContent).toBe("cache down");
+    H.on("GET /api/settings", () => ({ status: 500, body: { error: "s down" } }));
+    await H.app.show("settings");
+    H.app.status = null;
+    H.on("GET /api/status", () => ({ status: 500, body: { error: "st" } }));
+    await H.app.show("dashboard");
+    expect(H.q("main")!.innerHTML).toBe("");
+  });
+
+  test("401 on an authed request re-boots to the login screen", async () => {
+    H.authed();
+    await H.app.boot();
+    H.on("GET /api/auth/state", { authenticated: false, setupRequired: false }).on("GET /api/jobs?limit=200", () => ({ status: 401, body: { error: "unauthorized" } }));
+    await H.click('[data-tab="jobs"]');
+    expect(H.es[0].closed).toBe(true);
+    expect(H.cleared).toBe(1);
+    expect(H.q('[data-form="login"]')).toBeTruthy();
+  });
+
+  test("dashboard actions", async () => {
+    H.authed()
+      .on("POST /api/actions/drain", { ok: true })
+      .on("POST /api/actions/resume", { ok: true })
+      .on("POST /api/actions/kill-all", { ok: true })
+      .on("POST /api/actions/spawn", () => ({ status: 409, body: { error: "at capacity" } }))
+      .on("POST /api/auth/logout", { ok: true })
+      .on("GET /api/status", status({ runners: [{ name: "ghr-a", kind: "standby", profile: "universal", startedAt: NOW }] }));
+    await H.app.boot();
+    await H.click('[data-action="filter"][data-runner="ghr-a"]');
+    expect(H.app.filter).toBe("ghr-a");
+    await H.click('[data-action="filter"][data-runner=""]');
+    expect(H.app.filter).toBeNull();
+    await H.click('[data-action="drain"]');
+    expect(H.q("[data-flash]").textContent).toContain("Draining");
+    H.on("GET /api/status", status({ draining: true }));
+    await H.app.show("dashboard");
+    await H.click('[data-action="resume"]');
+    expect(H.app.flash).toBe("Resumed.");
+    H.confirmAnswer = false;
+    await H.click('[data-action="kill-all"]');
+    expect(H.last("/api/actions/kill-all")).toBeUndefined();
+    H.confirmAnswer = true;
+    await H.click('[data-action="kill-all"]');
+    expect(H.app.flash).toBe("All runners killed.");
+    await H.click('[data-action="spawn"]');
+    expect(H.app.flash).toBe("at capacity");
+    // clicks on non-action elements are ignored
+    await H.click("main");
+    await H.click('[data-action="logout"]');
+    expect(H.last("/api/auth/logout")).toBeTruthy();
+  });
+
+  test("profiles: edit, cancel, delete, create, update", async () => {
+    H.authed()
+      .on("DELETE /api/profiles/2", { ok: true })
+      .on("POST /api/profiles", { id: 3 })
+      .on("PUT /api/profiles/2", { id: 2 });
+    await H.app.boot();
+    await H.click('[data-tab="profiles"]');
+    await H.click('[data-action="profile-edit"][data-id="2"]');
+    expect(H.app.editingProfile.name).toBe("gpu");
+    await H.click('[data-action="profile-cancel"]');
+    expect(H.app.editingProfile).toBeNull();
+    H.confirmAnswer = false;
+    await H.click('[data-action="profile-delete"][data-id="2"]');
+    expect(H.last("/api/profiles/2")).toBeUndefined();
+    H.confirmAnswer = true;
+    await H.click('[data-action="profile-delete"][data-id="2"]');
+    expect(H.app.flash).toBe("Profile deleted.");
+    (H.q('input[name="name"]') as HTMLInputElement).value = "new";
+    await H.submit('[data-form="profile"]');
+    expect(H.last("/api/profiles")!.body).toMatchObject({ name: "new", autoCommitCache: true });
+    await H.click('[data-action="profile-edit"][data-id="2"]');
+    await H.submit('[data-form="profile"]');
+    expect(H.last("/api/profiles/2")!.method).toBe("PUT");
+    expect(H.app.flash).toBe("Profile saved.");
+  });
+
+  test("targets: edit, cancel, toggle, delete, cred delete, test-token, create, update", async () => {
+    H.authed()
+      .on("PUT /api/targets/1", { ok: true })
+      .on("DELETE /api/targets/1", { ok: true })
+      .on("DELETE /api/credentials/1", { ok: true })
+      .on("POST /api/targets", { id: 3 });
+    await H.app.boot();
+    await H.click('[data-tab="targets"]');
+    await H.click('[data-action="target-edit"][data-id="1"]');
+    expect(H.app.editingTarget.name).toBe("o/r");
+    await H.click('[data-action="target-cancel"]');
+    expect(H.app.editingTarget).toBeNull();
+    await H.click('[data-action="target-toggle"][data-id="1"]');
+    expect(H.last("/api/targets/1")!.body.enabled).toBe(false);
+    H.confirmAnswer = false;
+    await H.click('[data-action="target-delete"][data-id="1"]');
+    await H.click('[data-action="cred-delete"][data-id="1"]');
+    expect(H.last("/api/credentials/1")).toBeUndefined();
+    H.confirmAnswer = true;
+    await H.click('[data-action="target-delete"][data-id="1"]');
+    expect(H.app.flash).toBe("Target removed.");
+    await H.click('[data-action="cred-delete"][data-id="1"]');
+    expect(H.app.flash).toBe("Credential deleted.");
+
+    // test-token: ok with new token, fail with saved credential, then a thrown error
+    H.on("POST /api/targets/test-token", (b: any) => ({ body: { ok: !!b.token, message: b.token ? "fine" : "missing scope" } }));
+    (H.q('input[name="name"]') as HTMLInputElement).value = "o/new";
+    (H.q('input[name="token"]') as HTMLInputElement).value = "ghp_x";
+    await H.click('[data-action="test-token"]');
+    expect(H.q("[data-test-result]").textContent).toBe("✔ fine");
+    expect(H.app.editingTarget.name).toBe("o/new");
+    (H.q('select[name="credentialId"]') as HTMLSelectElement).value = "1";
+    (H.q('input[name="token"]') as HTMLInputElement).value = "";
+    await H.click('[data-action="test-token"]');
+    expect(H.last("/api/targets/test-token")!.body.credentialId).toBe(1);
+    expect(H.app.testResult).toBe("✖ missing scope");
+    H.on("POST /api/targets/test-token", () => ({ status: 400, body: { error: "bad" } }));
+    await H.click('[data-action="test-token"]');
+    expect(H.app.testResult).toBe("✖ bad");
+
+    // create (editingTarget has no id → POST), credentialId set
+    await H.submit('[data-form="target"]');
+    expect(H.last("/api/targets")!.body).toMatchObject({ name: "o/new", credentialId: 1, profileId: 1, enabled: true });
+    expect(H.app.testResult).toBe("");
+    // update without credential
+    await H.click('[data-action="target-edit"][data-id="1"]');
+    (H.q('select[name="credentialId"]') as HTMLSelectElement).value = "";
+    await H.submit('[data-form="target"]');
+    expect(H.last("/api/targets/1")!.body.credentialId).toBeNull();
+    expect(H.app.flash).toBe("Target saved.");
+  });
+
+  test("test-token with no prior editing target", async () => {
+    H.authed().on("POST /api/targets/test-token", { ok: true, message: "ok" });
+    await H.app.boot();
+    await H.click('[data-tab="targets"]');
+    await H.click('[data-action="test-token"]');
+    expect(H.app.editingTarget.credentialId).toBeNull();
+  });
+
+  test("jobs, cache, settings actions", async () => {
+    H.authed()
+      .on("GET /api/jobs/7", { id: 7, jobName: "build", target: "o/r", log: "line" })
+      .on("POST /api/cache/clear", { ok: true })
+      .on("PUT /api/settings", { ok: true });
+    await H.app.boot();
+    await H.click('[data-tab="jobs"]');
+    await H.click('[data-action="job-open"][data-id="7"]');
+    expect(H.q("[data-job-log]").textContent).toBe("line");
+    await H.click('[data-action="job-close"]');
+    expect(H.app.jobDetail).toBeNull();
+
+    await H.click('[data-tab="cache"]');
+    await H.click('[data-action="cache-clear-image"]');
+    expect(H.last("/api/cache/clear")!.body).toEqual({ image: "ghr-cache/universal:latest" });
+    await H.click('[data-action="cache-clear-disk"]');
+    expect(H.last("/api/cache/clear")!.body).toEqual({ disk: true });
+    H.confirmAnswer = false;
+    await H.click('[data-action="cache-clear-all"]');
+    expect(H.last("/api/cache/clear")!.body).toEqual({ disk: true });
+    H.confirmAnswer = true;
+    await H.click('[data-action="cache-clear-all"]');
+    expect(H.last("/api/cache/clear")!.body).toEqual({ all: true });
+
+    await H.click('[data-tab="settings"]');
+    await H.submit('[data-form="settings"]');
+    expect(H.last("/api/settings")!.body.globalMaxRunners).toBe("4");
+    expect(H.app.flash).toBe("Settings saved.");
+    H.on("POST /api/settings/test-alert", { ok: true, errors: [] });
+    await H.click('[data-action="test-alert"]');
+    expect(H.app.flash).toBe("Test alert sent.");
+    H.on("POST /api/settings/test-alert", { ok: false, errors: ["discord: HTTP 404", "ntfy: x"] });
+    await H.click('[data-action="test-alert"]');
+    expect(H.app.flash).toBe("Alert errors: discord: HTTP 404; ntfy: x");
+  });
+
+  test("unknown action and unknown form are ignored", async () => {
+    H.authed();
+    await H.app.boot();
+    const b = doc.createElement("button");
+    b.dataset.action = "nope";
+    H.root.appendChild(b);
+    const n = H.calls.length;
+    await H.app.onClick({ target: b } as any);
+    const f = doc.createElement("form");
+    f.dataset.form = "nope";
+    await H.app.onSubmit({ target: f, preventDefault() {} } as any);
+    expect(H.calls.length).toBe(n);
+  });
+});
+
+describe("autoStart", () => {
+  test("returns null without #app or in test mode, else boots an App", async () => {
+    expect(autoStart({})).toBeNull();
+    const d = new Window().document;
+    d.body.innerHTML = '<div id="app"></div>';
+    expect(autoStart({ document: d, __GHR_TEST__: true })).toBeNull();
+    const fn = function (this: unknown) {
+      return 1;
+    };
+    const w: any = {
+      document: d,
+      fetch: async () => new Response(JSON.stringify({ authenticated: false, setupRequired: true })),
+      EventSource: class {},
+      setInterval: fn,
+      clearInterval: fn,
+      confirm: () => true,
+    };
+    const app = autoStart(w);
+    expect(app).toBeInstanceOf(App);
+    await settle();
+    expect(d.getElementById("app")!.innerHTML).toContain("setup");
+  });
+});

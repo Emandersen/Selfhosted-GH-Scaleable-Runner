@@ -1,0 +1,122 @@
+import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { decrypt, deriveKey } from "../src/crypto.ts";
+import { JOB_HISTORY_LIMIT, SESSION_TTL_MS, Store } from "../src/db.ts";
+import { tempDir, testStore } from "./helpers.ts";
+
+const profileInput = { name: "php", image: "img", entrypoint: "echo hi", extraFlags: "--memory 1g", labels: ["php"], autoCommitCache: false, minStandby: 1, maxJobMinutes: 30 };
+
+describe("Store", () => {
+  test("seeds universal profile once (file db)", () => {
+    const path = join(tempDir(), "x.sqlite");
+    const s = testStore(Date.now, path);
+    const u = s.universalProfile();
+    expect(u).toMatchObject({ name: "universal", image: "", isUniversal: true, minStandby: 1, maxJobMinutes: 60, autoCommitCache: true, labels: [] });
+    s.close();
+    const s2 = testStore(Date.now, path);
+    expect(s2.listProfiles()).toHaveLength(1);
+    s2.close();
+  });
+
+  test("settings defaults, update, validation", () => {
+    const s = testStore();
+    expect(s.getSettings()).toEqual({ globalMaxRunners: 4, pollInterval: 3, cacheTtlDays: 7, discordWebhook: "", ntfyUrl: "", webhookSecret: "" });
+    expect(s.updateSettings({ globalMaxRunners: 8.7, ntfyUrl: "https://n", cacheTtlDays: 0, bogus: 1, pollInterval: undefined } as any)).toMatchObject({
+      globalMaxRunners: 8, ntfyUrl: "https://n", cacheTtlDays: 0, pollInterval: 3,
+    });
+    expect(() => s.updateSettings({ globalMaxRunners: 0 })).toThrow("invalid globalMaxRunners");
+    expect(() => s.updateSettings({ cacheTtlDays: -1 })).toThrow("invalid cacheTtlDays");
+    expect(() => s.updateSettings({ pollInterval: NaN })).toThrow();
+    expect(s.getRaw("missing")).toBeNull();
+  });
+
+  test("password + sessions", async () => {
+    let now = 1000;
+    const s = testStore(() => now);
+    expect(s.hasPassword()).toBe(false);
+    expect(await s.checkPassword("whatever")).toBe(false);
+    await expect(s.setPassword("short")).rejects.toThrow("at least 8");
+    await s.setPassword("correct horse");
+    expect(s.hasPassword()).toBe(true);
+    expect(s.getRaw("adminPasswordHash")).not.toContain("correct");
+    expect(await s.checkPassword("correct horse")).toBe(true);
+    expect(await s.checkPassword("nope")).toBe(false);
+    const tok = s.createSession();
+    expect(s.validSession(tok)).toBe(true);
+    expect(s.validSession(undefined)).toBe(false);
+    expect(s.validSession("bad")).toBe(false);
+    s.deleteSession(tok);
+    expect(s.validSession(tok)).toBe(false);
+    const tok2 = s.createSession();
+    now += SESSION_TTL_MS + 1;
+    expect(s.validSession(tok2)).toBe(false);
+  });
+
+  test("profiles CRUD", () => {
+    const s = testStore();
+    const p = s.createProfile(profileInput);
+    expect(p).toMatchObject({ ...profileInput, isUniversal: false });
+    expect(s.getProfile(p.id)).toEqual(p);
+    expect(s.getProfile(999)).toBeNull();
+    expect(s.updateProfile(p.id, { ...profileInput, autoCommitCache: true, name: "php2" })).toMatchObject({ name: "php2", autoCommitCache: true });
+    expect(s.updateProfile(999, profileInput)).toBeNull();
+    expect(s.listProfiles().map((x) => x.name)).toEqual(["universal", "php2"]);
+    expect(() => s.deleteProfile(s.universalProfile().id)).toThrow("cannot be deleted");
+    expect(() => s.deleteProfile(999)).toThrow("not found");
+    const c = s.createCredential("c", "tok");
+    s.createTarget({ kind: "repo", name: "o/r", profileId: p.id, credentialId: c.id, maxConcurrency: 1, minWarm: 0, enabled: true });
+    expect(() => s.deleteProfile(p.id)).toThrow("in use");
+    s.deleteTarget(s.listTargets()[0]!.id);
+    s.deleteProfile(p.id);
+    expect(s.getProfile(p.id)).toBeNull();
+  });
+
+  test("credentials encrypted at rest", () => {
+    const s = testStore();
+    expect(() => s.createCredential("", "x")).toThrow("required");
+    const c = s.createCredential("main", "ghp_secret");
+    expect(c.name).toBe("main");
+    const raw = s.db.query("SELECT token_enc FROM credentials").get() as { token_enc: string };
+    expect(raw.token_enc).not.toContain("ghp_secret");
+    expect(decrypt(deriveKey("test"), raw.token_enc)).toBe("ghp_secret");
+    expect(s.getToken(c.id)).toBe("ghp_secret");
+    expect(s.getToken(null)).toBeNull();
+    expect(s.getToken(999)).toBeNull();
+    s.updateCredentialToken(c.id, "ghp_new");
+    expect(s.getToken(c.id)).toBe("ghp_new");
+    expect(JSON.stringify(s.listCredentials())).not.toContain("ghp");
+    const t = s.createTarget({ kind: "org", name: "acme", profileId: 1, credentialId: c.id, maxConcurrency: 2, minWarm: 1, enabled: false });
+    expect(() => s.deleteCredential(c.id)).toThrow("in use");
+    s.deleteTarget(t.id);
+    s.deleteCredential(c.id);
+    expect(s.listCredentials()).toEqual([]);
+  });
+
+  test("targets CRUD", () => {
+    const s = testStore();
+    const t = s.createTarget({ kind: "org", name: "acme", profileId: 1, credentialId: null, maxConcurrency: 2, minWarm: 1, enabled: false });
+    expect(t).toEqual({ id: t.id, kind: "org", name: "acme", profileId: 1, credentialId: null, maxConcurrency: 2, minWarm: 1, enabled: false });
+    expect(s.getTarget(t.id)).toEqual(t);
+    expect(s.getTarget(999)).toBeNull();
+    expect(s.updateTarget(t.id, { ...t, enabled: true })!.enabled).toBe(true);
+    expect(s.updateTarget(999, t)).toBeNull();
+  });
+
+  test("jobs history is capped", () => {
+    const s = testStore();
+    const base = { target: "o/r", jobName: "build", profile: "universal", runner: "ghr-1", startedAt: 1, finishedAt: 2, durationSec: 1, status: "succeeded" as const, exitCode: 0, log: "l" };
+    for (let i = 0; i < JOB_HISTORY_LIMIT + 3; i++) s.addJob({ ...base, jobName: `j${i}` });
+    expect(s.listJobs(1000)).toHaveLength(JOB_HISTORY_LIMIT);
+    const [latest] = s.listJobs();
+    expect(latest!.jobName).toBe(`j${JOB_HISTORY_LIMIT + 2}`);
+    expect("log" in latest!).toBe(false);
+    expect(s.listJobs()).toHaveLength(100);
+    expect(s.getJob(latest!.id)!.log).toBe("l");
+    expect(s.getJob(1)).toBeNull();
+  });
+
+  test("default clock", () => {
+    const s = new Store(":memory:", deriveKey("k"), { globalMaxRunners: 1, pollInterval: 1, cacheTtlDays: 1, discordWebhook: "", ntfyUrl: "", webhookSecret: "", minStandbyRunners: 0, maxJobMinutes: 1 });
+    expect(s.validSession(s.createSession())).toBe(true);
+  });
+});

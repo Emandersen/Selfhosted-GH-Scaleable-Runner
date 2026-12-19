@@ -1,0 +1,279 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tempDir } from "./helpers.ts";
+
+// Bun can't measure bash coverage, so these are behavioural tests of every branch.
+const ROOT = join(import.meta.dir, "..");
+const script = (p: string) => join(ROOT, p);
+
+async function sh(file: string, args: string[], env: Record<string, string>, opts: { timeoutMs?: number; onStart?: () => void } = {}) {
+  const proc = Bun.spawn(["bash", file, ...args], {
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  opts.onStart?.();
+  const timer = setTimeout(() => proc.kill(), opts.timeoutMs ?? 5000);
+  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  clearTimeout(timer);
+  return { out, err, code };
+}
+
+/** A stub "docker" that records each invocation's argv (one arg per line, "---" between calls). */
+function stubDocker(dir: string): { bin: string; calls: () => string[][] } {
+  const log = join(dir, "calls.log");
+  const bin = join(dir, "docker-stub");
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env bash\nfor a in "$@"; do printf '%s\\n' "$a" >> "${log}"; done\necho --- >> "${log}"\nif [ "$1" = ps ]; then printf '%b' "$PS_OUT"; fi\n`,
+  );
+  chmodSync(bin, 0o755);
+  return {
+    bin,
+    calls: () =>
+      existsSync(log)
+        ? readFileSync(log, "utf8")
+            .split("---\n")
+            .filter(Boolean)
+            .map((c) => c.trimEnd().split("\n"))
+        : [],
+  };
+}
+
+const restore: string[] = [];
+afterEach(() => {
+  for (const d of restore.splice(0)) if (existsSync(d)) chmodSync(d, 0o755);
+});
+
+describe("runner-entrypoint.sh", () => {
+  const ep = script("hooks/runner-entrypoint.sh");
+
+  function runnerDir() {
+    const d = tempDir();
+    writeFileSync(join(d, "run.sh"), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${d}/args"\n`);
+    chmodSync(join(d, "run.sh"), 0o755);
+    return d;
+  }
+
+  test("waits for .jit, deletes it, execs run.sh --jitconfig", async () => {
+    const d = runnerDir();
+    const jit = join(d, ".jit");
+    const r = await sh(ep, [], { GHR_RUNNER_DIR: d, GHR_JIT_FILE: jit, GHR_POLL_SECONDS: "0.05" }, {
+      onStart: () => setTimeout(() => writeFileSync(jit, "ENCODED=="), 150),
+    });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("[ghr] standby: waiting for JIT config");
+    expect(r.out).toContain("[ghr] JIT config received");
+    expect(readFileSync(join(d, "args"), "utf8")).toBe("--jitconfig\nENCODED==\n");
+    expect(existsSync(jit)).toBe(false);
+  });
+
+  test("ignores an empty .jit until it has content", async () => {
+    const d = runnerDir();
+    const jit = join(d, ".jit");
+    writeFileSync(jit, "");
+    const r = await sh(ep, [], { GHR_RUNNER_DIR: d, GHR_JIT_FILE: jit, GHR_POLL_SECONDS: "0.05" }, {
+      onStart: () => setTimeout(() => writeFileSync(jit, "X"), 150),
+    });
+    expect(r.code).toBe(0);
+    expect(readFileSync(join(d, "args"), "utf8")).toBe("--jitconfig\nX\n");
+  });
+
+  test("RUNNER_ENTRYPOINT success and failure both continue", async () => {
+    for (const [cmd, failed] of [[`touch ran`, false], [`touch ran; exit 3`, true]] as const) {
+      const d = runnerDir();
+      const jit = join(d, ".jit");
+      writeFileSync(jit, "J");
+      const r = await sh(ep, [], { GHR_RUNNER_DIR: d, GHR_JIT_FILE: jit, RUNNER_ENTRYPOINT: cmd });
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("[ghr] running RUNNER_ENTRYPOINT");
+      expect(r.out.includes("exited non-zero, continuing")).toBe(failed);
+      expect(existsSync(join(d, "ran"))).toBe(true);
+      expect(existsSync(join(d, "args"))).toBe(true);
+    }
+  });
+
+  test("missing runner dir exits 1", async () => {
+    const r = await sh(ep, [], { GHR_RUNNER_DIR: join(tempDir(), "nope") });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("[ghr] runner dir missing");
+  });
+});
+
+describe("cleanup-tmp.sh", () => {
+  const cl = script("hooks/cleanup-tmp.sh");
+
+  test("wipes everything except the nested mountpoint and its ancestor chain", async () => {
+    const d = tempDir();
+    const keep = join(d, "ghr", "ghr-x", "tmp");
+    mkdirSync(join(keep, "inner"), { recursive: true });
+    writeFileSync(join(keep, "inner", "f"), "keep");
+    writeFileSync(join(d, "ghr", "sibling"), "x");
+    mkdirSync(join(d, "ghr", "ghr-x", "other"), { recursive: true });
+    mkdirSync(join(d, "nested", "deep"), { recursive: true });
+    writeFileSync(join(d, "nested", "deep", "f"), "x");
+    writeFileSync(join(d, ".hidden"), "x");
+    writeFileSync(join(d, "plain"), "x");
+    const r = await sh(cl, [], { GHR_CLEANUP_DIR: `${d}/`, RUNNER_HOST_TMP: keep });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("[ghr] cleanup: tmp wiped");
+    expect(readdirSync(d)).toEqual(["ghr"]);
+    expect(readdirSync(join(d, "ghr"))).toEqual(["ghr-x"]);
+    expect(readdirSync(join(d, "ghr", "ghr-x"))).toEqual(["tmp"]);
+    expect(readFileSync(join(keep, "inner", "f"), "utf8")).toBe("keep");
+  });
+
+  test("without RUNNER_HOST_TMP everything goes", async () => {
+    const d = tempDir();
+    mkdirSync(join(d, "a", "b"), { recursive: true });
+    writeFileSync(join(d, ".x"), "");
+    const r = await sh(cl, [], { GHR_CLEANUP_DIR: d });
+    expect(r.code).toBe(0);
+    expect(readdirSync(d)).toEqual([]);
+  });
+
+  test("refuses '/', empty-ish and missing dirs, still exit 0", async () => {
+    for (const dir of ["/", join(tempDir(), "missing")]) {
+      const r = await sh(cl, [], { GHR_CLEANUP_DIR: dir });
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("refusing");
+    }
+  });
+
+  /** Dir holding a fake `sudo`: `ok` = passwordless sudo that fixes perms then runs the command; `deny` = no sudo rights. */
+  function fakeSudo(mode: "ok" | "deny") {
+    const d = tempDir();
+    const body =
+      mode === "deny"
+        ? "exit 1"
+        : `[ "$2" = true ] && exit 0\nprintf "%s\\n" "$*" >> "${d}/sudo.log"\nshift\nchmod -R u+w "\${@: -1}"\nexec "$@"`;
+    writeFileSync(join(d, "sudo"), `#!/usr/bin/env bash\n${body}\n`);
+    chmodSync(join(d, "sudo"), 0o755);
+    return d;
+  }
+  function lockedTree() {
+    const d = tempDir();
+    const locked = join(d, "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "f"), "x");
+    chmodSync(locked, 0o500);
+    restore.push(locked);
+    return { d, locked };
+  }
+  const nonRoot = process.getuid?.() !== 0;
+
+  test("exits 0 even when rm fails and sudo is unavailable", async () => {
+    const { d, locked } = lockedTree();
+    const r = await sh(cl, [], { GHR_CLEANUP_DIR: d, PATH: `${fakeSudo("deny")}:${process.env.PATH}` });
+    expect(r.code).toBe(0);
+    if (nonRoot) expect(r.out).toContain(`could not remove ${locked}`);
+  });
+
+  test("retries root-owned files with sudo -n", async () => {
+    const { d, locked } = lockedTree();
+    const s = fakeSudo("ok");
+    const r = await sh(cl, [], { GHR_CLEANUP_DIR: d, PATH: `${s}:${process.env.PATH}` });
+    expect(r.code).toBe(0);
+    expect(existsSync(locked)).toBe(false);
+    if (nonRoot) expect(readFileSync(join(s, "sudo.log"), "utf8")).toBe(`-n rm -rf -- ${locked}\n`);
+  });
+});
+
+describe("docker-tmp-wrapper.sh", () => {
+  const wr = script("hooks/docker-tmp-wrapper.sh");
+  async function run(args: string[], env: Record<string, string> = {}) {
+    const d = tempDir();
+    const stub = stubDocker(d);
+    const r = await sh(wr, args, { GHR_REAL_DOCKER: stub.bin, RUNNER_HOST_TMP: "/host/t", ...env });
+    expect(r.code).toBe(0);
+    return stub.calls()[0]!;
+  }
+
+  test("rewrites -v only before the image; injects parent label", async () => {
+    expect(await run(["run", "-v", "/tmp:/x", "img", "cmd", "-v", "/tmp:/y"], { RUNNER_CONTAINER_NAME: "ghr-a" })).toEqual([
+      "run", "--label", "ghr.parent=ghr-a", "-v", "/host/t:/x", "img", "cmd", "-v", "/tmp:/y",
+    ]);
+  });
+
+  test("--volume=, -v=, --mount and --mount= forms", async () => {
+    expect(await run(["run", "--volume=/tmp/sub:/x:ro", "-v=/tmp:/z", "--mount", "type=bind,source=/tmp,target=/x", "--mount=src=/tmp/a,dst=/b", "img"])).toEqual([
+      "run", "--volume=/host/t/sub:/x:ro", "-v=/host/t:/z", "--mount", "type=bind,source=/host/t,target=/x", "--mount=src=/host/t/a,dst=/b", "img",
+    ]);
+  });
+
+  test("named volumes, non-matching and prefix-lookalike paths are untouched", async () => {
+    expect(await run(["create", "-v", "vol:/x", "-v", "/tmpfoo:/y", "-v", "/srv:/z", "--rm", "img"])).toEqual([
+      "create", "-v", "vol:/x", "-v", "/tmpfoo:/y", "-v", "/srv:/z", "--rm", "img",
+    ]);
+  });
+
+  test("container run and global options with values", async () => {
+    expect(await run(["--context", "foo", "-D", "container", "run", "-v", "/tmp:/x", "img"], { RUNNER_CONTAINER_NAME: "ghr-b" })).toEqual([
+      "--context", "foo", "-D", "container", "run", "--label", "ghr.parent=ghr-b", "-v", "/host/t:/x", "img",
+    ]);
+  });
+
+  test("non-run commands pass through untouched without a label", async () => {
+    expect(await run(["ps", "-a", "-v", "/tmp:/x"], { RUNNER_CONTAINER_NAME: "ghr-a" })).toEqual(["ps", "-a", "-v", "/tmp:/x"]);
+    expect(await run(["container", "ls"], { RUNNER_CONTAINER_NAME: "ghr-a" })).toEqual(["container", "ls"]);
+  });
+
+  test("'--' stops rewriting", async () => {
+    expect(await run(["run", "--rm", "--", "img", "-v", "/tmp:/x"])).toEqual(["run", "--rm", "--", "img", "-v", "/tmp:/x"]);
+  });
+
+  test("GHR_PATH_MAP: most specific entry first, empty entries skipped", async () => {
+    const map = ";/workspace/actions-runner/_work/_actions=/h/actions;/workspace/actions-runner=/h/runner;/tmp=/h/tmp";
+    expect(
+      await run(["run", "-v", "/workspace/actions-runner/_work/_actions/x:/a", "-v", "/workspace/actions-runner/_work/r:/w", "-v", "/tmp:/t", "img"], { GHR_PATH_MAP: map }),
+    ).toEqual(["run", "-v", "/h/actions/x:/a", "-v", "/h/runner/_work/r:/w", "-v", "/h/tmp:/t", "img"]);
+  });
+
+  test("defaults /tmp to /tmp when RUNNER_HOST_TMP is unset", async () => {
+    const d = tempDir();
+    const stub = stubDocker(d);
+    await sh(wr, ["run", "-v", "/tmp:/x", "img"], { GHR_REAL_DOCKER: stub.bin });
+    expect(stub.calls()[0]).toEqual(["run", "-v", "/tmp:/x", "img"]);
+  });
+});
+
+describe("kill-all.sh", () => {
+  const ka = script("kill-all.sh");
+
+  test("removes deduplicated containers and wipes only ghr-* tmp dirs", async () => {
+    const d = tempDir();
+    const stub = stubDocker(d);
+    const tmp = join(d, "tmp");
+    mkdirSync(join(tmp, "ghr-a", "tmp"), { recursive: true });
+    mkdirSync(join(tmp, "ghr-b"), { recursive: true });
+    mkdirSync(join(tmp, "keep"), { recursive: true });
+    const r = await sh(ka, [], { DOCKER: stub.bin, HOST_TMP_DIR: tmp, PS_OUT: "c1\\nc2\\n" });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("removed 2 container(s)");
+    const calls = stub.calls();
+    expect(calls.slice(0, 3).map((c) => c.at(-1))).toEqual(["label=ghr.parent", "label=ghr.managed=1", "name=^ghr-"]);
+    expect(calls[3]).toEqual(["rm", "-f", "c1", "c2"]);
+    expect(readdirSync(tmp)).toEqual(["keep"]);
+    expect(r.out).toContain("done");
+  });
+
+  test("no containers; root-owned leftovers fall back to an alpine wipe; missing tmp root", async () => {
+    const d = tempDir();
+    const stub = stubDocker(d);
+    const tmp = join(d, "tmp");
+    const locked = join(tmp, "ghr-x");
+    mkdirSync(locked, { recursive: true });
+    writeFileSync(join(locked, "f"), "");
+    chmodSync(locked, 0o500);
+    restore.push(locked);
+    const r = await sh(ka, [], { DOCKER: stub.bin, HOST_TMP_DIR: tmp, PS_OUT: "" });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("no ghr containers running");
+    if (process.getuid?.() !== 0) expect(stub.calls().at(-1)).toEqual(["run", "--rm", "-v", `${tmp}:/wipe`, "alpine:3", "sh", "-c", "rm -rf /wipe/ghr-*"]);
+
+    const r2 = await sh(ka, [], { DOCKER: stub.bin, HOST_TMP_DIR: join(d, "absent"), PS_OUT: "" });
+    expect(r2.code).toBe(0);
+    expect(r2.out).toContain("done");
+  });
+});

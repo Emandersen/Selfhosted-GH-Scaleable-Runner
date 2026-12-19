@@ -1,0 +1,301 @@
+import { Database } from "bun:sqlite";
+import { decrypt, encrypt, randomId } from "./crypto.ts";
+import type { Credential, JobRecord, JobStatus, Profile, Settings, Target, TargetKind } from "./types.ts";
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, image TEXT NOT NULL DEFAULT '',
+  entrypoint TEXT NOT NULL DEFAULT '', extra_flags TEXT NOT NULL DEFAULT '', labels TEXT NOT NULL DEFAULT '[]',
+  auto_commit_cache INTEGER NOT NULL DEFAULT 1, min_standby INTEGER NOT NULL DEFAULT 0,
+  max_job_minutes INTEGER NOT NULL DEFAULT 60, is_universal INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS credentials (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, token_enc TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS targets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, name TEXT NOT NULL UNIQUE, profile_id INTEGER NOT NULL,
+  credential_id INTEGER, max_concurrency INTEGER NOT NULL DEFAULT 2, min_warm INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, job_name TEXT NOT NULL, profile TEXT NOT NULL,
+  runner TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, duration_sec INTEGER NOT NULL,
+  status TEXT NOT NULL, exit_code INTEGER NOT NULL, log TEXT NOT NULL);
+`;
+
+type Row = Record<string, any>;
+
+function toProfile(r: Row): Profile {
+  return {
+    id: r.id,
+    name: r.name,
+    image: r.image,
+    entrypoint: r.entrypoint,
+    extraFlags: r.extra_flags,
+    labels: JSON.parse(r.labels),
+    autoCommitCache: !!r.auto_commit_cache,
+    minStandby: r.min_standby,
+    maxJobMinutes: r.max_job_minutes,
+    isUniversal: !!r.is_universal,
+  };
+}
+
+function toTarget(r: Row): Target {
+  return {
+    id: r.id,
+    kind: r.kind as TargetKind,
+    name: r.name,
+    profileId: r.profile_id,
+    credentialId: r.credential_id,
+    maxConcurrency: r.max_concurrency,
+    minWarm: r.min_warm,
+    enabled: !!r.enabled,
+  };
+}
+
+function toJob(r: Row): JobRecord {
+  return {
+    id: r.id,
+    target: r.target,
+    jobName: r.job_name,
+    profile: r.profile,
+    runner: r.runner,
+    startedAt: r.started_at,
+    finishedAt: r.finished_at,
+    durationSec: r.duration_sec,
+    status: r.status as JobStatus,
+    exitCode: r.exit_code,
+    log: r.log,
+  };
+}
+
+export type ProfileInput = Omit<Profile, "id" | "isUniversal">;
+export type TargetInput = Omit<Target, "id">;
+
+export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
+export const JOB_HISTORY_LIMIT = 500;
+
+export class Store {
+  readonly db: Database;
+
+  constructor(
+    path: string,
+    private key: Buffer,
+    private defaults: Settings & { minStandbyRunners: number; maxJobMinutes: number },
+    private now: () => number = Date.now,
+  ) {
+    this.db = new Database(path, { create: true });
+    this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec(SCHEMA);
+    if (!this.db.query("SELECT 1 FROM profiles WHERE is_universal = 1").get()) {
+      this.db
+        .query(
+          "INSERT INTO profiles (name, image, labels, auto_commit_cache, min_standby, max_job_minutes, is_universal) VALUES ('universal', '', '[]', 1, ?, ?, 1)",
+        )
+        .run(defaults.minStandbyRunners, defaults.maxJobMinutes);
+    }
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // ---- settings ----
+  getRaw(key: string): string | null {
+    const r = this.db.query("SELECT value FROM settings WHERE key = ?").get(key) as Row | null;
+    return r ? r.value : null;
+  }
+
+  setRaw(key: string, value: string): void {
+    this.db.query("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
+  getSettings(): Settings {
+    const d = this.defaults;
+    const num = (k: string, f: number) => {
+      const v = this.getRaw(k);
+      return v === null ? f : Number(v);
+    };
+    const str = (k: string, f: string) => this.getRaw(k) ?? f;
+    return {
+      globalMaxRunners: num("globalMaxRunners", d.globalMaxRunners),
+      pollInterval: num("pollInterval", d.pollInterval),
+      cacheTtlDays: num("cacheTtlDays", d.cacheTtlDays),
+      discordWebhook: str("discordWebhook", d.discordWebhook),
+      ntfyUrl: str("ntfyUrl", d.ntfyUrl),
+      webhookSecret: str("webhookSecret", d.webhookSecret),
+    };
+  }
+
+  updateSettings(patch: Partial<Settings>): Settings {
+    const numeric = new Set(["globalMaxRunners", "pollInterval", "cacheTtlDays"]);
+    for (const [k, v] of Object.entries(patch)) {
+      if (!(k in this.defaults) || v === undefined) continue;
+      if (numeric.has(k)) {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < (k === "cacheTtlDays" ? 0 : 1)) throw new Error(`invalid ${k}`);
+        this.setRaw(k, String(Math.floor(n)));
+      } else {
+        this.setRaw(k, String(v));
+      }
+    }
+    return this.getSettings();
+  }
+
+  // ---- auth ----
+  hasPassword(): boolean {
+    return this.getRaw("adminPasswordHash") !== null;
+  }
+
+  async setPassword(password: string): Promise<void> {
+    if (password.length < 8) throw new Error("password must be at least 8 characters");
+    this.setRaw("adminPasswordHash", await Bun.password.hash(password));
+  }
+
+  async checkPassword(password: string): Promise<boolean> {
+    const hash = this.getRaw("adminPasswordHash");
+    return hash !== null && (await Bun.password.verify(password, hash));
+  }
+
+  createSession(): string {
+    const token = randomId(32);
+    this.db.query("INSERT INTO sessions (token, expires_at) VALUES (?, ?)").run(token, this.now() + SESSION_TTL_MS);
+    return token;
+  }
+
+  validSession(token: string | undefined): boolean {
+    if (!token) return false;
+    this.db.query("DELETE FROM sessions WHERE expires_at < ?").run(this.now());
+    return !!this.db.query("SELECT 1 FROM sessions WHERE token = ?").get(token);
+  }
+
+  deleteSession(token: string): void {
+    this.db.query("DELETE FROM sessions WHERE token = ?").run(token);
+  }
+
+  // ---- profiles ----
+  listProfiles(): Profile[] {
+    return (this.db.query("SELECT * FROM profiles ORDER BY is_universal DESC, name").all() as Row[]).map(toProfile);
+  }
+
+  getProfile(id: number): Profile | null {
+    const r = this.db.query("SELECT * FROM profiles WHERE id = ?").get(id) as Row | null;
+    return r ? toProfile(r) : null;
+  }
+
+  universalProfile(): Profile {
+    return toProfile(this.db.query("SELECT * FROM profiles WHERE is_universal = 1").get() as Row);
+  }
+
+  createProfile(p: ProfileInput): Profile {
+    const r = this.db
+      .query(
+        "INSERT INTO profiles (name, image, entrypoint, extra_flags, labels, auto_commit_cache, min_standby, max_job_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+      )
+      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes) as Row;
+    return toProfile(r);
+  }
+
+  updateProfile(id: number, p: ProfileInput): Profile | null {
+    const r = this.db
+      .query(
+        "UPDATE profiles SET name = ?, image = ?, entrypoint = ?, extra_flags = ?, labels = ?, auto_commit_cache = ?, min_standby = ?, max_job_minutes = ? WHERE id = ? RETURNING *",
+      )
+      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, id) as Row | null;
+    return r ? toProfile(r) : null;
+  }
+
+  deleteProfile(id: number): void {
+    const p = this.getProfile(id);
+    if (!p) throw new Error("profile not found");
+    if (p.isUniversal) throw new Error("the universal profile cannot be deleted");
+    if (this.db.query("SELECT 1 FROM targets WHERE profile_id = ?").get(id)) throw new Error("profile is in use by a target");
+    this.db.query("DELETE FROM profiles WHERE id = ?").run(id);
+  }
+
+  // ---- credentials ----
+  listCredentials(): Credential[] {
+    return (this.db.query("SELECT id, name, created_at FROM credentials ORDER BY name").all() as Row[]).map((r) => ({
+      id: r.id,
+      name: r.name,
+      createdAt: r.created_at,
+    }));
+  }
+
+  createCredential(name: string, token: string): Credential {
+    if (!name || !token) throw new Error("name and token are required");
+    const r = this.db
+      .query("INSERT INTO credentials (name, token_enc, created_at) VALUES (?, ?, ?) RETURNING id, name, created_at")
+      .get(name, encrypt(this.key, token), this.now()) as Row;
+    return { id: r.id, name: r.name, createdAt: r.created_at };
+  }
+
+  updateCredentialToken(id: number, token: string): void {
+    this.db.query("UPDATE credentials SET token_enc = ? WHERE id = ?").run(encrypt(this.key, token), id);
+  }
+
+  getToken(id: number | null): string | null {
+    if (id === null) return null;
+    const r = this.db.query("SELECT token_enc FROM credentials WHERE id = ?").get(id) as Row | null;
+    return r ? decrypt(this.key, r.token_enc) : null;
+  }
+
+  deleteCredential(id: number): void {
+    if (this.db.query("SELECT 1 FROM targets WHERE credential_id = ?").get(id)) throw new Error("credential is in use by a target");
+    this.db.query("DELETE FROM credentials WHERE id = ?").run(id);
+  }
+
+  // ---- targets ----
+  listTargets(): Target[] {
+    return (this.db.query("SELECT * FROM targets ORDER BY name").all() as Row[]).map(toTarget);
+  }
+
+  getTarget(id: number): Target | null {
+    const r = this.db.query("SELECT * FROM targets WHERE id = ?").get(id) as Row | null;
+    return r ? toTarget(r) : null;
+  }
+
+  createTarget(t: TargetInput): Target {
+    const r = this.db
+      .query(
+        "INSERT INTO targets (kind, name, profile_id, credential_id, max_concurrency, min_warm, enabled) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+      )
+      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0) as Row;
+    return toTarget(r);
+  }
+
+  updateTarget(id: number, t: TargetInput): Target | null {
+    const r = this.db
+      .query(
+        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ? WHERE id = ? RETURNING *",
+      )
+      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, id) as Row | null;
+    return r ? toTarget(r) : null;
+  }
+
+  deleteTarget(id: number): void {
+    this.db.query("DELETE FROM targets WHERE id = ?").run(id);
+  }
+
+  // ---- jobs ----
+  addJob(j: Omit<JobRecord, "id">): JobRecord {
+    const r = this.db
+      .query(
+        "INSERT INTO jobs (target, job_name, profile, runner, started_at, finished_at, duration_sec, status, exit_code, log) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+      )
+      .get(j.target, j.jobName, j.profile, j.runner, j.startedAt, j.finishedAt, j.durationSec, j.status, j.exitCode, j.log) as Row;
+    this.db.query("DELETE FROM jobs WHERE id NOT IN (SELECT id FROM jobs ORDER BY id DESC LIMIT ?)").run(JOB_HISTORY_LIMIT);
+    return toJob(r);
+  }
+
+  listJobs(limit = 100): Omit<JobRecord, "log">[] {
+    return (this.db.query("SELECT * FROM jobs ORDER BY id DESC LIMIT ?").all(limit) as Row[]).map((r) => {
+      const { log: _log, ...rest } = toJob(r);
+      return rest;
+    });
+  }
+
+  getJob(id: number): JobRecord | null {
+    const r = this.db.query("SELECT * FROM jobs WHERE id = ?").get(id) as Row | null;
+    return r ? toJob(r) : null;
+  }
+}

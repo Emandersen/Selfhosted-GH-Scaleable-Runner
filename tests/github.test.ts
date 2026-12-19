@@ -1,0 +1,167 @@
+import { describe, expect, test } from "bun:test";
+import { GitHub, GitHubAuthError, GitHubError, latestRunnerAsset } from "../src/github.ts";
+import { buildRunArgs } from "../src/runner-spec.ts";
+import type { Target } from "../src/types.ts";
+import { FakeFetch, jsonRes } from "./helpers.ts";
+
+const repo: Target = { id: 1, kind: "repo", name: "o/r", profileId: 1, credentialId: 1, maxConcurrency: 2, minWarm: 0, enabled: true };
+const org: Target = { ...repo, id: 2, kind: "org", name: "acme" };
+const rate = { "x-ratelimit-remaining": "4999", "x-ratelimit-limit": "5000", "x-ratelimit-reset": "1700000000" };
+
+describe("GitHub", () => {
+  test("request headers, rate tracking, 204, errors", async () => {
+    const f = new FakeFetch()
+      .on("GET", /\/ok$/, () => jsonRes({ a: 1 }, 200, rate))
+      .on("DELETE", /\/gone$/, () => new Response(null, { status: 204 }))
+      .on("GET", /\/401$/, () => jsonRes({}, 401))
+      .on("GET", /\/500$/, () => new Response("kaboom", { status: 500 }));
+    const gh = new GitHub(f.fn, "https://api");
+    expect(await gh.request("tok", "/ok")).toEqual({ a: 1 });
+    expect(gh.rate).toEqual({ remaining: 4999, limit: 5000, resetAt: 1700000000000 });
+    const h = f.calls[0]!.init.headers as Record<string, string>;
+    expect(h.Authorization).toBe("Bearer tok");
+    expect(h["Content-Type"]).toBeUndefined();
+    expect(await gh.request("tok", "/gone", { method: "DELETE" })).toBeNull();
+    await expect(gh.request("tok", "/401")).rejects.toBeInstanceOf(GitHubAuthError);
+    const err = (await gh.request("tok", "/500").catch((e) => e)) as GitHubError;
+    expect(err).toBeInstanceOf(GitHubError);
+    expect(err.status).toBe(500);
+    expect(err.message).toContain("kaboom");
+  });
+
+  test("listQueuedJobs for a repo filters by label and status", async () => {
+    const f = new FakeFetch()
+      .on("GET", /\/repos\/o\/r\/actions\/runs\?status=queued/, () => jsonRes({ workflow_runs: [{ id: 10 }] }))
+      .on("GET", /\/runs\/10\/jobs/, () =>
+        jsonRes({
+          jobs: [
+            { id: 1, run_id: 10, name: "build", status: "queued", labels: ["self-hosted-autoscale"] },
+            { id: 2, run_id: 10, name: "other", status: "queued", labels: ["ubuntu-latest"] },
+            { id: 3, run_id: 10, name: "running", status: "in_progress", labels: ["self-hosted-autoscale"] },
+          ],
+        }),
+      );
+    const jobs = await new GitHub(f.fn, "https://api").listQueuedJobs(repo, "t");
+    expect(jobs).toEqual([{ id: 1, runId: 10, name: "build", repo: "o/r", labels: ["self-hosted-autoscale"] }]);
+  });
+
+  test("org repos are paginated, archived skipped, and cached", async () => {
+    let now = 0;
+    const page1 = Array.from({ length: 100 }, (_, i) => ({ full_name: `acme/r${i}`, archived: i === 0 }));
+    const f = new FakeFetch()
+      .on("GET", /\/orgs\/acme\/repos\?per_page=100&page=1/, () => jsonRes(page1))
+      .on("GET", /\/orgs\/acme\/repos\?per_page=100&page=2/, () => jsonRes([{ full_name: "acme/last", archived: false }]));
+    const gh = new GitHub(f.fn, "https://api", () => now);
+    const repos = await gh.reposFor(org, "t");
+    expect(repos).toHaveLength(100);
+    expect(repos).not.toContain("acme/r0");
+    expect(repos.at(-1)).toBe("acme/last");
+    await gh.reposFor(org, "t");
+    expect(f.calls).toHaveLength(2);
+    now = 10 * 60 * 1000;
+    await gh.reposFor(org, "t");
+    expect(f.calls).toHaveLength(4);
+    expect(await gh.reposFor(repo, "t")).toEqual(["o/r"]);
+  });
+
+  test("generateJitConfig for org and repo", async () => {
+    const f = new FakeFetch().on("POST", /generate-jitconfig$/, () => jsonRes({ encoded_jit_config: "JIT" }));
+    const gh = new GitHub(f.fn, "https://api");
+    expect(await gh.generateJitConfig(org, "t", "ghr-1", ["a"])).toBe("JIT");
+    expect(await gh.generateJitConfig(repo, "t", "ghr-1", ["a"])).toBe("JIT");
+    expect(f.calls[0]!.url).toBe("https://api/orgs/acme/actions/runners/generate-jitconfig");
+    expect(f.calls[1]!.url).toBe("https://api/repos/o/r/actions/runners/generate-jitconfig");
+    expect(JSON.parse(f.calls[0]!.init.body as string)).toEqual({ name: "ghr-1", runner_group_id: 1, labels: ["a"], work_folder: "_work" });
+    expect((f.calls[0]!.init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+  });
+
+  test("testToken", async () => {
+    const f = new FakeFetch()
+      .on("GET", /\/user$/, (_u, i) =>
+        (i.headers as Record<string, string>).Authorization === "Bearer bad" ? jsonRes({}, 401) : jsonRes({ login: "me" }, 200, i.headers && (i.headers as any).Authorization === "Bearer classic" ? { "x-oauth-scopes": "repo" } : {}),
+      )
+      .on("GET", /\/orgs\/acme\/actions\/runners/, () => jsonRes({ runners: [] }))
+      .on("GET", /\/repos\/o\/r\/actions\/runners/, () => jsonRes({}, 403));
+    const gh = new GitHub(f.fn, "https://api");
+    expect(await gh.testToken("org", "acme", "classic")).toEqual({ ok: true, login: "me", scopes: "repo", message: "OK: me can manage runners on acme" });
+    expect((await gh.testToken("org", "acme", "fine")).scopes).toBe("fine-grained");
+    expect(await gh.testToken("org", "acme", "bad")).toEqual({ ok: false, message: "token rejected (HTTP 401)" });
+    const r = await gh.testToken("repo", "o/r", "fine");
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain("403");
+  });
+
+  test("default api base and clock", async () => {
+    const f = new FakeFetch().on("GET", /^https:\/\/api\.github\.com\/orgs\/acme\/repos/, () => jsonRes([]));
+    expect(await new GitHub(f.fn).reposFor(org, "t")).toEqual([]);
+  });
+});
+
+describe("latestRunnerAsset", () => {
+  const rel = {
+    tag_name: "v2.320.0",
+    assets: [
+      { name: "actions-runner-osx-x64-2.320.0.tar.gz", browser_download_url: "u-osx" },
+      { name: "actions-runner-linux-x64-2.320.0.tar.gz", browser_download_url: "u-linux" },
+    ],
+  };
+  test("finds the linux asset", async () => {
+    const f = new FakeFetch().on("GET", /releases\/latest/, () => jsonRes(rel));
+    expect(await latestRunnerAsset(f.fn)).toEqual({ version: "2.320.0", url: "u-linux" });
+    await expect(latestRunnerAsset(f.fn, "arm64")).rejects.toThrow("no linux-arm64 runner asset");
+  });
+  test("http error", async () => {
+    const f = new FakeFetch().on("GET", /releases/, () => jsonRes({}, 503));
+    await expect(latestRunnerAsset(f.fn)).rejects.toThrow("HTTP 503");
+  });
+});
+
+describe("buildRunArgs", () => {
+  const spec = {
+    name: "ghr-abc",
+    kind: "standby" as const,
+    profileId: 3,
+    image: "img:1",
+    entrypoint: "",
+    extraFlags: "--memory 2g",
+    hostTmp: "/tmp/ghr/ghr-abc/tmp",
+    hostRunnerDir: "/srv/data/runners/ghr-abc",
+    hostDataDir: "/srv/data",
+  };
+  test("mounts, env, labels and never a JIT env var", () => {
+    const a = buildRunArgs(spec);
+    const joined = a.join(" ");
+    expect(a.slice(0, 3)).toEqual(["-d", "--name", "ghr-abc"]);
+    expect(a.slice(-4)).toEqual(["--entrypoint", "/bin/bash", "img:1", "/hooks/runner-entrypoint.sh"]);
+    for (const v of [
+      "/tmp/ghr/ghr-abc/tmp:/tmp",
+      "/tmp/ghr/ghr-abc/tmp:/tmp/ghr/ghr-abc/tmp",
+      "/srv/data/runners/ghr-abc:/workspace/actions-runner",
+      "/srv/data/.cache/actions:/workspace/actions-runner/_work/_actions",
+      "/srv/data/.cache/toolcache:/opt/hostedtoolcache",
+      "/srv/data/.cache/pkg:/cache/pkg",
+      "/var/run/docker.sock:/var/run/docker.sock",
+      "/srv/data/hooks/docker-tmp-wrapper.sh:/usr/local/bin/docker:ro",
+      "/srv/data/hooks/cleanup-tmp.sh:/hooks/cleanup-tmp.sh:ro",
+    ])
+      expect(joined).toContain(`-v ${v}`);
+    for (const e of [
+      "RUNNER_HOST_TMP=/tmp/ghr/ghr-abc/tmp",
+      "RUNNER_CONTAINER_NAME=ghr-abc",
+      "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/hooks/cleanup-tmp.sh",
+      "RUNNER_TOOL_CACHE=/opt/hostedtoolcache",
+      "COMPOSER_CACHE_DIR=/cache/pkg/composer",
+      "npm_config_cache=/cache/pkg/npm",
+      "PIP_CACHE_DIR=/cache/pkg/pip",
+      "GOMODCACHE=/cache/pkg/go",
+    ])
+      expect(joined).toContain(`-e ${e}`);
+    expect(joined).toContain("--label ghr.managed=1 --label ghr.kind=standby --label ghr.profile=3");
+    expect(joined).toContain("--memory 2g");
+    expect(joined).not.toMatch(/JIT/);
+    expect(joined).not.toContain("RUNNER_ENTRYPOINT");
+  });
+  test("custom entrypoint passed as env", () => {
+    expect(buildRunArgs({ ...spec, entrypoint: "apt-get update" }).join(" ")).toContain("-e RUNNER_ENTRYPOINT=apt-get update");
+  });
+});

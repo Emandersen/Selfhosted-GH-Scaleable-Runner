@@ -1,0 +1,167 @@
+import { describe, expect, test } from "bun:test";
+import { GitHub, GitHubAuthError } from "../src/github.ts";
+import { LogBus } from "../src/logs.ts";
+import type { Orchestrator } from "../src/orchestrator.ts";
+import type { QueuedJob, Target } from "../src/types.ts";
+import { nextDelay, Watcher } from "../src/watcher.ts";
+import { testStore, until } from "./helpers.ts";
+
+describe("nextDelay", () => {
+  test("backoff tiers", () => {
+    expect(nextDelay(3, { remaining: null, limit: null, resetAt: null }, 0)).toBe(3000);
+    expect(nextDelay(3, { remaining: 4000, limit: 5000, resetAt: 0 }, 0)).toBe(3000);
+    expect(nextDelay(3, { remaining: 900, limit: 5000, resetAt: 0 }, 0)).toBe(9000);
+    expect(nextDelay(3, { remaining: 100, limit: 5000, resetAt: 0 }, 0)).toBe(30000);
+    expect(nextDelay(3, { remaining: 0, limit: 5000, resetAt: 60_000 }, 0)).toBe(60_000);
+    expect(nextDelay(3, { remaining: 0, limit: 5000, resetAt: 1000 }, 0)).toBe(3000);
+    expect(nextDelay(3, { remaining: 0, limit: 5000, resetAt: null }, 0)).toBe(30000);
+  });
+});
+
+function setup() {
+  let now = 1_000_000;
+  const store = testStore();
+  const cred = store.createCredential("c", "tok");
+  const target = store.createTarget({ kind: "repo", name: "o/r", profileId: 1, credentialId: cred.id, maxConcurrency: 5, minWarm: 0, enabled: true });
+  store.createTarget({ kind: "repo", name: "o/disabled", profileId: 1, credentialId: cred.id, maxConcurrency: 5, minWarm: 0, enabled: false });
+  const gh = new GitHub(async () => new Response("{}"));
+  let jobs: QueuedJob[] = [];
+  let fail: Error | null = null;
+  gh.listQueuedJobs = async (t: Target) => {
+    if (fail) throw fail;
+    return jobs.filter((j) => j.repo === t.name);
+  };
+  const dispatched: string[] = [];
+  let accept = true;
+  const orch = {
+    draining: false,
+    stopping: false,
+    dispatch: async (t: Target) => {
+      dispatched.push(t.name);
+      return accept;
+    },
+  } as unknown as Orchestrator;
+  const alerts: string[] = [];
+  const logs = new LogBus();
+  const w = new Watcher({ store, gh, orch, logs, alert: async (a) => alerts.push(a.title), now: () => now });
+  return {
+    store, gh, orch, w, logs, alerts, dispatched, target,
+    setJobs: (j: QueuedJob[]) => (jobs = j),
+    setFail: (e: Error | null) => (fail = e),
+    setAccept: (a: boolean) => (accept = a),
+    advance: (ms: number) => (now += ms),
+  };
+}
+
+const job = (id: number, labels = ["self-hosted-autoscale"]): QueuedJob => ({ id, runId: 1, name: `j${id}`, repo: "o/r", labels });
+
+describe("Watcher", () => {
+  test("dispatches each matching job once", async () => {
+    const c = setup();
+    c.setJobs([job(1), job(2), job(3, ["self-hosted-autoscale", "gpu"])]);
+    await c.w.tick();
+    expect(c.dispatched).toEqual(["o/r", "o/r"]);
+    await c.w.tick();
+    expect(c.dispatched).toHaveLength(2);
+    expect(c.w.status().lastPollAt).toBe(1_000_000);
+    expect(c.logs.recent()[0]!.line).toContain("dispatched o/r › j1");
+    c.advance(11 * 60 * 1000); // dispatch memory expires
+    await c.w.tick();
+    await c.w.tick();
+    expect(c.dispatched).toHaveLength(4);
+  });
+
+  test("stops dispatching for a target once capacity is refused", async () => {
+    const c = setup();
+    c.setAccept(false);
+    c.setJobs([job(1), job(2)]);
+    await c.w.tick();
+    expect(c.dispatched).toHaveLength(1);
+    c.setAccept(true);
+    await c.w.tick();
+    expect(c.dispatched).toHaveLength(3);
+  });
+
+  test("skips while draining; concurrent ticks share work; filter", async () => {
+    const c = setup();
+    c.setJobs([job(1)]);
+    (c.orch as any).draining = true;
+    await c.w.tick();
+    expect(c.dispatched).toEqual([]);
+    (c.orch as any).draining = false;
+    const a = c.w.tick();
+    expect(c.w.tick()).toBe(a);
+    await a;
+    expect(c.dispatched).toHaveLength(1);
+    c.setJobs([{ ...job(9) }]);
+    await c.w.tick((t) => t.name === "nope");
+    expect(c.dispatched).toHaveLength(1);
+  });
+
+  test("auth errors alert once per target; other errors recorded", async () => {
+    const c = setup();
+    c.setFail(new GitHubAuthError("bad token"));
+    await c.w.tick();
+    await c.w.tick();
+    expect(c.alerts).toEqual(["GitHub PAT expired or invalid"]);
+    expect(c.w.status().targetErrors[c.target.id]).toBe("bad token");
+    expect(c.w.status().lastError).toBe("o/r: bad token");
+    c.setFail(new Error("boom"));
+    await c.w.tick();
+    expect(c.alerts).toHaveLength(1);
+    c.setFail(null);
+    await c.w.tick();
+    expect(c.w.status().targetErrors).toEqual({});
+    c.setFail(new GitHubAuthError("again"));
+    await c.w.tick();
+    expect(c.alerts).toHaveLength(2);
+  });
+
+  test("missing credential or profile is reported", async () => {
+    const c = setup();
+    await c.w.pollTarget({ ...c.target, credentialId: 999 });
+    expect(c.w.status().targetErrors[c.target.id]).toBe("missing credential or profile");
+    await c.w.pollTarget({ ...c.target, profileId: 999 });
+    expect(c.w.status().targetErrors[c.target.id]).toBe("missing credential or profile");
+  });
+
+  test("start/stop loop", async () => {
+    const c = setup();
+    c.store.updateSettings({ pollInterval: 1 });
+    let ticks = 0;
+    const orig = c.w.tick.bind(c.w);
+    c.w.tick = (f) => {
+      ticks++;
+      return orig(f);
+    };
+    (c.gh as any).rate = { remaining: null, limit: null, resetAt: null };
+    c.w.start();
+    c.w.start();
+    expect(c.w.status().running).toBe(true);
+    await until(() => ticks >= 1);
+    c.w.stop();
+    c.w.stop();
+    expect(c.w.status().running).toBe(false);
+  });
+
+  test("loop reschedules while running", async () => {
+    const c = setup();
+    let ticks = 0;
+    c.w.tick = async () => {
+      ticks++;
+    };
+    const orig = (await import("../src/watcher.ts")).nextDelay;
+    expect(orig).toBeDefined();
+    c.store.setRaw("pollInterval", "0.001");
+    c.w.start();
+    await until(() => ticks >= 3);
+    c.w.stop();
+  });
+
+  test("default clock", async () => {
+    const c = setup();
+    const w = new Watcher({ store: c.store, gh: c.gh, orch: c.orch, logs: c.logs, alert: async () => {} });
+    await w.tick();
+    expect(w.status().lastPollAt).toBeGreaterThan(1_000_000_000_000);
+  });
+});

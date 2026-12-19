@@ -1,0 +1,394 @@
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { sendAlert } from "./alerts.ts";
+import type { Config } from "./config.ts";
+import { verifyGitHubSignature } from "./crypto.ts";
+import type { ProfileInput, Store, TargetInput } from "./db.ts";
+import type { Docker } from "./docker.ts";
+import type { Exec } from "./exec.ts";
+import type { FetchFn, GitHub } from "./github.ts";
+import type { LogBus, LogLine } from "./logs.ts";
+import type { Orchestrator } from "./orchestrator.ts";
+import { AUTOSCALE_LABEL, type Settings, type TargetKind } from "./types.ts";
+import type { Watcher } from "./watcher.ts";
+
+export interface ServerDeps {
+  cfg: Config;
+  store: Store;
+  orch: Orchestrator;
+  watcher: Watcher;
+  gh: GitHub;
+  docker: Docker;
+  logs: LogBus;
+  exec: Exec;
+  fetch: FetchFn;
+  indexHtml: string;
+  appJs: string;
+}
+
+/** The subset of Bun's Server the handler uses. */
+export interface ServerLike {
+  timeout(req: Request, seconds: number): void;
+}
+
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const COOKIE = "ghr_session";
+const CACHE_DISK_DIRS = ["toolcache", "pkg", "actions"];
+
+export function parseCookies(header: string | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const raw of (header ?? "").split(";")) {
+    const part = raw.trim();
+    const i = part.indexOf("=");
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...headers } });
+}
+
+async function body<T>(req: Request): Promise<T> {
+  try {
+    return (await req.json()) as T;
+  } catch {
+    throw new HttpError(400, "invalid JSON body");
+  }
+}
+
+function sessionCookie(token: string, maxAge: number, secure: boolean): string {
+  return `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
+}
+
+function intField(v: unknown, name: string, min: number, fallback?: number): number {
+  if ((v === undefined || v === null || v === "") && fallback !== undefined) return fallback;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min) throw new HttpError(400, `${name} must be an integer >= ${min}`);
+  return n;
+}
+
+export function parseProfileInput(b: Record<string, unknown>): ProfileInput {
+  const name = String(b.name ?? "").trim();
+  if (!name) throw new HttpError(400, "name is required");
+  const labels = (Array.isArray(b.labels) ? b.labels : String(b.labels ?? "").split(","))
+    .map((l) => String(l).trim())
+    .filter((l) => l && l !== AUTOSCALE_LABEL);
+  return {
+    name,
+    image: String(b.image ?? "").trim(),
+    entrypoint: String(b.entrypoint ?? ""),
+    extraFlags: String(b.extraFlags ?? ""),
+    labels,
+    autoCommitCache: b.autoCommitCache !== false,
+    minStandby: intField(b.minStandby, "minStandby", 0, 0),
+    maxJobMinutes: intField(b.maxJobMinutes, "maxJobMinutes", 1, 60),
+  };
+}
+
+const TARGET_RE = { org: /^[A-Za-z0-9-]+$/, repo: /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/ };
+
+export function createHandler(d: ServerDeps) {
+  const { store, orch } = d;
+
+  function parseTargetInput(b: Record<string, unknown>, globalMax: number): TargetInput {
+    const kind = b.kind as TargetKind;
+    if (kind !== "org" && kind !== "repo") throw new HttpError(400, "kind must be org or repo");
+    const name = String(b.name ?? "").trim();
+    if (!TARGET_RE[kind].test(name)) throw new HttpError(400, kind === "org" ? "invalid org name" : "repo must be owner/repo");
+    const profileId = intField(b.profileId, "profileId", 1, store.universalProfile().id);
+    if (!store.getProfile(profileId)) throw new HttpError(400, "unknown profile");
+    let credentialId: number | null = b.credentialId ? intField(b.credentialId, "credentialId", 1) : null;
+    if (typeof b.token === "string" && b.token) {
+      const credName = String(b.credentialName || name);
+      const existing = store.listCredentials().find((c) => c.name === credName);
+      if (existing) {
+        store.updateCredentialToken(existing.id, b.token);
+        credentialId = existing.id;
+      } else {
+        credentialId = store.createCredential(credName, b.token).id;
+      }
+    }
+    if (credentialId === null || store.getToken(credentialId) === null) throw new HttpError(400, "a PAT or saved credential is required");
+    const maxConcurrency = Math.min(intField(b.maxConcurrency, "maxConcurrency", 1, 2), globalMax);
+    return {
+      kind,
+      name,
+      profileId,
+      credentialId,
+      maxConcurrency,
+      minWarm: intField(b.minWarm, "minWarm", 0, 0),
+      enabled: b.enabled !== false,
+    };
+  }
+
+  function sse(req: Request, server: ServerLike, runner: string | null): Response {
+    server.timeout(req, 0);
+    const enc = new TextEncoder();
+    let unsubscribe: (() => void) | undefined;
+    let ping: ReturnType<typeof setInterval> | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(ctrl) {
+        const send = (l: LogLine) => {
+          if (!runner || l.runner === runner) ctrl.enqueue(enc.encode(`data: ${JSON.stringify(l)}\n\n`));
+        };
+        ctrl.enqueue(enc.encode(": connected\n\n"));
+        for (const l of d.logs.recent()) send(l);
+        unsubscribe = d.logs.subscribe(send);
+        ping = setInterval(() => ctrl.enqueue(enc.encode(": ping\n\n")), 15_000);
+      },
+      cancel() {
+        unsubscribe?.();
+        clearInterval(ping);
+      },
+    });
+    return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" } });
+  }
+
+  async function diskUsage(): Promise<Record<string, number>> {
+    const out: Record<string, number> = {};
+    for (const dir of CACHE_DISK_DIRS) {
+      const p = join(d.cfg.dataDir, ".cache", dir);
+      const r = await d.exec.run(["du", "-sb", p]);
+      out[dir] = r.code === 0 ? Number.parseInt(r.stdout, 10) || 0 : 0;
+    }
+    return out;
+  }
+
+  async function webhook(req: Request): Promise<Response> {
+    const raw = await req.text();
+    const secret = store.getSettings().webhookSecret;
+    if (!secret) throw new HttpError(404, "webhooks are not configured");
+    if (!verifyGitHubSignature(secret, raw, req.headers.get("x-hub-signature-256"))) throw new HttpError(401, "bad signature");
+    if (req.headers.get("x-github-event") !== "workflow_job") return json({ ignored: true });
+    const ev = JSON.parse(raw) as { action: string; workflow_job?: { labels: string[] }; repository?: { full_name: string } };
+    if (ev.action !== "queued" || !ev.workflow_job?.labels.includes(AUTOSCALE_LABEL)) return json({ ignored: true });
+    const repo = ev.repository?.full_name ?? "";
+    const owner = repo.split("/")[0];
+    void d.watcher.tick((t) => (t.kind === "repo" ? t.name === repo : t.name === owner));
+    return json({ triggered: true });
+  }
+
+  async function api(req: Request, server: ServerLike, url: URL): Promise<Response> {
+    const path = url.pathname;
+    const method = req.method;
+    const secure = url.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
+    const token = parseCookies(req.headers.get("cookie"))[COOKIE];
+    const authed = store.validSession(token);
+
+    // ---- public ----
+    if (path === "/api/auth/state") return json({ setupRequired: !store.hasPassword(), authenticated: authed });
+    if (path === "/api/auth/setup" && method === "POST") {
+      if (store.hasPassword()) throw new HttpError(409, "already configured");
+      const { password } = await body<{ password: string }>(req);
+      try {
+        await store.setPassword(String(password ?? ""));
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+      return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(store.createSession(), 604800, secure) });
+    }
+    if (path === "/api/auth/login" && method === "POST") {
+      const { password } = await body<{ password: string }>(req);
+      if (!(await store.checkPassword(String(password ?? "")))) throw new HttpError(401, "invalid password");
+      return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(store.createSession(), 604800, secure) });
+    }
+    if (path === "/api/webhooks/github" && method === "POST") return webhook(req);
+
+    if (!authed) throw new HttpError(401, "authentication required");
+    if (method !== "GET" && !(req.headers.get("content-type") ?? "").includes("application/json")) {
+      throw new HttpError(415, "mutating requests must be JSON");
+    }
+
+    if (path === "/api/auth/logout" && method === "POST") {
+      store.deleteSession(token!);
+      return json({ ok: true }, 200, { "Set-Cookie": sessionCookie("", 0, secure) });
+    }
+    if (path === "/api/status" && method === "GET") {
+      return json({ ...orch.status(), watcher: d.watcher.status() });
+    }
+    if (path === "/api/logs/stream" && method === "GET") return sse(req, server, url.searchParams.get("runner"));
+
+    // ---- actions ----
+    if (path === "/api/actions/drain" && method === "POST") {
+      await orch.drain();
+      return json({ ok: true });
+    }
+    if (path === "/api/actions/resume" && method === "POST") {
+      orch.resume();
+      return json({ ok: true });
+    }
+    if (path === "/api/actions/kill-all" && method === "POST") {
+      await orch.killAll();
+      return json({ ok: true });
+    }
+    if (path === "/api/actions/spawn" && method === "POST") {
+      const b = await body<{ profileId?: number }>(req);
+      try {
+        const r = await orch.manualSpawn(b.profileId ?? store.universalProfile().id);
+        return json({ ok: true, name: r.name });
+      } catch (e) {
+        throw new HttpError(409, (e as Error).message);
+      }
+    }
+
+    // ---- profiles ----
+    if (path === "/api/profiles" && method === "GET") return json(store.listProfiles());
+    if (path === "/api/profiles" && method === "POST") {
+      const p = store.createProfile(parseProfileInput(await body(req)));
+      void orch.reconcile();
+      return json(p, 201);
+    }
+    let m = /^\/api\/profiles\/(\d+)$/.exec(path);
+    if (m) {
+      const id = Number(m[1]);
+      if (method === "PUT") {
+        const p = store.updateProfile(id, parseProfileInput(await body(req)));
+        if (!p) throw new HttpError(404, "profile not found");
+        void orch.reconcile();
+        return json(p);
+      }
+      if (method === "DELETE") {
+        try {
+          store.deleteProfile(id);
+        } catch (e) {
+          throw new HttpError(409, (e as Error).message);
+        }
+        return json({ ok: true });
+      }
+    }
+
+    // ---- credentials ----
+    if (path === "/api/credentials" && method === "GET") return json(store.listCredentials());
+    if (path === "/api/credentials" && method === "POST") {
+      const b = await body<{ name?: string; token?: string }>(req);
+      try {
+        return json(store.createCredential(String(b.name ?? "").trim(), String(b.token ?? "").trim()), 201);
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    }
+    m = /^\/api\/credentials\/(\d+)$/.exec(path);
+    if (m && method === "DELETE") {
+      try {
+        store.deleteCredential(Number(m[1]));
+      } catch (e) {
+        throw new HttpError(409, (e as Error).message);
+      }
+      return json({ ok: true });
+    }
+
+    // ---- targets ----
+    const globalMax = store.getSettings().globalMaxRunners;
+    if (path === "/api/targets" && method === "GET") {
+      const errors = d.watcher.status().targetErrors;
+      return json(store.listTargets().map((t) => ({ ...t, error: errors[t.id] ?? null, active: orch.activeForTarget(t.id) })));
+    }
+    if (path === "/api/targets" && method === "POST") {
+      const t = store.createTarget(parseTargetInput(await body(req), globalMax));
+      void orch.reconcile();
+      return json(t, 201);
+    }
+    if (path === "/api/targets/test-token" && method === "POST") {
+      const b = await body<{ kind: TargetKind; name: string; token?: string; credentialId?: number }>(req);
+      const tok = b.token || store.getToken(b.credentialId ?? null);
+      if (!tok) throw new HttpError(400, "provide a token or credentialId");
+      return json(await d.gh.testToken(b.kind, String(b.name ?? ""), tok));
+    }
+    m = /^\/api\/targets\/(\d+)$/.exec(path);
+    if (m) {
+      const id = Number(m[1]);
+      if (method === "PUT") {
+        const t = store.updateTarget(id, parseTargetInput(await body(req), globalMax));
+        if (!t) throw new HttpError(404, "target not found");
+        void orch.reconcile();
+        return json(t);
+      }
+      if (method === "DELETE") {
+        store.deleteTarget(id);
+        return json({ ok: true });
+      }
+    }
+
+    // ---- jobs ----
+    if (path === "/api/jobs" && method === "GET") return json(store.listJobs(intField(url.searchParams.get("limit"), "limit", 1, 100)));
+    m = /^\/api\/jobs\/(\d+)$/.exec(path);
+    if (m && method === "GET") {
+      const job = store.getJob(Number(m[1]));
+      if (!job) throw new HttpError(404, "job not found");
+      return json(job);
+    }
+
+    // ---- settings ----
+    if (path === "/api/settings" && method === "GET") return json(store.getSettings());
+    if (path === "/api/settings" && method === "PUT") {
+      try {
+        const s = store.updateSettings(await body<Partial<Settings>>(req));
+        void orch.reconcile();
+        return json(s);
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(400, (e as Error).message);
+      }
+    }
+    if (path === "/api/settings/test-alert" && method === "POST") {
+      const s = store.getSettings();
+      if (!s.discordWebhook && !s.ntfyUrl) throw new HttpError(400, "no alert destinations configured");
+      const errors = await sendAlert(s, d.fetch, { title: "Test alert", message: "Selfhosted-GH-Scaleable-Runner alerts are working." });
+      return json({ ok: errors.length === 0, errors });
+    }
+
+    // ---- cache ----
+    if (path === "/api/cache" && method === "GET") {
+      const ttlDays = store.getSettings().cacheTtlDays;
+      const images = (await d.docker.listImages("ghr-cache/*")).map((i) => ({
+        ...i,
+        expiresAt: i.createdAt + ttlDays * 86_400_000,
+      }));
+      return json({ images, disk: await diskUsage(), ttlDays });
+    }
+    if (path === "/api/cache/clear" && method === "POST") {
+      const b = await body<{ image?: string; all?: boolean; disk?: boolean }>(req);
+      if (b.image) {
+        if (!b.image.startsWith("ghr-cache/")) throw new HttpError(400, "only ghr-cache images can be cleared");
+        await d.docker.rmi(b.image);
+      }
+      if (b.all) for (const i of await d.docker.listImages("ghr-cache/*")) await d.docker.rmi(i.ref);
+      if (b.all || b.disk) {
+        for (const dir of CACHE_DISK_DIRS) {
+          const p = join(d.cfg.dataDir, ".cache", dir);
+          if (existsSync(p)) for (const e of readdirSync(p)) rmSync(join(p, e), { recursive: true, force: true });
+          mkdirSync(p, { recursive: true });
+        }
+      }
+      return json({ ok: true });
+    }
+
+    throw new HttpError(404, "not found");
+  }
+
+  return async function handle(req: Request, server: ServerLike): Promise<Response> {
+    const url = new URL(req.url);
+    if (url.pathname === "/" || url.pathname === "/index.html") {
+      return new Response(d.indexHtml, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+    if (url.pathname === "/app.js") return new Response(d.appJs, { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
+    if (url.pathname === "/healthz") return json({ ok: true });
+    if (!url.pathname.startsWith("/api/")) return new Response("not found", { status: 404 });
+    try {
+      return await api(req, server, url);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message }, e.status);
+      const msg = (e as Error).message;
+      return json({ error: msg }, msg.includes("UNIQUE constraint") ? 409 : 500);
+    }
+  };
+}

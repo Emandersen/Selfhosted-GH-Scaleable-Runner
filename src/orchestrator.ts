@@ -1,0 +1,519 @@
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import type { Alert } from "./alerts.ts";
+import type { Config } from "./config.ts";
+import { randomId } from "./crypto.ts";
+import type { Store } from "./db.ts";
+import type { Docker } from "./docker.ts";
+import type { Exec, StreamHandle } from "./exec.ts";
+import { latestRunnerAsset, type FetchFn, type GitHub } from "./github.ts";
+import type { LogBus } from "./logs.ts";
+import { buildRunArgs } from "./runner-spec.ts";
+import { AUTOSCALE_LABEL, type JobStatus, type Profile, type Target } from "./types.ts";
+
+export interface OrchestratorDeps {
+  cfg: Config;
+  store: Store;
+  docker: Docker;
+  gh: GitHub;
+  logs: LogBus;
+  exec: Exec;
+  fetch: FetchFn;
+  alert: (a: Alert) => Promise<unknown>;
+  now?: () => number;
+}
+
+export interface RunnerState {
+  name: string;
+  kind: "standby" | "active";
+  profileId: number;
+  profileName: string;
+  target: string | null;
+  targetId: number | null;
+  jobName: string | null;
+  result: string | null;
+  startedAt: number;
+  assignedAt: number | null;
+  ready: boolean;
+  fromCache: boolean;
+  cacheRef: string;
+  timedOut: boolean;
+  cancelled: boolean;
+  tail: string[];
+  logHandle: StreamHandle | null;
+  exited: Promise<void>;
+}
+
+const LOG_TAIL = 500;
+const HOOKS = ["docker-tmp-wrapper.sh", "cleanup-tmp.sh", "runner-entrypoint.sh"];
+const CACHE_DIRS = ["toolcache", "pkg/composer", "pkg/npm", "pkg/pip", "pkg/go", "actions"];
+
+export function slug(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "profile";
+}
+
+export function runnerLabels(profile: Profile): string[] {
+  return [...new Set(["self-hosted", "linux", "x64", AUTOSCALE_LABEL, ...profile.labels])];
+}
+
+/** True when every label the job requests is offered by the profile. */
+export function profileMatches(profile: Profile, jobLabels: string[]): boolean {
+  const offered = new Set(runnerLabels(profile).map((l) => l.toLowerCase()));
+  return jobLabels.every((l) => offered.has(l.toLowerCase()));
+}
+
+export class Orchestrator {
+  readonly runners = new Map<string, RunnerState>();
+  draining = false;
+  stopping = false;
+  lastError: string | null = null;
+  private commitLocks = new Set<string>();
+  private reconcileRunning: Promise<void> | null = null;
+  private reconcileAgain = false;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private now: () => number;
+
+  constructor(private d: OrchestratorDeps) {
+    this.now = d.now ?? Date.now;
+  }
+
+  // ---------- paths ----------
+  get runnerDistDir(): string {
+    return join(this.d.cfg.dataDir, ".cache", "actions-runner");
+  }
+  private localTmpRoot(name: string): string {
+    return join(this.d.cfg.hostTmpDir, name);
+  }
+  private localRunnerDir(name: string): string {
+    return join(this.d.cfg.dataDir, "runners", name);
+  }
+  private hostRunnerDir(name: string): string {
+    return join(this.d.cfg.hostDataDir, "runners", name);
+  }
+  private jitPath(name: string): string {
+    return join(this.localTmpRoot(name), "tmp", ".jit");
+  }
+
+  // ---------- lifecycle ----------
+  async init(): Promise<void> {
+    this.installHooks();
+    for (const dir of CACHE_DIRS) mkdirSync(join(this.d.cfg.dataDir, ".cache", dir), { recursive: true });
+    mkdirSync(this.d.cfg.hostTmpDir, { recursive: true });
+    await this.startupHygiene();
+    await this.ensureRunnerDist();
+    await this.reconcile();
+  }
+
+  installHooks(): void {
+    const dest = join(this.d.cfg.dataDir, "hooks");
+    mkdirSync(dest, { recursive: true });
+    for (const h of HOOKS) {
+      copyFileSync(join(this.d.cfg.hooksSourceDir, h), join(dest, h));
+      chmodSync(join(dest, h), 0o755);
+    }
+  }
+
+  async startupHygiene(): Promise<void> {
+    const names = new Set([...(await this.d.docker.ps(["name=^ghr-"])), ...(await this.d.docker.ps(["label=ghr.parent"]))]);
+    await this.d.docker.rm([...names]);
+    await this.wipeChildren(this.d.cfg.hostTmpDir, this.d.cfg.hostTmpDir, (n) => n.startsWith("ghr-"));
+    const runners = join(this.d.cfg.dataDir, "runners");
+    await this.wipeChildren(runners, join(this.d.cfg.hostDataDir, "runners"), () => true);
+  }
+
+  private async wipeChildren(localDir: string, hostDir: string, filter: (n: string) => boolean): Promise<void> {
+    if (!existsSync(localDir)) return;
+    for (const n of readdirSync(localDir).filter(filter)) await this.wipe(join(localDir, n), join(hostDir, n));
+  }
+
+  /** Removes a directory; falls back to a root container when job files are root-owned. */
+  async wipe(localPath: string, hostPath: string): Promise<void> {
+    try {
+      rmSync(localPath, { recursive: true, force: true });
+    } catch {
+      await this.d.exec.run([
+        this.d.cfg.dockerBin,
+        "run",
+        "--rm",
+        "-v",
+        `${hostPath}:/wipe`,
+        this.d.cfg.wipeImage,
+        "sh",
+        "-c",
+        "rm -rf /wipe/* /wipe/.[!.]* /wipe/..?*",
+      ]);
+      try {
+        rmSync(localPath, { recursive: true, force: true });
+      } catch (e) {
+        this.recordError(`could not remove ${localPath}: ${(e as Error).message}`);
+      }
+    }
+  }
+
+  async ensureRunnerDist(): Promise<void> {
+    const dir = this.runnerDistDir;
+    if (existsSync(join(dir, "run.sh"))) return;
+    const asset = await latestRunnerAsset(this.d.fetch);
+    this.d.logs.publish("orchestrator", `[ghr] downloading actions runner ${asset.version}`);
+    const res = await this.d.fetch(asset.url);
+    if (!res.ok) throw new Error(`runner download failed: HTTP ${res.status}`);
+    mkdirSync(dir, { recursive: true });
+    const tarball = join(this.d.cfg.dataDir, ".cache", "actions-runner.tar.gz");
+    await Bun.write(tarball, res);
+    const r = await this.d.exec.run(["tar", "-xzf", tarball, "-C", dir]);
+    rmSync(tarball, { force: true });
+    if (r.code !== 0) throw new Error(`runner extract failed: ${r.stderr}`);
+  }
+
+  start(intervalMs = 15_000): void {
+    this.watchdogTimer = setInterval(() => void this.checkWatchdog(), intervalMs);
+  }
+
+  stop(): void {
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.watchdogTimer = null;
+  }
+
+  // ---------- capacity ----------
+  counts(): { active: number; standby: number; total: number; max: number } {
+    let active = 0;
+    for (const r of this.runners.values()) if (r.kind === "active") active++;
+    return {
+      active,
+      standby: this.runners.size - active,
+      total: this.runners.size,
+      max: this.d.store.getSettings().globalMaxRunners,
+    };
+  }
+
+  desiredStandby(profile: Profile): number {
+    const warm = this.d.store
+      .listTargets()
+      .filter((t) => t.enabled && t.profileId === profile.id)
+      .reduce((n, t) => n + t.minWarm, 0);
+    return profile.minStandby + warm;
+  }
+
+  private standbyCount(profileId: number): number {
+    let n = 0;
+    for (const r of this.runners.values()) if (r.kind === "standby" && r.profileId === profileId) n++;
+    return n;
+  }
+
+  /** Tops up warm standby pools; serialised so concurrent callers never overshoot. */
+  reconcile(): Promise<void> {
+    if (this.reconcileRunning) {
+      this.reconcileAgain = true;
+      return this.reconcileRunning;
+    }
+    let finished = false;
+    const run = (async () => {
+      try {
+        do {
+          this.reconcileAgain = false;
+          if (this.draining || this.stopping) break;
+          for (const profile of this.d.store.listProfiles()) {
+            const want = this.desiredStandby(profile);
+            while (this.standbyCount(profile.id) < want && this.counts().total < this.counts().max) {
+              try {
+                await this.spawn(profile, "standby");
+              } catch (e) {
+                this.recordError(`standby spawn failed for ${profile.name}: ${(e as Error).message}`);
+                break;
+              }
+            }
+          }
+        } while (this.reconcileAgain);
+      } finally {
+        // Cleared synchronously with the last reconcileAgain check so no request is lost.
+        finished = true;
+        this.reconcileRunning = null;
+      }
+    })();
+    if (!finished) this.reconcileRunning = run;
+    return run;
+  }
+
+  private recordError(msg: string): void {
+    this.lastError = msg;
+    this.d.logs.publish("orchestrator", `[ghr] error: ${msg}`);
+  }
+
+  // ---------- caching ----------
+  cacheRef(profile: Profile): string {
+    return `ghr-cache/${slug(profile.name)}:latest`;
+  }
+
+  async cacheValid(ref: string): Promise<boolean> {
+    const ttlDays = this.d.store.getSettings().cacheTtlDays;
+    if (ttlDays <= 0) return false;
+    const created = await this.d.docker.imageCreated(ref);
+    return created !== null && this.now() - created < ttlDays * 86_400_000;
+  }
+
+  async resolveImage(profile: Profile): Promise<{ image: string; fromCache: boolean }> {
+    const base = profile.image || this.d.cfg.defaultImage;
+    const ref = this.cacheRef(profile);
+    if (profile.autoCommitCache && (await this.cacheValid(ref))) return { image: ref, fromCache: true };
+    return { image: base, fromCache: false };
+  }
+
+  // ---------- spawning ----------
+  async spawn(profile: Profile, kind: "standby" | "active", assign?: { target: Target; jit: string; name: string }): Promise<RunnerState> {
+    const name = assign?.name ?? `ghr-${randomId()}`;
+    const r: RunnerState = {
+      name,
+      kind,
+      profileId: profile.id,
+      profileName: profile.name,
+      target: assign?.target.name ?? null,
+      targetId: assign?.target.id ?? null,
+      jobName: null,
+      result: null,
+      startedAt: this.now(),
+      assignedAt: assign ? this.now() : null,
+      ready: false,
+      fromCache: false,
+      cacheRef: this.cacheRef(profile),
+      timedOut: false,
+      cancelled: false,
+      tail: [],
+      logHandle: null,
+      exited: Promise.resolve(),
+    };
+    this.runners.set(name, r);
+    try {
+      const tmp = join(this.localTmpRoot(name), "tmp");
+      mkdirSync(tmp, { recursive: true });
+      chmodSync(tmp, 0o1777);
+      // fs.chmod drops the sticky bit under Bun; chmod(1) keeps it.
+      await this.d.exec.run(["chmod", "1777", tmp]);
+      const runnerDir = this.localRunnerDir(name);
+      mkdirSync(runnerDir, { recursive: true });
+      const cp = await this.d.exec.run(["cp", "-a", "--reflink=auto", `${this.runnerDistDir}/.`, runnerDir]);
+      if (cp.code !== 0) throw new Error(`copying actions-runner failed: ${cp.stderr}`);
+      if (assign) this.writeJit(name, assign.jit);
+      const { image, fromCache } = await this.resolveImage(profile);
+      r.fromCache = fromCache;
+      await this.d.docker.run(
+        buildRunArgs({
+          name,
+          kind,
+          profileId: profile.id,
+          image,
+          entrypoint: profile.entrypoint,
+          extraFlags: profile.extraFlags,
+          hostTmp: join(this.d.cfg.hostTmpDir, name, "tmp"),
+          hostRunnerDir: this.hostRunnerDir(name),
+          hostDataDir: this.d.cfg.hostDataDir,
+        }),
+      );
+    } catch (e) {
+      this.runners.delete(name);
+      await this.d.docker.rm([name]);
+      await this.cleanupDirs(name);
+      throw e;
+    }
+    r.ready = true;
+    this.d.logs.publish(name, `[ghr] ${kind} runner started (${profile.name}${r.fromCache ? ", cached image" : ""})`);
+    r.logHandle = this.d.docker.logs(name, (line) => this.onLog(r, line));
+    r.exited = this.d.docker.wait(name).then((code) => this.handleExit(r, code));
+    // Drain / kill-all may have run while this container was still being created.
+    if (r.cancelled || (r.kind === "standby" && (this.draining || this.stopping))) await this.d.docker.rm([name]);
+    return r;
+  }
+
+  writeJit(name: string, jit: string): void {
+    const file = this.jitPath(name);
+    const tmpFile = `${file}.part`;
+    writeFileSync(tmpFile, jit, { mode: 0o600 });
+    chmodSync(tmpFile, 0o600);
+    renameSync(tmpFile, file);
+  }
+
+  onLog(r: RunnerState, line: string): void {
+    this.d.logs.publish(r.name, line);
+    r.tail.push(line);
+    if (r.tail.length > LOG_TAIL) r.tail.shift();
+    const job = /Running job: (.+)$/.exec(line);
+    if (job) {
+      r.jobName = job[1]!.trim();
+      this.d.logs.publish(r.name, `[ghr] ▶ job ${r.jobName} on ${r.target}`);
+    }
+    const done = /completed with result: (\w+)/.exec(line);
+    if (done) r.result = done[1]!;
+  }
+
+  activeForTarget(targetId: number): number {
+    let n = 0;
+    for (const r of this.runners.values()) if (r.kind === "active" && r.targetId === targetId) n++;
+    return n;
+  }
+
+  /** Hands a queued job to a warm standby runner, or spawns a fresh one. */
+  async dispatch(target: Target): Promise<boolean> {
+    if (this.draining || this.stopping) return false;
+    const profile = this.d.store.getProfile(target.profileId);
+    const token = this.d.store.getToken(target.credentialId);
+    if (!profile || !token) return false;
+    if (this.activeForTarget(target.id) >= target.maxConcurrency) return false;
+    const standby = [...this.runners.values()].find((r) => r.kind === "standby" && r.ready && r.profileId === profile.id);
+    if (!standby && this.counts().total >= this.counts().max) return false;
+    const claim = (r: RunnerState) => {
+      r.kind = "active";
+      r.target = target.name;
+      r.targetId = target.id;
+      r.assignedAt = this.now();
+    };
+    const name = standby?.name ?? `ghr-${randomId()}`;
+    if (standby) claim(standby);
+    let jit: string;
+    try {
+      jit = await this.d.gh.generateJitConfig(target, token, name, runnerLabels(profile));
+    } catch (e) {
+      if (standby) {
+        standby.kind = "standby";
+        standby.target = standby.targetId = standby.assignedAt = null;
+      }
+      throw e;
+    }
+    if (standby) {
+      this.writeJit(name, jit);
+      this.d.logs.publish(name, `[ghr] standby assigned to ${target.name}`);
+    } else {
+      await this.spawn(profile, "active", { target, jit, name });
+    }
+    void this.reconcile();
+    return true;
+  }
+
+  async manualSpawn(profileId: number): Promise<RunnerState> {
+    const profile = this.d.store.getProfile(profileId);
+    if (!profile) throw new Error("profile not found");
+    if (this.counts().total >= this.counts().max) throw new Error("global runner limit reached");
+    return this.spawn(profile, "standby");
+  }
+
+  // ---------- exit / reaping ----------
+  async handleExit(r: RunnerState, code: number): Promise<void> {
+    r.logHandle?.kill();
+    await this.d.docker.reapSiblings(r.name);
+    const profile = this.d.store.getProfile(r.profileId);
+    if (code === 0 && r.kind === "active" && !r.timedOut && !r.cancelled && !r.fromCache && profile?.autoCommitCache) {
+      await this.commitCache(r);
+    }
+    await this.d.docker.rm([r.name]);
+    await this.cleanupDirs(r.name);
+    this.runners.delete(r.name);
+    if (r.kind === "active" && r.target) {
+      const status = this.jobStatus(r, code);
+      const finishedAt = this.now();
+      const job = this.d.store.addJob({
+        target: r.target,
+        jobName: r.jobName ?? "(unknown)",
+        profile: r.profileName,
+        runner: r.name,
+        startedAt: r.assignedAt!,
+        finishedAt,
+        durationSec: Math.round((finishedAt - r.assignedAt!) / 1000),
+        status,
+        exitCode: code,
+        log: r.tail.join("\n"),
+      });
+      this.d.logs.publish(r.name, `[ghr] ${status === "succeeded" ? "✔ succeeded" : `✖ ${status}`}: ${job.jobName}`);
+      if (status === "failed" || status === "timeout") {
+        await this.d.alert({ title: `Job ${status}: ${job.jobName}`, message: `${r.target} · ${r.name} · ${job.durationSec}s (exit ${code})` });
+      }
+    }
+    void this.reconcile();
+  }
+
+  jobStatus(r: RunnerState, code: number): JobStatus {
+    if (r.timedOut) return "timeout";
+    if (r.cancelled) return "cancelled";
+    if (r.result) return r.result === "Succeeded" ? "succeeded" : r.result === "Canceled" ? "cancelled" : "failed";
+    return code === 0 ? "succeeded" : "failed";
+  }
+
+  private async commitCache(r: RunnerState): Promise<void> {
+    if (this.commitLocks.has(r.cacheRef)) return;
+    this.commitLocks.add(r.cacheRef);
+    try {
+      if (await this.cacheValid(r.cacheRef)) return;
+      await this.d.docker.commit(r.name, r.cacheRef);
+      this.d.logs.publish(r.name, `[ghr] cached image saved as ${r.cacheRef}`);
+    } catch (e) {
+      this.recordError(`cache commit failed: ${(e as Error).message}`);
+    } finally {
+      this.commitLocks.delete(r.cacheRef);
+    }
+  }
+
+  private async cleanupDirs(name: string): Promise<void> {
+    await this.wipe(this.localTmpRoot(name), join(this.d.cfg.hostTmpDir, name));
+    await this.wipe(this.localRunnerDir(name), this.hostRunnerDir(name));
+  }
+
+  async checkWatchdog(): Promise<void> {
+    const kills: string[] = [];
+    for (const r of this.runners.values()) {
+      if (r.kind !== "active" || r.assignedAt === null || r.timedOut) continue;
+      const limit = (this.d.store.getProfile(r.profileId)?.maxJobMinutes ?? this.d.cfg.maxJobMinutes) * 60_000;
+      if (this.now() - r.assignedAt > limit) {
+        r.timedOut = true;
+        kills.push(r.name);
+        this.d.logs.publish(r.name, `[ghr] ✖ MAX_JOB_MINUTES exceeded, killing runner`);
+      }
+    }
+    await this.d.docker.rm(kills);
+  }
+
+  // ---------- operator actions ----------
+  async drain(): Promise<void> {
+    this.draining = true;
+    const idle = [...this.runners.values()].filter((r) => r.kind === "standby").map((r) => r.name);
+    await this.d.docker.rm(idle);
+  }
+
+  resume(): void {
+    this.draining = false;
+    void this.reconcile();
+  }
+
+  async killAll(): Promise<void> {
+    const all = [...this.runners.values()];
+    for (const r of all) r.cancelled = true;
+    await this.d.docker.rm(all.map((r) => r.name));
+    await Promise.all(all.map((r) => r.exited));
+    await this.startupHygiene();
+  }
+
+  /** Graceful: drain, wait for active jobs. Pass force=true to kill everything. */
+  async shutdown(force = false): Promise<void> {
+    this.stopping = true;
+    this.stop();
+    if (force) return this.killAll();
+    await this.drain();
+    await Promise.all([...this.runners.values()].map((r) => r.exited));
+  }
+
+  status() {
+    return {
+      draining: this.draining,
+      stopping: this.stopping,
+      lastError: this.lastError,
+      capacity: this.counts(),
+      runners: [...this.runners.values()].map((r) => ({
+        name: r.name,
+        kind: r.kind,
+        profile: r.profileName,
+        target: r.target,
+        jobName: r.jobName,
+        startedAt: r.startedAt,
+        assignedAt: r.assignedAt,
+        ready: r.ready,
+        fromCache: r.fromCache,
+      })),
+    };
+  }
+}

@@ -1,0 +1,171 @@
+# Selfhosted-GH-Scaleable-Runner
+
+A self-hosted, **auto-scaling GitHub Actions runner orchestrator** with a web UI. It runs as one Docker container next to your Docker daemon and:
+
+- keeps a **warm standby pool** of pre-booted runner containers (default: 1), so a queued job starts in about 1–2 seconds
+- watches your repositories and organizations for queued jobs labeled **`self-hosted-autoscale`**
+- hands each job to an **ephemeral, JIT-configured** runner that is thrown away afterwards
+- **caches** OS packages (`docker commit`) and package-manager/tool caches (shared host dirs) across runs
+- isolates each runner's `/tmp` and reaps any sibling containers a job leaves behind
+- records **job history** and sends **Discord / ntfy alerts** on failures, timeouts and expired tokens
+
+Built with Bun + TypeScript (`bun:sqlite`, `Bun.serve()`, SSE live logs). The test suite enforces 100% line and function coverage.
+
+---
+
+## How it works
+
+```
+             GitHub API (poll every POLL_INTERVAL s, or webhook)
+                         │ queued job labeled self-hosted-autoscale
+                         ▼
+┌──────────────── orchestrator container ────────────────┐
+│ watcher ──► orchestrator ──► POST .../generate-jitconfig│
+│                  │                                      │
+│                  │ write encoded JIT config (0600)      │
+│                  ▼                                      │
+│   $HOST_TMP_DIR/ghr-<id>/tmp/.jit                       │
+└──────────────────┼──────────────────────────────────────┘
+                   │ (bind mount = the runner's /tmp)
+                   ▼
+┌──── ghr-<id> (warm standby, already booted) ────┐
+│ runner-entrypoint.sh: wait for /tmp/.jit        │
+│   JIT=$(cat /tmp/.jit); rm /tmp/.jit            │
+│   exec ./run.sh --jitconfig "$JIT"   → 1 job    │
+└──────────────────────────────────────────────────┘
+        meanwhile: a replacement standby boots in the background
+```
+
+1. A standby container (`ghr-<id>`) boots ahead of time from the profile's image (or its cached image), with a fresh copy of the actions runner, an isolated `/tmp` and the hooks mounted. Then it waits.
+2. When a matching job is queued, the orchestrator mints a JIT config and writes it into that container's `/tmp/.jit`. The container reads the file, deletes it, and runs exactly one job.
+3. The JIT config is **never** passed as an environment variable, so `docker commit` can't bake the secret into a cached image.
+4. When the standby pool is empty (a burst), or for profiles with no standby, a fresh container is started with the `.jit` already in place.
+5. When the job ends or times out, the orchestrator removes the sibling containers, optionally commits the cache image, removes the runner, wipes its directories, records history and sends alerts.
+
+### Isolation (Docker-outside-of-Docker)
+
+Each runner can use the host's Docker daemon. Two hooks keep it contained:
+
+- **`hooks/docker-tmp-wrapper.sh`** is mounted over `/usr/local/bin/docker` inside the runner. It rewrites bind-mount sources such as `-v /tmp:…`, `--volume`, and `--mount source=/tmp…` to the runner's real host paths. That way, sibling containers see the runner's isolated `/tmp` without any workflow changes. It also adds `--label ghr.parent=ghr-<id>` to every `docker run` and `docker create`, so leftover siblings get reaped.
+- **`hooks/cleanup-tmp.sh`** runs as `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` and wipes `/tmp`. It skips the busy nested mountpoint, retries with `sudo -n` when needed, and always exits 0.
+
+### Caching
+
+| Layer | What | Where |
+|---|---|---|
+| 1. OS image | After a clean exit (code 0), the container is committed once per profile (with a per-profile mutex) to `ghr-cache/<profile>:latest`. New runners boot from it until it is older than `CACHE_TTL_DAYS`; after that they start fresh from the base image, so layers never stack. | Docker images |
+| 2. Shared host caches | `/opt/hostedtoolcache` (`RUNNER_TOOL_CACHE`), `/cache/pkg/{composer,npm,pip,go}`, `_work/_actions` | `$HOST_DATA_DIR/.cache/` |
+
+You can view or clear both layers from the **Cache** tab.
+
+---
+
+## Quick start
+
+Requirements: Docker Engine with Compose v2.24 or newer, on Linux.
+
+```bash
+git clone https://github.com/Emandersen/Selfhosted-GH-Scaleable-Runner.git
+cd Selfhosted-GH-Scaleable-Runner
+cp .env.example .env
+# Edit .env: HOST_DATA_DIR must be an ABSOLUTE host path, e.g. /srv/ghr/data
+docker compose up -d --build
+```
+
+Open `http://<host>:8080`. Set the admin password, unless you set `ADMIN_PASSWORD` in `.env`. Then:
+
+1. **Repos & Orgs → Add**: enter `owner/repo` or an org name, choose a profile, and paste a PAT. Click **Test Token** to check it.
+2. Use the label in your workflows:
+
+   ```yaml
+   jobs:
+     build:
+       runs-on: [self-hosted-autoscale]          # universal profile
+     gpu:
+       runs-on: [self-hosted-autoscale, gpu]     # a specialized profile with the extra label "gpu"
+   ```
+
+### PAT permissions
+
+| Target | Classic PAT | Fine-grained PAT |
+|---|---|---|
+| Repository | `repo` | Repository → **Administration: read & write**, Actions: read |
+| Organization | `repo` + `admin:org` | Organization → **Self-hosted runners: read & write**, plus repository Actions: read |
+
+PATs are encrypted at rest (AES-256-GCM) and never returned by the API.
+
+> **Note:** the server binds to `0.0.0.0:8080`. Don't expose it to the public internet without a tunnel or reverse proxy that uses TLS (Tailscale, Cloudflare Tunnel, …). The session cookie is marked `Secure` automatically behind HTTPS (`X-Forwarded-Proto: https`).
+
+---
+
+## Configuration
+
+Set these in `.env`. Starred values are only defaults: you can change them later in the web UI.
+
+| Variable | Default | Description |
+|---|---|---|
+| `HOST_DATA_DIR` | — (required) | Absolute host path mounted at `/data`: SQLite, caches, runner copies, hooks |
+| `HOST_TMP_DIR` | `/tmp/ghr` | Host dir for per-runner isolated `/tmp` (mounted at the same path in the orchestrator) |
+| `HOST_PORT` | `8080` | Host port for the web UI |
+| `ADMIN_PASSWORD` | — | Skips the first-boot setup screen |
+| `SECRET_KEY` | auto | PAT encryption key; generated into `/data/.secret` if unset |
+| `DEFAULT_IMAGE` | `catthehacker/ubuntu:full-latest` | Image used by profiles that leave the image blank |
+| `GLOBAL_MAX_RUNNERS`* | `4` | Hard cap on active + standby containers |
+| `MIN_STANDBY_RUNNERS`* | `1` | Warm idle containers for the universal profile |
+| `POLL_INTERVAL`* | `3` | Seconds between polls (backs off automatically when the rate limit runs low) |
+| `CACHE_TTL_DAYS`* | `7` | Max age of `ghr-cache/*` images; `0` disables layer-1 caching |
+| `MAX_JOB_MINUTES`* | `60` | Watchdog timeout (can be overridden per profile) |
+| `DISCORD_WEBHOOK`* / `NTFY_URL`* | — | Alert destinations |
+| `WEBHOOK_SECRET`* | — | Enables `POST /api/webhooks/github` |
+
+Per-target options (in the UI): profile, concurrency cap (limited by `GLOBAL_MAX_RUNNERS`), `MIN_WARM_RUNNERS`, and enable/disable.
+Per-profile options: image, extra labels, `RUNNER_ENTRYPOINT`, extra `docker run` flags, `MIN_STANDBY_RUNNERS`, `MAX_JOB_MINUTES`, and `AUTO_COMMIT_CACHE`.
+
+### Webhook (optional, sub-second dispatch)
+
+If the UI is reachable from GitHub (for example through a Cloudflare Tunnel), set a webhook secret under **Settings**. Then add a webhook on the repo or org:
+
+- Payload URL: `https://<your-host>/api/webhooks/github`
+- Content type: `application/json`, with the same secret
+- Events: **Workflow jobs**
+
+Polling keeps running as a fallback.
+
+---
+
+## Operations
+
+- **Graceful Drain** (UI), or `docker compose stop`: stops dispatching new jobs, removes idle standbys, waits for active jobs, then exits. `stop_grace_period` is 65 minutes so jobs can finish. A second `SIGTERM`/`SIGINT` force-kills everything.
+- **Force Kill All** (UI): removes every runner and sibling container right away.
+- **Emergency stop from the host**, even if the orchestrator is down:
+
+  ```bash
+  HOST_TMP_DIR=/tmp/ghr ./kill-all.sh
+  ```
+
+  It removes all `ghr-*`, `ghr.managed=1` and `ghr.parent=*` containers and wipes `$HOST_TMP_DIR/ghr-*`.
+- On boot, the orchestrator cleans up orphaned containers and directories from a previous run, then starts the standby pool.
+- Logs: `docker compose logs -f`, or the live log view on the dashboard.
+
+## Known limitations
+
+- Runner containers run as root (`RUNNER_ALLOW_RUNASROOT=1`, as the `catthehacker` images expect).
+- An ephemeral runner exits 0 even when its job fails, so the layer-1 cache can be committed from a failed job's environment.
+- Org targets list their repositories every 5 minutes and poll each repository's queued runs. For large orgs, use the webhook.
+- GitHub assigns a queued job to *any* matching idle runner, not necessarily the one minted for it. This is normal GitHub behaviour.
+- The Tailwind CSS for the UI is loaded from a CDN, so the browser needs internet access.
+
+---
+
+## Development
+
+```bash
+bun install
+bun test              # fails below 100% line/function coverage (see bunfig.toml)
+bun x tsc --noEmit
+bun run start         # needs DATA_DIR / HOST_DATA_DIR / HOST_TMP_DIR pointing at writable dirs
+```
+
+Layout: `src/` (server, orchestrator, watcher, GitHub client, store, …), `ui/` (vanilla TS SPA bundled by `Bun.build` at boot), `hooks/` (bash scripts mounted into runners), `tests/`. The bash scripts are covered by behavioural tests in `tests/hooks.test.ts`, which use stub `docker` and `sudo` binaries.
+
+See [CLAUDE.md](CLAUDE.md) for coverage gotchas when adding code.

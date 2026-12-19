@@ -1,0 +1,483 @@
+import { describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Config } from "../src/config.ts";
+import type { Store } from "../src/db.ts";
+import { Docker } from "../src/docker.ts";
+import { GitHub } from "../src/github.ts";
+import { LogBus } from "../src/logs.ts";
+import { Orchestrator, profileMatches, runnerLabels, slug } from "../src/orchestrator.ts";
+import type { Target } from "../src/types.ts";
+import { FakeExec, FakeFetch, flush, jsonRes, seedRunnerDist, testConfig, testStore, until } from "./helpers.ts";
+
+const HOOKS = new URL("../hooks", import.meta.url).pathname;
+
+interface Ctx {
+  cfg: Config;
+  store: Store;
+  exec: FakeExec;
+  fetch: FakeFetch;
+  logs: LogBus;
+  orch: Orchestrator;
+  alerts: { title: string; message: string }[];
+  target: Target;
+  clock: { now: number };
+}
+
+function setup(opts: { seed?: boolean; env?: Record<string, string> } = {}): Ctx {
+  const cfg = testConfig({ HOOKS_DIR: HOOKS, ...opts.env });
+  if (opts.seed !== false) seedRunnerDist(cfg);
+  const clock = { now: 1_700_000_000_000 };
+  const store = testStore(() => clock.now);
+  const exec = new FakeExec();
+  const fetch = new FakeFetch().on("POST", /generate-jitconfig/, () => jsonRes({ encoded_jit_config: "ENCODED-JIT" }));
+  const logs = new LogBus();
+  const alerts: Ctx["alerts"] = [];
+  const cred = store.createCredential("c", "ghp_x");
+  const target = store.createTarget({ kind: "repo", name: "o/r", profileId: store.universalProfile().id, credentialId: cred.id, maxConcurrency: 2, minWarm: 0, enabled: true });
+  const orch = new Orchestrator({
+    cfg,
+    store,
+    docker: new Docker(exec),
+    gh: new GitHub(fetch.fn, "https://api"),
+    logs,
+    exec,
+    fetch: fetch.fn,
+    alert: async (a) => alerts.push(a),
+    now: () => clock.now,
+  });
+  return { cfg, store, exec, fetch, logs, orch, alerts, target, clock };
+}
+
+const runs = (c: Ctx) => c.exec.find((x) => x[1] === "run" && x[2] === "-d");
+
+describe("helpers", () => {
+  test("slug / labels / matching", () => {
+    expect(slug("My PHP Profile!")).toBe("my-php-profile");
+    expect(slug("!!!")).toBe("profile");
+    const p = { id: 1, name: "x", image: "", entrypoint: "", extraFlags: "", labels: ["gpu", "self-hosted"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, isUniversal: false };
+    expect(runnerLabels(p)).toEqual(["self-hosted", "linux", "x64", "self-hosted-autoscale", "gpu"]);
+    expect(profileMatches(p, ["self-hosted-autoscale", "GPU"])).toBe(true);
+    expect(profileMatches(p, ["self-hosted-autoscale", "arm64"])).toBe(false);
+  });
+});
+
+describe("Orchestrator", () => {
+  test("init installs hooks, cleans orphans, boots warm standby", async () => {
+    const c = setup();
+    mkdirSync(join(c.cfg.hostTmpDir, "ghr-stale", "tmp"), { recursive: true });
+    mkdirSync(join(c.cfg.hostTmpDir, "keep-me"), { recursive: true });
+    mkdirSync(join(c.cfg.dataDir, "runners", "ghr-old"), { recursive: true });
+    c.exec.on((x) => (x[1] === "ps" && x.includes("name=^ghr-") ? { stdout: "ghr-orphan\n" } : x[1] === "ps" ? { stdout: "sib\n" } : undefined));
+    await c.orch.init();
+    for (const h of ["docker-tmp-wrapper.sh", "cleanup-tmp.sh", "runner-entrypoint.sh"]) {
+      expect(statSync(join(c.cfg.dataDir, "hooks", h)).mode & 0o777).toBe(0o755);
+    }
+    for (const d of ["toolcache", "pkg/npm", "pkg/go", "actions"]) expect(existsSync(join(c.cfg.dataDir, ".cache", d))).toBe(true);
+    expect(c.exec.calls).toContainEqual(["docker", "rm", "-f", "ghr-orphan", "sib"]);
+    expect(existsSync(join(c.cfg.hostTmpDir, "ghr-stale"))).toBe(false);
+    expect(existsSync(join(c.cfg.hostTmpDir, "keep-me"))).toBe(true);
+    expect(existsSync(join(c.cfg.dataDir, "runners", "ghr-old"))).toBe(false);
+    expect(c.orch.counts()).toEqual({ active: 0, standby: 1, total: 1, max: 4 });
+    const [r] = [...c.orch.runners.values()];
+    expect(r!.ready).toBe(true);
+    const tmp = join(c.cfg.hostTmpDir, r!.name, "tmp");
+    expect(statSync(tmp).mode & 0o777).toBe(0o777);
+    expect(c.exec.calls).toContainEqual(["chmod", "1777", tmp]);
+    expect(c.exec.calls).toContainEqual(["cp", "-a", "--reflink=auto", `${c.orch.runnerDistDir}/.`, join(c.cfg.dataDir, "runners", r!.name)]);
+    const run = runs(c)[0]!.join(" ");
+    expect(run).toContain(`-v ${c.cfg.hostDataDir}/runners/${r!.name}:/workspace/actions-runner`);
+    expect(run).toContain("catthehacker/ubuntu:full-latest");
+    expect(run).not.toContain("JIT");
+  });
+
+  test("dispatch hands the job to the standby via .jit and refills the pool", async () => {
+    const c = setup();
+    await c.orch.init();
+    const standby = [...c.orch.runners.values()][0]!;
+    expect(await c.orch.dispatch(c.target)).toBe(true);
+    const jit = join(c.cfg.hostTmpDir, standby.name, "tmp", ".jit");
+    expect(readFileSync(jit, "utf8")).toBe("ENCODED-JIT");
+    expect(statSync(jit).mode & 0o777).toBe(0o600);
+    expect(existsSync(`${jit}.part`)).toBe(false);
+    expect(standby).toMatchObject({ kind: "active", target: "o/r", targetId: c.target.id, assignedAt: c.clock.now });
+    const body = JSON.parse(c.fetch.calls[0]!.init.body as string);
+    expect(body.name).toBe(standby.name);
+    expect(body.labels).toContain("self-hosted-autoscale");
+    await until(() => c.orch.counts().standby === 1);
+    expect(c.orch.counts()).toMatchObject({ active: 1, standby: 1 });
+  });
+
+  test("burst: no standby -> fresh runner with .jit written before docker run", async () => {
+    const c = setup();
+    c.store.updateProfile(c.store.universalProfile().id, { ...c.store.universalProfile(), minStandby: 0 });
+    await c.orch.init();
+    expect(c.orch.counts().total).toBe(0);
+    let jitAtRun = "";
+    c.exec.on((x) => {
+      if (x[1] === "run" && x[2] === "-d") {
+        const name = x[x.indexOf("--name") + 1]!;
+        jitAtRun = readFileSync(join(c.cfg.hostTmpDir, name, "tmp", ".jit"), "utf8");
+      }
+      return undefined;
+    });
+    expect(await c.orch.dispatch(c.target)).toBe(true);
+    expect(jitAtRun).toBe("ENCODED-JIT");
+    expect(c.orch.counts()).toMatchObject({ active: 1, standby: 0 });
+    expect(runs(c)[0]!.join(" ")).toContain("ghr.kind=active");
+  });
+
+  test("dispatch refuses when draining, missing creds, at caps", async () => {
+    const c = setup();
+    c.store.updateSettings({ globalMaxRunners: 1 });
+    await c.orch.init();
+    expect(await c.orch.dispatch({ ...c.target, credentialId: null })).toBe(false);
+    expect(await c.orch.dispatch({ ...c.target, profileId: 999 })).toBe(false);
+    expect(await c.orch.dispatch(c.target)).toBe(true); // takes the only standby
+    expect(c.orch.counts()).toMatchObject({ active: 1, standby: 0, total: 1 });
+    expect(await c.orch.dispatch(c.target)).toBe(false); // global max
+    c.store.updateSettings({ globalMaxRunners: 4 });
+    expect(await c.orch.dispatch({ ...c.target, maxConcurrency: 1 })).toBe(false); // per-target cap
+    c.orch.draining = true;
+    expect(await c.orch.dispatch(c.target)).toBe(false);
+  });
+
+  test("JIT mint failure returns the standby to the pool", async () => {
+    const c = setup();
+    await c.orch.init();
+    c.fetch.on("POST", /generate-jitconfig/, () => jsonRes({ message: "nope" }, 422));
+    await expect(c.orch.dispatch(c.target)).rejects.toThrow("422");
+    const r = [...c.orch.runners.values()][0]!;
+    expect(r).toMatchObject({ kind: "standby", target: null, targetId: null, assignedAt: null });
+    c.orch.draining = false;
+    c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });
+    await c.orch.drain();
+    await until(() => c.orch.counts().total === 0);
+    c.orch.draining = false;
+    await expect(c.orch.dispatch(c.target)).rejects.toThrow("422"); // burst path
+  });
+
+  test("job lifecycle: logs, history, sibling reaping, cache commit, cleanup", async () => {
+    const c = setup();
+    await c.orch.init();
+    const r = [...c.orch.runners.values()][0]!;
+    await c.orch.dispatch(c.target);
+    await until(() => c.orch.counts().standby === 1);
+    c.exec.on((x) => (x[1] === "ps" && x.includes(`label=ghr.parent=${r.name}`) ? { stdout: "leaked\n" } : undefined));
+    c.exec.log(r.name, "2024-01-01 Running job: build");
+    expect(r.jobName).toBe("build");
+    for (let i = 0; i < 510; i++) c.exec.log(r.name, `line ${i}`);
+    expect(r.tail).toHaveLength(500);
+    c.exec.log(r.name, "Job build completed with result: Succeeded");
+    c.clock.now += 42_000;
+    c.exec.exit(r.name, 0);
+    await r.exited;
+    expect(c.exec.calls).toContainEqual(["docker", "rm", "-f", "leaked"]);
+    expect(c.exec.calls).toContainEqual(["docker", "commit", r.name, "ghr-cache/universal:latest"]);
+    expect(c.exec.killed).toContain(r.name);
+    expect(existsSync(join(c.cfg.hostTmpDir, r.name))).toBe(false);
+    expect(existsSync(join(c.cfg.dataDir, "runners", r.name))).toBe(false);
+    expect(c.orch.runners.has(r.name)).toBe(false);
+    const [job] = c.store.listJobs();
+    expect(job).toMatchObject({ target: "o/r", jobName: "build", profile: "universal", runner: r.name, durationSec: 42, status: "succeeded", exitCode: 0 });
+    expect(c.store.getJob(job!.id)!.log).toContain("completed with result: Succeeded");
+    expect(c.alerts).toEqual([]);
+    expect(c.logs.recent(r.name).some((l) => l.line.includes("✔ succeeded"))).toBe(true);
+  });
+
+  test("failed job alerts, no commit; booting from a valid cache image skips commit", async () => {
+    const c = setup();
+    c.exec.on((x) => (x[1] === "image" && x[2] === "inspect" ? { stdout: new Date(c.clock.now - 86_400_000).toISOString() } : undefined));
+    await c.orch.init();
+    const r = [...c.orch.runners.values()][0]!;
+    expect(r.fromCache).toBe(true);
+    expect(runs(c)[0]).toContain("ghr-cache/universal:latest");
+    await c.orch.dispatch(c.target);
+    c.exec.log(r.name, "Job x completed with result: Failed");
+    c.exec.exit(r.name, 0);
+    await r.exited;
+    expect(c.store.listJobs()[0]!.status).toBe("failed");
+    expect(c.alerts[0]!.title).toBe("Job failed: (unknown)");
+    expect(c.exec.find((x) => x[1] === "commit")).toHaveLength(0);
+  });
+
+  test("cache commit is skipped if another runner already committed (mutex + recheck) and errors are recorded", async () => {
+    const c = setup();
+    let created: string | null = null;
+    c.exec.on((x) => (x[1] === "image" && x[2] === "inspect" ? (created ? { stdout: created } : { code: 1 }) : undefined));
+    c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 2 });
+    await c.orch.init();
+    const [a, b] = [...c.orch.runners.values()];
+    await c.orch.dispatch(c.target);
+    await c.orch.dispatch(c.target);
+    let release!: () => void;
+    const gate = new Promise<void>((res) => (release = res));
+    c.exec.on((x) => (x[1] === "commit" ? gate.then(() => ({ code: 0 })) : undefined));
+    c.exec.exit(a!.name, 0);
+    await until(() => c.exec.find((x) => x[1] === "commit").length === 1);
+    c.exec.exit(b!.name, 0); // lock held -> skipped
+    await b!.exited;
+    release();
+    await a!.exited;
+    expect(c.exec.find((x) => x[1] === "commit")).toHaveLength(1);
+    // recheck: image now valid -> skip
+    created = new Date(c.clock.now).toISOString();
+    await until(() => c.orch.counts().standby === 2);
+    const fresh = [...c.orch.runners.values()].find((r) => r.kind === "standby")!;
+    await c.orch.dispatch(c.target);
+    c.exec.exit(fresh.name, 0);
+    await fresh.exited;
+    expect(c.exec.find((x) => x[1] === "commit")).toHaveLength(1);
+    // commit failure is recorded, not thrown
+    created = null;
+    const next = [...c.orch.runners.values()].find((r) => r.kind === "standby")!;
+    await c.orch.dispatch(c.target);
+    c.exec.handlers.unshift((x) => (x[1] === "commit" ? { code: 1, stderr: "disk full" } : undefined));
+    c.exec.exit(next.name, 0);
+    await next.exited;
+    expect(c.orch.lastError).toContain("cache commit failed");
+  });
+
+  test("cache disabled with TTL 0 or autoCommitCache off", async () => {
+    const c = setup();
+    c.store.updateSettings({ cacheTtlDays: 0 });
+    expect(await c.orch.cacheValid("x")).toBe(false);
+    const p = c.store.createProfile({ name: "Custom", image: "my/img", entrypoint: "", extraFlags: "", labels: [], autoCommitCache: false, minStandby: 0, maxJobMinutes: 5 });
+    expect(await c.orch.resolveImage(p)).toEqual({ image: "my/img", fromCache: false });
+    expect(c.orch.cacheRef(p)).toBe("ghr-cache/custom:latest");
+  });
+
+  test("watchdog kills jobs over MAX_JOB_MINUTES and records timeout", async () => {
+    const c = setup();
+    await c.orch.init();
+    const r = [...c.orch.runners.values()][0]!;
+    await c.orch.dispatch(c.target);
+    await c.orch.checkWatchdog();
+    expect(r.timedOut).toBe(false);
+    c.clock.now += 61 * 60_000;
+    await c.orch.checkWatchdog();
+    expect(r.timedOut).toBe(true);
+    await r.exited;
+    await c.orch.checkWatchdog(); // already gone / already timed out
+    expect(c.store.listJobs()[0]!.status).toBe("timeout");
+    expect(c.alerts[0]!.title).toContain("timeout");
+    expect(c.exec.find((x) => x[1] === "commit")).toHaveLength(0);
+  });
+
+  test("watchdog falls back to config default when profile was deleted", async () => {
+    const c = setup();
+    const p = c.store.createProfile({ name: "tmp", image: "", entrypoint: "", extraFlags: "", labels: [], autoCommitCache: true, minStandby: 0, maxJobMinutes: 1 });
+    await c.orch.init();
+    const t = c.store.createTarget({ ...c.target, name: "o/x", profileId: p.id });
+    expect(await c.orch.dispatch(t)).toBe(true);
+    const r = [...c.orch.runners.values()].find((x) => x.profileId === p.id)!;
+    c.store.deleteTarget(t.id);
+    c.store.deleteProfile(p.id);
+    c.clock.now += 2 * 60_000;
+    await c.orch.checkWatchdog();
+    expect(r.timedOut).toBe(false);
+    c.clock.now += 60 * 60_000;
+    await c.orch.checkWatchdog();
+    expect(r.timedOut).toBe(true);
+  });
+
+  test("jobStatus mapping", () => {
+    const c = setup();
+    const base = { timedOut: false, cancelled: false, result: null } as any;
+    expect(c.orch.jobStatus({ ...base, timedOut: true }, 0)).toBe("timeout");
+    expect(c.orch.jobStatus({ ...base, cancelled: true }, 0)).toBe("cancelled");
+    expect(c.orch.jobStatus({ ...base, result: "Succeeded" }, 1)).toBe("succeeded");
+    expect(c.orch.jobStatus({ ...base, result: "Canceled" }, 0)).toBe("cancelled");
+    expect(c.orch.jobStatus({ ...base, result: "Failed" }, 0)).toBe("failed");
+    expect(c.orch.jobStatus(base, 0)).toBe("succeeded");
+    expect(c.orch.jobStatus(base, 2)).toBe("failed");
+  });
+
+  test("standby crash is replaced without history", async () => {
+    const c = setup();
+    await c.orch.init();
+    const r = [...c.orch.runners.values()][0]!;
+    c.exec.exit(r.name, 1);
+    await r.exited;
+    await until(() => c.orch.counts().standby === 1 && !c.orch.runners.has(r.name));
+    expect(c.store.listJobs()).toEqual([]);
+  });
+
+  test("spawn failure cleans up and is recorded by reconcile", async () => {
+    const c = setup();
+    c.exec.on((x) => (x[1] === "run" && x[2] === "-d" ? { code: 125, stderr: "no such image" } : undefined));
+    await c.orch.init();
+    expect(c.orch.counts().total).toBe(0);
+    expect(c.orch.lastError).toContain("no such image");
+    expect(c.logs.recent("orchestrator").at(-1)!.line).toContain("[ghr] error:");
+    c.exec.handlers.unshift((x) => (x[0] === "cp" ? { code: 1, stderr: "cp boom" } : undefined));
+    await expect(c.orch.manualSpawn(1)).rejects.toThrow("cp boom");
+  });
+
+  test("reconcile is serialised and respects drain/stop", async () => {
+    const c = setup();
+    c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 3 });
+    await c.orch.init();
+    expect(c.orch.counts().standby).toBe(3);
+    c.store.updateTarget(c.target.id, { ...c.target, minWarm: 1 });
+    await Promise.all([c.orch.reconcile(), c.orch.reconcile(), c.orch.reconcile()]);
+    expect(c.orch.counts().standby).toBe(4); // capped by global max
+    expect(c.orch.desiredStandby(c.store.universalProfile())).toBe(4);
+    c.orch.stopping = true;
+    await c.orch.reconcile();
+  });
+
+  test("regression: reconcile requested while a pass is finishing is not lost (drain then immediate resume)", async () => {
+    const c = setup();
+    await c.orch.init();
+    await c.orch.manualSpawn(1);
+    await c.orch.drain();
+    c.orch.resume(); // exits of the drained standbys are still in flight
+    await until(() => c.orch.counts().standby === 1 && c.orch.runners.size === 1);
+  });
+
+  test("manual spawn", async () => {
+    const c = setup();
+    await expect(c.orch.manualSpawn(999)).rejects.toThrow("profile not found");
+    c.store.updateSettings({ globalMaxRunners: 1 });
+    await c.orch.init();
+    await expect(c.orch.manualSpawn(1)).rejects.toThrow("global runner limit");
+    c.store.updateSettings({ globalMaxRunners: 2 });
+    const r = await c.orch.manualSpawn(1);
+    expect(r.kind).toBe("standby");
+  });
+
+  test("drain removes idle standby, keeps active; resume refills", async () => {
+    const c = setup();
+    await c.orch.init();
+    const a = [...c.orch.runners.values()][0]!;
+    await c.orch.dispatch(c.target);
+    await until(() => c.orch.counts().standby === 1);
+    await c.orch.drain();
+    await until(() => c.orch.counts().standby === 0);
+    expect(c.orch.runners.has(a.name)).toBe(true);
+    expect(c.orch.status()).toMatchObject({ draining: true, capacity: { active: 1, standby: 0 } });
+    c.orch.resume();
+    await until(() => c.orch.counts().standby === 1);
+  });
+
+  test("killAll cancels active jobs and reaps everything", async () => {
+    const c = setup();
+    await c.orch.init();
+    const a = [...c.orch.runners.values()][0]!;
+    await c.orch.dispatch(c.target);
+    await until(() => c.orch.counts().standby === 1);
+    c.orch.draining = true; // no refill during kill
+    await c.orch.killAll();
+    expect(c.orch.runners.size).toBe(0);
+    expect(c.store.listJobs()[0]).toMatchObject({ runner: a.name, status: "cancelled" });
+    expect(c.alerts).toEqual([]);
+  });
+
+  test("shutdown graceful waits for active jobs; force kills", async () => {
+    const c = setup();
+    await c.orch.init();
+    const a = [...c.orch.runners.values()][0]!;
+    await c.orch.dispatch(c.target);
+    await until(() => c.orch.counts().standby === 1);
+    let done = false;
+    const p = c.orch.shutdown().then(() => (done = true));
+    await until(() => c.orch.counts().standby === 0);
+    await flush();
+    expect(done).toBe(false);
+    c.exec.exit(a.name, 0);
+    await p;
+    expect(c.orch.runners.size).toBe(0);
+
+    const c2 = setup();
+    await c2.orch.init();
+    await c2.orch.shutdown(true);
+    expect(c2.orch.runners.size).toBe(0);
+  });
+
+  test("status shape", async () => {
+    const c = setup();
+    await c.orch.init();
+    const s = c.orch.status();
+    expect(s.runners[0]).toMatchObject({ kind: "standby", profile: "universal", target: null, ready: true, fromCache: false });
+    expect(s).toMatchObject({ draining: false, stopping: false, lastError: null });
+  });
+
+  test("start/stop watchdog timer", async () => {
+    const c = setup();
+    let calls = 0;
+    c.orch.checkWatchdog = async () => {
+      calls++;
+    };
+    c.orch.start(5);
+    await until(() => calls > 0);
+    c.orch.stop();
+    c.orch.stop();
+  });
+
+  test("ensureRunnerDist downloads and extracts when missing", async () => {
+    const c = setup({ seed: false });
+    c.fetch
+      .on("GET", /releases\/latest/, () => jsonRes({ tag_name: "v2.1.0", assets: [{ name: "actions-runner-linux-x64-2.1.0.tar.gz", browser_download_url: "https://dl/runner.tgz" }] }))
+      .on("GET", /dl\/runner.tgz/, () => new Response("TARBALL"));
+    let tarball = "";
+    c.exec.on((x) => {
+      if (x[0] === "tar") {
+        tarball = readFileSync(x[2]!, "utf8");
+        writeFileSync(join(x[4]!, "run.sh"), "");
+        return { code: 0 };
+      }
+      return undefined;
+    });
+    await c.orch.ensureRunnerDist();
+    expect(tarball).toBe("TARBALL");
+    expect(existsSync(join(c.cfg.dataDir, ".cache", "actions-runner.tar.gz"))).toBe(false);
+    expect(c.logs.recent()[0]!.line).toContain("2.1.0");
+    await c.orch.ensureRunnerDist(); // now present
+    expect(c.exec.find((x) => x[0] === "tar")).toHaveLength(1);
+  });
+
+  test("ensureRunnerDist errors", async () => {
+    const c = setup({ seed: false });
+    c.fetch
+      .on("GET", /releases\/latest/, () => jsonRes({ tag_name: "v2", assets: [{ name: "actions-runner-linux-x64-2.tar.gz", browser_download_url: "https://dl/x" }] }))
+      .on("GET", /dl\/x/, () => new Response("", { status: 404 }));
+    await expect(c.orch.ensureRunnerDist()).rejects.toThrow("HTTP 404");
+    c.fetch.on("GET", /dl\/x/, () => new Response("bad"));
+    c.exec.on((x) => (x[0] === "tar" ? { code: 2, stderr: "not gzip" } : undefined));
+    await expect(c.orch.ensureRunnerDist()).rejects.toThrow("not gzip");
+  });
+
+  test("wipe falls back to a root container for undeletable files", async () => {
+    const c = setup();
+    const dir = join(c.cfg.hostTmpDir, "ghr-locked");
+    mkdirSync(join(dir, "sub"), { recursive: true });
+    writeFileSync(join(dir, "sub", "f"), "x");
+    chmodSync(join(dir, "sub"), 0o500);
+    c.exec.on((x) => {
+      if (x.includes("/host/ghr-locked:/wipe")) {
+        chmodSync(join(dir, "sub"), 0o700);
+        return { code: 0 };
+      }
+      return undefined;
+    });
+    await c.orch.wipe(dir, "/host/ghr-locked");
+    expect(existsSync(dir)).toBe(false);
+    expect(c.exec.find((x) => x.includes("alpine:3"))[0]).toEqual(["docker", "run", "--rm", "-v", "/host/ghr-locked:/wipe", "alpine:3", "sh", "-c", "rm -rf /wipe/* /wipe/.[!.]* /wipe/..?*"]);
+
+    // still undeletable after fallback -> recorded, not thrown
+    const dir2 = join(c.cfg.hostTmpDir, "ghr-stuck");
+    mkdirSync(join(dir2, "sub"), { recursive: true });
+    writeFileSync(join(dir2, "sub", "f"), "x");
+    chmodSync(join(dir2, "sub"), 0o500);
+    await c.orch.wipe(dir2, "/host/ghr-stuck");
+    expect(c.orch.lastError).toContain("could not remove");
+    chmodSync(join(dir2, "sub"), 0o700);
+  });
+
+  test("default clock", () => {
+    const c = setup();
+    const o = new Orchestrator({ ...(c.orch as any).d, now: undefined });
+    expect(o.counts().total).toBe(0);
+  });
+});

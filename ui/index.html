@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GH Scaleable Runner</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <style>
+    body { background: #0b0f17; color: #e5e7eb; }
+    .log-job { color: #60a5fa; font-weight: 600; }
+    .log-ok { color: #4ade80; }
+    .log-fail { color: #f87171; font-weight: 600; }
+    .log-error { color: #fbbf24; }
+    .log-plain { color: #cbd5e1; }
+  </style>
+</head>
+<body class="min-h-screen font-sans antialiased">
+  <div id="app"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "selfhosted-gh-scaleable-runner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun run src/main.ts",
+    "test": "bun test",
+    "coverage": "bun test --coverage",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "happy-dom": "^21.0.4",
+    "typescript": "^5.6.0"
+  }
+}

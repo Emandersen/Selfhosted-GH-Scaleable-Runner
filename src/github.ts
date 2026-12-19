@@ -1,0 +1,153 @@
+import { AUTOSCALE_LABEL, type QueuedJob, type Target } from "./types.ts";
+
+export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
+
+export class GitHubAuthError extends Error {
+  constructor(message: string) {
+    super(message);
+  }
+}
+export class GitHubError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+export interface RateLimit {
+  remaining: number | null;
+  limit: number | null;
+  resetAt: number | null;
+}
+
+export interface TokenCheck {
+  ok: boolean;
+  login?: string;
+  scopes?: string;
+  message: string;
+}
+
+const ORG_REPO_TTL_MS = 5 * 60 * 1000;
+
+export class GitHub {
+  rate: RateLimit = { remaining: null, limit: null, resetAt: null };
+  private orgRepos = new Map<string, { at: number; repos: string[] }>();
+
+  constructor(
+    private fetchFn: FetchFn,
+    private api = "https://api.github.com",
+    private now: () => number = Date.now,
+  ) {}
+
+  async request<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
+    const res = await this.fetchFn(`${this.api}${path}`, {
+      ...init,
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "selfhosted-gh-scaleable-runner",
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+      },
+    });
+    const remaining = res.headers.get("x-ratelimit-remaining");
+    if (remaining !== null) {
+      this.rate = {
+        remaining: Number(remaining),
+        limit: Number(res.headers.get("x-ratelimit-limit")),
+        resetAt: Number(res.headers.get("x-ratelimit-reset")) * 1000,
+      };
+    }
+    if (res.status === 401) throw new GitHubAuthError(`GitHub rejected the token for ${path}`);
+    if (!res.ok) throw new GitHubError(`GitHub ${res.status} for ${path}: ${(await res.text()).slice(0, 200)}`, res.status);
+    return (res.status === 204 ? null : await res.json()) as T;
+  }
+
+  async reposFor(target: Target, token: string): Promise<string[]> {
+    if (target.kind === "repo") return [target.name];
+    const cached = this.orgRepos.get(target.name);
+    if (cached && this.now() - cached.at < ORG_REPO_TTL_MS) return cached.repos;
+    const repos: string[] = [];
+    for (let page = 1; ; page++) {
+      const batch = await this.request<{ full_name: string; archived: boolean }[]>(
+        token,
+        `/orgs/${target.name}/repos?per_page=100&page=${page}`,
+      );
+      repos.push(...batch.filter((r) => !r.archived).map((r) => r.full_name));
+      if (batch.length < 100) break;
+    }
+    this.orgRepos.set(target.name, { at: this.now(), repos });
+    return repos;
+  }
+
+  /** Queued jobs on the target that request the autoscale label. */
+  async listQueuedJobs(target: Target, token: string): Promise<QueuedJob[]> {
+    const repos = await this.reposFor(target, token);
+    const perRepo = await Promise.all(
+      repos.map(async (repo) => {
+        const runs = await this.request<{ workflow_runs: { id: number }[] }>(
+          token,
+          `/repos/${repo}/actions/runs?status=queued&per_page=50`,
+        );
+        const jobs = await Promise.all(
+          runs.workflow_runs.map((run) =>
+            this.request<{ jobs: { id: number; run_id: number; name: string; status: string; labels: string[] }[] }>(
+              token,
+              `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`,
+            ),
+          ),
+        );
+        return jobs.flatMap((j) =>
+          j.jobs
+            .filter((job) => job.status === "queued" && job.labels.includes(AUTOSCALE_LABEL))
+            .map((job) => ({ id: job.id, runId: job.run_id, name: job.name, repo, labels: job.labels })),
+        );
+      }),
+    );
+    return perRepo.flat();
+  }
+
+  async generateJitConfig(target: Target, token: string, name: string, labels: string[]): Promise<string> {
+    const base = target.kind === "org" ? `/orgs/${target.name}` : `/repos/${target.name}`;
+    const r = await this.request<{ encoded_jit_config: string }>(token, `${base}/actions/runners/generate-jitconfig`, {
+      method: "POST",
+      body: JSON.stringify({ name, runner_group_id: 1, labels, work_folder: "_work" }),
+    });
+    return r.encoded_jit_config;
+  }
+
+  /** Validates that the token can manage self-hosted runners on the target. */
+  async testToken(kind: Target["kind"], name: string, token: string): Promise<TokenCheck> {
+    try {
+      const res = await this.fetchFn(`${this.api}/user`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "selfhosted-gh-scaleable-runner" },
+      });
+      if (!res.ok) return { ok: false, message: `token rejected (HTTP ${res.status})` };
+      const user = (await res.json()) as { login: string };
+      const scopes = res.headers.get("x-oauth-scopes") ?? "fine-grained";
+      const base = kind === "org" ? `/orgs/${name}` : `/repos/${name}`;
+      await this.request(token, `${base}/actions/runners?per_page=1`);
+      return { ok: true, login: user.login, scopes, message: `OK: ${user.login} can manage runners on ${name}` };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message };
+    }
+  }
+}
+
+export interface RunnerAsset {
+  version: string;
+  url: string;
+}
+
+export async function latestRunnerAsset(fetchFn: FetchFn, arch = "x64"): Promise<RunnerAsset> {
+  const res = await fetchFn("https://api.github.com/repos/actions/runner/releases/latest", {
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "selfhosted-gh-scaleable-runner" },
+  });
+  if (!res.ok) throw new Error(`failed to fetch runner release: HTTP ${res.status}`);
+  const rel = (await res.json()) as { tag_name: string; assets: { name: string; browser_download_url: string }[] };
+  const asset = rel.assets.find((a) => a.name.includes(`-linux-${arch}-`) && a.name.endsWith(".tar.gz"));
+  if (!asset) throw new Error(`no linux-${arch} runner asset in ${rel.tag_name}`);
+  return { version: rel.tag_name.replace(/^v/, ""), url: asset.browser_download_url };
+}

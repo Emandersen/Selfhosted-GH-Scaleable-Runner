@@ -1,0 +1,75 @@
+import { shellSplit } from "./shared.ts";
+
+export interface RunnerPaths {
+  name: string;
+  /** Isolated tmp dir on the host: $HOST_TMP_DIR/<name>/tmp */
+  hostTmp: string;
+  /** Per-runner copy of actions-runner on the host. */
+  hostRunnerDir: string;
+  hostDataDir: string;
+}
+
+export interface RunnerSpec extends RunnerPaths {
+  image: string;
+  kind: "standby" | "active";
+  profileId: number;
+  entrypoint: string;
+  extraFlags: string;
+}
+
+export const CONTAINER_RUNNER_DIR = "/workspace/actions-runner";
+
+/** Builds `docker run` args. JIT config is never passed via env (see .jit handoff). */
+export function buildRunArgs(s: RunnerSpec): string[] {
+  const cache = `${s.hostDataDir}/.cache`;
+  const hooks = `${s.hostDataDir}/hooks`;
+  const actions = `${cache}/actions`;
+  const pathMap = [
+    `${CONTAINER_RUNNER_DIR}/_work/_actions=${actions}`,
+    `${CONTAINER_RUNNER_DIR}=${s.hostRunnerDir}`,
+    `/tmp=${s.hostTmp}`,
+  ].join(";");
+  const env: Record<string, string> = {
+    RUNNER_HOST_TMP: s.hostTmp,
+    RUNNER_CONTAINER_NAME: s.name,
+    GHR_PATH_MAP: pathMap,
+    ACTIONS_RUNNER_HOOK_JOB_COMPLETED: "/hooks/cleanup-tmp.sh",
+    RUNNER_ALLOW_RUNASROOT: "1",
+    RUNNER_TOOL_CACHE: "/opt/hostedtoolcache",
+    COMPOSER_CACHE_DIR: "/cache/pkg/composer",
+    npm_config_cache: "/cache/pkg/npm",
+    PIP_CACHE_DIR: "/cache/pkg/pip",
+    GOMODCACHE: "/cache/pkg/go",
+  };
+  if (s.entrypoint) env.RUNNER_ENTRYPOINT = s.entrypoint;
+  const volumes = [
+    `${s.hostTmp}:/tmp`,
+    `${s.hostTmp}:${s.hostTmp}`,
+    `${s.hostRunnerDir}:${CONTAINER_RUNNER_DIR}`,
+    `${actions}:${CONTAINER_RUNNER_DIR}/_work/_actions`,
+    `${cache}/toolcache:/opt/hostedtoolcache`,
+    `${cache}/pkg:/cache/pkg`,
+    "/var/run/docker.sock:/var/run/docker.sock",
+    `${hooks}/docker-tmp-wrapper.sh:/usr/local/bin/docker:ro`,
+    `${hooks}/cleanup-tmp.sh:/hooks/cleanup-tmp.sh:ro`,
+    `${hooks}/runner-entrypoint.sh:/hooks/runner-entrypoint.sh:ro`,
+  ];
+  return [
+    "-d",
+    "--name",
+    s.name,
+    "--label",
+    "ghr.managed=1",
+    "--label",
+    `ghr.kind=${s.kind}`,
+    "--label",
+    `ghr.profile=${s.profileId}`,
+    ...volumes.flatMap((v) => ["-v", v]),
+    ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+    ...shellSplit(s.extraFlags),
+    "--entrypoint",
+    "/bin/bash",
+    s.image,
+    "/hooks/runner-entrypoint.sh",
+  ];
+}
