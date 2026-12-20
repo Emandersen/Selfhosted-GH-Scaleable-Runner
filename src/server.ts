@@ -14,6 +14,7 @@ import { parseGitHubJson, type FetchFn, type GitHub } from "./github.ts";
 import type { LogBus, LogLine } from "./logs.ts";
 import type { Orchestrator } from "./orchestrator.ts";
 import { formatBytes } from "./shared.ts";
+import type { Maintenance } from "./maintenance.ts";
 import { badgeState, badgeSvg, Metrics } from "./metrics.ts";
 import { SETTINGS } from "./settings-schema.ts";
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
@@ -32,6 +33,7 @@ export interface ServerDeps {
   app: GitHubApp;
   detected: HostPaths | null;
   metrics?: Metrics;
+  maintenance?: Maintenance;
   /** Env vars that were set when GHAAR started (to label setting sources). */
   envSet?: Set<string>;
   fetch: FetchFn;
@@ -375,6 +377,7 @@ export function createHandler(d: ServerDeps) {
         watcher: d.watcher.status(),
         versions: { ghaar: pkg.version, runner: orch.runnerVersion(), schema: Store.schemaVersion },
         queueWait: metrics.recentWaits(),
+        maintenance: d.maintenance?.status() ?? null,
       });
     }
     if (path === "/api/logs/stream" && method === "GET") return sse(req, server, url.searchParams.get("runner"));

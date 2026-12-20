@@ -13,6 +13,7 @@ import { GitHubApp, Tokens } from "./github-app.ts";
 import { GitHub, type FetchFn } from "./github.ts";
 import { LogBus } from "./logs.ts";
 import { Orchestrator } from "./orchestrator.ts";
+import { Maintenance } from "./maintenance.ts";
 import { createHandler } from "./server.ts";
 import { Watcher } from "./watcher.ts";
 
@@ -63,6 +64,8 @@ export async function startApp(opts: AppOptions) {
     webhookSecret: opts.env.WEBHOOK_SECRET ?? "",
     autoAddNewRepos: opts.env.AUTO_ADD_NEW_REPOS === "true",
     publicBadge: opts.env.PUBLIC_BADGE === "true",
+    maintenanceWindows: opts.env.MAINTENANCE_WINDOWS ?? "",
+    maintenanceLeadMinutes: Number(opts.env.MAINTENANCE_LEAD_MINUTES || 30),
     minStandbyRunners: cfg.minStandbyRunners,
     maxJobMinutes: cfg.maxJobMinutes,
   });
@@ -79,11 +82,13 @@ export async function startApp(opts: AppOptions) {
   const alert = (a: { title: string; message: string }) => sendAlert(store.getSettings(), fetchFn, a);
   const orch = new Orchestrator({ cfg, store, docker, gh, logs, exec, fetch: fetchFn, alert, tokens, metrics });
   const watcher = new Watcher({ store, gh, orch, logs, alert, tokens });
+  const maintenance = new Maintenance({ orch, settings: () => store.getSettings(), logs, alert });
 
   const handler = createHandler({
     cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app, detected,
     envSet: new Set(Object.keys(opts.env).filter((k) => opts.env[k])),
     metrics,
+    maintenance,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
@@ -95,12 +100,14 @@ export async function startApp(opts: AppOptions) {
   await orch.init().catch((e: Error) => logs.publish("orchestrator", `[ghaar] error: init failed: ${e.message}`));
   orch.start();
   watcher.start();
+  maintenance.start();
 
   const exit = opts.exit ?? process.exit.bind(process);
   let signalled = 0;
   const onSignal = async () => {
     signalled++;
     watcher.stop();
+    maintenance.stop();
     if (signalled > 1) {
       logs.publish("orchestrator", "[ghaar] second signal: force-killing all runners");
       await orch.shutdown(true);

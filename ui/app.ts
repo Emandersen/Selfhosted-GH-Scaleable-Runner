@@ -106,6 +106,7 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
         <button data-action="spawn" class="btn">spawn standby</button>
       </span>
     </div>
+    ${s.maintenance ? `<div class="warn" data-maintenance>maintenance window ${s.maintenance.phase === "active" ? "in progress" : "starting soon"}: ${new Date(s.maintenance.start).toISOString().slice(0, 16).replace("T", " ")} – ${new Date(s.maintenance.end).toISOString().slice(11, 16)} UTC${s.maintenance.autoDrained ? " · drained automatically, resumes after" : s.draining ? "" : " · resumed by hand"}</div>` : ""}
     ${s.watcher.lastError ? `<div class="err">watcher: ${h(s.watcher.lastError)}</div>` : ""}
     ${s.lastError ? `<div class="err">${h(s.lastError)}</div>` : ""}
     <div class="split">

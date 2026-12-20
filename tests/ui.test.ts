@@ -158,6 +158,11 @@ describe("pure helpers", () => {
     expect(b).toContain("last poll never");
     expect(b).not.toContain("data-versions");
     expect(b).not.toContain("data-queue-wait");
+    expect(b).not.toContain("data-maintenance");
+    const mw = { start: Date.UTC(2026, 11, 20, 3), end: Date.UTC(2026, 11, 20, 5) };
+    expect(renderDashboard(status({ maintenance: { ...mw, phase: "upcoming", autoDrained: true } }), [], null, NOW)).toContain("maintenance window starting soon: 2026-12-20 03:00 – 05:00 UTC · drained automatically");
+    expect(renderDashboard(status({ draining: false, maintenance: { ...mw, phase: "active", autoDrained: false } }), [], null, NOW)).toContain("in progress: 2026-12-20 03:00 – 05:00 UTC · resumed by hand");
+    expect(renderDashboard(status({ draining: true, maintenance: { ...mw, phase: "active", autoDrained: false } }), [], null, NOW)).toContain("05:00 UTC</div>");
     expect(renderDashboard(status({ queueWait: { p50: 3, p95: 65, n: 12 } }), [], null, NOW)).toContain("queue wait p50 3s · p95 1m 5s");
     expect(renderDashboard(status({ versions: { ghaar: "0.1.0", runner: null, schema: 8 } }), [], null, NOW)).toContain("ghaar 0.1.0 · runner ? · schema 8");
   });

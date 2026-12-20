@@ -3,6 +3,8 @@
  * Settings page labels it. Env parsing (config.ts / main.ts), API validation (Store.updateSettings), the
  * Settings form and .env.example are all checked against this list.
  */
+import { parseWindows } from "./maintenance.ts";
+
 export type SettingType = "int" | "string" | "secret" | "bool";
 
 export interface SettingDef {
@@ -17,6 +19,8 @@ export interface SettingDef {
   placeholder?: string;
   /** Plumbing the image sets itself; not documented in .env.example. */
   internal?: boolean;
+  /** Extra check for string settings; throws a readable error. */
+  validate?: (v: string) => void;
 }
 
 export const SETTINGS: SettingDef[] = [
@@ -27,6 +31,8 @@ export const SETTINGS: SettingDef[] = [
   { key: "discordWebhook", env: "DISCORD_WEBHOOK", type: "string", editable: true, placeholder: "https://discord.com/api/webhooks/…" },
   { key: "ntfyUrl", env: "NTFY_URL", type: "string", editable: true, placeholder: "https://ntfy.sh/my-topic" },
   { key: "autoAddNewRepos", env: "AUTO_ADD_NEW_REPOS", type: "bool", editable: true, hint: "serve repos newly granted to the GitHub App automatically" },
+  { key: "maintenanceWindows", env: "MAINTENANCE_WINDOWS", type: "string", editable: true, placeholder: "Sun 03:00-05:00; Mon-Fri 23:30-00:15", hint: "UTC; drains before each window and resumes after", validate: parseWindows },
+  { key: "maintenanceLeadMinutes", env: "MAINTENANCE_LEAD_MINUTES", type: "int", min: 0, editable: true, hint: "stop taking new jobs this many minutes before a window" },
   { key: "publicBadge", env: "PUBLIC_BADGE", type: "bool", editable: true, hint: "serve /badge.svg (busy/total runners) without signing in" },
 
   { key: "minStandbyRunners", env: "MIN_STANDBY_RUNNERS", type: "int", min: 0, editable: false, hint: "warm runners for the universal profile (initial value; then edit the profile)" },
@@ -52,5 +58,6 @@ export function storedValue(def: SettingDef, v: unknown): string {
     if (!Number.isFinite(n) || n < (def.min ?? 0)) throw new Error(`invalid ${def.key}`);
     return String(Math.floor(n));
   }
+  def.validate?.(String(v));
   return String(v);
 }

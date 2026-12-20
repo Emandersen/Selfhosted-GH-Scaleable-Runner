@@ -94,6 +94,9 @@ export interface Settings {
   autoAddNewRepos: boolean;
   /** /badge.svg is public (otherwise it needs a session or ?token=METRICS_TOKEN). */
   publicBadge: boolean;
+  /** `;`-separated UTC windows, e.g. "Sun 03:00-05:00" (#37). */
+  maintenanceWindows: string;
+  maintenanceLeadMinutes: number;
 }
 
 export interface QueuedJob {
