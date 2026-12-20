@@ -263,6 +263,11 @@ describe("pure helpers", () => {
     expect(renderTargets([], profiles, [], { priorityBranches: ["main", "hotfix/*"] }, "")).toContain('name="priorityBranches" value="main, hotfix/*"');
     expect(renderTargets([], profiles, [], {}, "")).toContain('name="priorityBranches" value="main, master, release/*"');
     expect(la).toContain('name="priorityBranches" value="main, master, release/*"');
+    expect(la).not.toContain(" min</span>");
+    expect(renderTargets([{ ...targets[0], dailyMinutes: 60, usedMinutesToday: 12 }], profiles, creds, null, "")).toContain(">12/60 min</span>");
+    expect(renderTargets([{ ...targets[0], dailyMinutes: 60, usedMinutesToday: 60 }], profiles, creds, null, "")).toContain("60/60 min · over quota");
+    expect(renderTargets([{ ...targets[0], dailyMinutes: 60 }], profiles, creds, { dailyMinutes: 60 }, "")).toContain(">0/60 min");
+    expect(renderTargets([], profiles, [], { dailyMinutes: 60 }, "")).toContain('name="dailyMinutes" type="number" min="0" value="60"');
     expect(renderTargets([], profiles, [], { labelAliases: ["x", "y"] }, "")).toContain('value="x, y"');
     expect(fp).toContain('<option value="profile" selected>');
     expect(fp).toContain('<option value="7" selected>iso (isolated)</option>');

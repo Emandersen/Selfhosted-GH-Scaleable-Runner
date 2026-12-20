@@ -1,6 +1,6 @@
 import type { TokenSource } from "./github-app.ts";
 import type { Alert } from "./alerts.ts";
-import type { Store } from "./db.ts";
+import { utcDay, type Store } from "./db.ts";
 import { GitHubAuthError, type GitHub, type RateLimit } from "./github.ts";
 import type { LogBus } from "./logs.ts";
 import { profileMatches, type Orchestrator } from "./orchestrator.ts";
@@ -82,6 +82,8 @@ export class Watcher {
   private webhookCount = 0;
   /** High-priority jobs the last poll could not place; webhook jobs of lower priority wait behind them. */
   private backlog = new Set<number>();
+  /** "targetId:day" of targets held over their daily quota (alerted once per day). */
+  private quotaHeld = new Set<string>();
 
   constructor(private d: WatcherDeps) {
     this.now = d.now ?? Date.now;
@@ -208,6 +210,10 @@ export class Watcher {
         continue;
       }
       if (!wants(target, profile, job.labels)) continue;
+      if (await this.overQuota(target)) {
+        full.add(target.id);
+        continue;
+      }
       this.dispatched.set(job.id, this.now());
       if (!(await this.d.orch.dispatch(target, job.id, profile.id, job.createdAt))) {
         this.dispatched.delete(job.id);
@@ -219,6 +225,21 @@ export class Watcher {
       this.d.logs.publish("orchestrator", `[ghaar] dispatched ${job.repo} › ${job.name}`);
     }
     return backlog;
+  }
+
+  /** Whether the target used up today's runner-minutes; alerts once per target and day. */
+  private async overQuota(target: Target): Promise<boolean> {
+    if (!target.dailyMinutes) return false;
+    const used = this.d.store.usageSeconds(target.name, this.now()) / 60;
+    if (used < target.dailyMinutes) return false;
+    const key = `${target.id}:${utcDay(this.now())}`;
+    if (!this.quotaHeld.has(key)) {
+      this.quotaHeld.add(key);
+      const msg = `${target.name} used ${Math.round(used)} of its ${target.dailyMinutes} runner-minutes today (UTC); jobs stay queued until tomorrow or a higher quota`;
+      this.d.logs.publish("orchestrator", `[ghaar] quota: ${msg}`);
+      await this.d.alert({ title: "Daily quota reached", message: msg });
+    }
+    return true;
   }
 
   /** Profile to run a fork PR job on, or null when the target blocks fork PRs (the default). */

@@ -590,6 +590,19 @@ describe("priority branches on targets (#19)", () => {
   });
 });
 
+describe("target quotas (#36)", () => {
+  test("dailyMinutes validated; targets list reports today's usage", async () => {
+    const c = setup();
+    await c.login();
+    const cred = (await c.j("POST", "/api/credentials", { name: "c", token: "ghp_x" })).body;
+    const t = await c.j("POST", "/api/targets", { kind: "repo", name: "o/r", credentialId: cred.id, dailyMinutes: 120 });
+    expect(t.body.dailyMinutes).toBe(120);
+    expect((await c.j("PUT", `/api/targets/${t.body.id}`, { kind: "repo", name: "o/r", credentialId: cred.id, dailyMinutes: -1 })).status).toBe(400);
+    c.store.addJob({ target: "o/r", jobName: "x", profile: "universal", runner: "r", startedAt: 0, finishedAt: Date.now(), durationSec: 150, status: "succeeded", exitCode: 0, log: "" });
+    expect((await c.j("GET", "/api/targets")).body[0]).toMatchObject({ dailyMinutes: 120, usedMinutesToday: 3 });
+  });
+});
+
 describe("repo picker routes (#4)", () => {
   test("available/select validate input; setup redirect opens the picker unless auto-add is on", async () => {
     const c = setup();

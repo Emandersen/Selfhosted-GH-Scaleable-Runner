@@ -127,6 +127,31 @@ describe("priority lanes (#19)", () => {
   });
 });
 
+describe("quotas (#36)", () => {
+  test("jobs beyond daily quota are held and reported", async () => {
+    const c = setup();
+    const day = Date.UTC(2026, 11, 20);
+    c.advance(day + 3_600_000 - 1_000_000); // 01:00 UTC
+    c.store.updateTarget(c.target.id, { ...c.target, dailyMinutes: 10 });
+    c.store.addJob({ target: "o/r", jobName: "x", profile: "universal", runner: "r", startedAt: 0, finishedAt: day + 60_000, durationSec: 9 * 60, status: "succeeded", exitCode: 0, log: "" });
+    c.setJobs([job(1), job(2)]);
+    await c.w.tick();
+    expect(c.jobIds).toEqual([1, 2]); // 9 of 10 minutes used: still under
+    c.store.addJob({ target: "o/r", jobName: "x", profile: "universal", runner: "r", startedAt: 0, finishedAt: day + 120_000, durationSec: 60, status: "succeeded", exitCode: 0, log: "" });
+    c.setJobs([job(3), job(4)]);
+    await c.w.tick();
+    await c.w.tick();
+    await c.w.jobQueued(job(5));
+    expect(c.jobIds).toEqual([1, 2]);
+    expect(c.alerts).toEqual(["Daily quota reached"]); // once per day
+    expect(c.logs.recent().some((l) => l.line.includes("quota: o/r used 10 of its 10 runner-minutes"))).toBe(true);
+    // yesterday's usage doesn't count tomorrow
+    c.advance(24 * 3_600_000);
+    await c.w.tick();
+    expect(c.jobIds).toEqual([1, 2, 3, 4]);
+  });
+});
+
 describe("Watcher", () => {
   test("dispatches each matching job once", async () => {
     const c = setup();

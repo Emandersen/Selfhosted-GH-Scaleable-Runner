@@ -4,7 +4,7 @@ import { buildRunArgs, limitFlags } from "../src/runner-spec.ts";
 import type { Target } from "../src/types.ts";
 import { FakeFetch, jsonRes } from "./helpers.ts";
 
-const repo: Target = { id: 1, kind: "repo", name: "o/r", profileId: 1, credentialId: 1, maxConcurrency: 2, minWarm: 0, enabled: true, disabledReason: null, forkPolicy: "block", forkProfileId: null, labelAliases: [], acceptUnlabelled: false, priorityBranches: ["main", "master", "release/*"] };
+const repo: Target = { id: 1, kind: "repo", name: "o/r", profileId: 1, credentialId: 1, maxConcurrency: 2, minWarm: 0, enabled: true, disabledReason: null, forkPolicy: "block", forkProfileId: null, labelAliases: [], acceptUnlabelled: false, priorityBranches: ["main", "master", "release/*"], dailyMinutes: 0 };
 const org: Target = { ...repo, id: 2, kind: "org", name: "acme" };
 const rate = { "x-ratelimit-remaining": "4999", "x-ratelimit-limit": "5000", "x-ratelimit-reset": "1700000000" };
 

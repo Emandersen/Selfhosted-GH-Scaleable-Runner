@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS targets (
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, status INTEGER NOT NULL,
   ip TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS usage (
+  day TEXT NOT NULL, target TEXT NOT NULL, profile TEXT NOT NULL, jobs INTEGER NOT NULL, seconds INTEGER NOT NULL,
+  PRIMARY KEY (day, target, profile));
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, job_name TEXT NOT NULL, profile TEXT NOT NULL,
   runner TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, duration_sec INTEGER NOT NULL,
@@ -39,6 +42,7 @@ const COLUMN_MIGRATIONS: [string, string, string][] = [
   ["targets", "fork_profile_id", "INTEGER"],
   ["targets", "label_aliases", "TEXT NOT NULL DEFAULT '[]'"], // label aliases (#7)
   ["targets", "accept_unlabelled", "INTEGER NOT NULL DEFAULT 0"],
+  ["targets", "daily_minutes", "INTEGER NOT NULL DEFAULT 0"], // quotas (#36)
   ["targets", "priority_branches", `TEXT NOT NULL DEFAULT '["main","master","release/*"]'`], // priority lanes (#19)
 ];
 
@@ -75,6 +79,7 @@ function toTarget(r: Row): Target {
     labelAliases: JSON.parse(r.label_aliases),
     acceptUnlabelled: !!r.accept_unlabelled,
     priorityBranches: JSON.parse(r.priority_branches),
+    dailyMinutes: r.daily_minutes,
   };
 }
 
@@ -95,7 +100,20 @@ function toJob(r: Row): JobRecord {
 }
 
 export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits" | "isolated"> & { limits?: ResourceLimits; isolated?: boolean };
-export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches"> & Partial<Pick<Target, "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches">>;
+export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches" | "dailyMinutes"> & Partial<Pick<Target, "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches" | "dailyMinutes">>;
+
+export interface UsageRow {
+  day: string;
+  target: string;
+  profile: string;
+  jobs: number;
+  seconds: number;
+}
+
+/** YYYY-MM-DD in UTC. */
+export function utcDay(at: number): string {
+  return new Date(at).toISOString().slice(0, 10);
+}
 
 export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 export const JOB_HISTORY_LIMIT = 500;
@@ -341,18 +359,18 @@ export class Store {
   createTarget(t: TargetInput): Target {
     const r = this.db
       .query(
-        "INSERT INTO targets (kind, name, profile_id, credential_id, max_concurrency, min_warm, enabled, fork_policy, fork_profile_id, label_aliases, accept_unlabelled, priority_branches) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO targets (kind, name, profile_id, credential_id, max_concurrency, min_warm, enabled, fork_policy, fork_profile_id, label_aliases, accept_unlabelled, priority_branches, daily_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0, JSON.stringify(t.priorityBranches ?? DEFAULT_PRIORITY_BRANCHES)) as Row;
+      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0, JSON.stringify(t.priorityBranches ?? DEFAULT_PRIORITY_BRANCHES), t.dailyMinutes ?? 0) as Row;
     return toTarget(r);
   }
 
   updateTarget(id: number, t: TargetInput): Target | null {
     const r = this.db
       .query(
-        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ?, disabled_reason = NULL, fork_policy = ?, fork_profile_id = ?, label_aliases = ?, accept_unlabelled = ?, priority_branches = ? WHERE id = ? RETURNING *",
+        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ?, disabled_reason = NULL, fork_policy = ?, fork_profile_id = ?, label_aliases = ?, accept_unlabelled = ?, priority_branches = ?, daily_minutes = ? WHERE id = ? RETURNING *",
       )
-      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0, JSON.stringify(t.priorityBranches ?? DEFAULT_PRIORITY_BRANCHES), id) as Row | null;
+      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0, JSON.stringify(t.priorityBranches ?? DEFAULT_PRIORITY_BRANCHES), t.dailyMinutes ?? 0, id) as Row | null;
     return r ? toTarget(r) : null;
   }
 
@@ -385,7 +403,21 @@ export class Store {
       )
       .get(j.target, j.jobName, j.profile, j.runner, j.startedAt, j.finishedAt, j.durationSec, j.status, j.exitCode, j.log) as Row;
     this.db.query("DELETE FROM jobs WHERE id NOT IN (SELECT id FROM jobs ORDER BY id DESC LIMIT ?)").run(JOB_HISTORY_LIMIT);
+    // Usage outlives the capped job history: one row per UTC day, target and profile.
+    this.db
+      .query("INSERT INTO usage (day, target, profile, jobs, seconds) VALUES (?, ?, ?, 1, ?) ON CONFLICT(day, target, profile) DO UPDATE SET jobs = jobs + 1, seconds = seconds + excluded.seconds")
+      .run(utcDay(j.finishedAt), j.target, j.profile, j.durationSec);
     return toJob(r);
+  }
+
+  /** Runner-seconds a target used on the UTC day containing `at`. */
+  usageSeconds(target: string, at: number): number {
+    return (this.db.query("SELECT COALESCE(SUM(seconds), 0) AS s FROM usage WHERE target = ? AND day = ?").get(target, utcDay(at)) as Row).s;
+  }
+
+  /** Usage per day, target and profile since the UTC day containing `since`, newest first. */
+  listUsage(since: number): UsageRow[] {
+    return this.db.query("SELECT day, target, profile, jobs, seconds FROM usage WHERE day >= ? ORDER BY day DESC, target, profile").all(utcDay(since)) as UsageRow[];
   }
 
   listJobs(limit = 100): Omit<JobRecord, "log">[] {

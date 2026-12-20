@@ -53,6 +53,8 @@ export interface Target {
   acceptUnlabelled: boolean;
   /** Branch globs (`*` = anything) whose non-PR jobs go first when capacity is tight. */
   priorityBranches: string[];
+  /** Runner-minutes per UTC day (finished jobs); 0 = unlimited. Over quota, jobs stay queued (#36). */
+  dailyMinutes: number;
 }
 
 /** block: never run fork PR jobs (default) · allow: run like any job · profile: run on forkProfileId */

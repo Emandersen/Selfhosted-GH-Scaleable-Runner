@@ -236,6 +236,7 @@ export function createHandler(d: ServerDeps) {
       labelAliases,
       acceptUnlabelled: b.acceptUnlabelled === true,
       priorityBranches,
+      dailyMinutes: intField(b.dailyMinutes, "dailyMinutes", 0, 0),
     };
   }
 
@@ -455,7 +456,8 @@ export function createHandler(d: ServerDeps) {
     const globalMax = store.getSettings().globalMaxRunners;
     if (path === "/api/targets" && method === "GET") {
       const errors = d.watcher.status().targetErrors;
-      return json(store.listTargets().map((t) => ({ ...t, error: errors[t.id] ?? null, active: orch.activeForTarget(t.id) })));
+      const now = Date.now();
+      return json(store.listTargets().map((t) => ({ ...t, error: errors[t.id] ?? null, active: orch.activeForTarget(t.id), usedMinutesToday: Math.round(store.usageSeconds(t.name, now) / 60) })));
     }
     if (path === "/api/targets" && method === "POST") {
       const t = store.createTarget(parseTargetInput(await body(req), globalMax));

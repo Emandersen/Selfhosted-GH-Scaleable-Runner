@@ -93,10 +93,30 @@ describe("Store", () => {
     expect(s.listCredentials()).toEqual([]);
   });
 
+  test("usage per UTC day, target and profile survives the job-history cap (#36, #43)", () => {
+    const s = testStore();
+    const d1 = Date.UTC(2026, 11, 19, 23, 59);
+    const d2 = Date.UTC(2026, 11, 20, 0, 1);
+    s.addJob({ target: "o/r", jobName: "x", profile: "universal", runner: "r", startedAt: 0, finishedAt: d1, durationSec: 60, status: "succeeded", exitCode: 0, log: "" });
+    s.addJob({ target: "o/r", jobName: "x", profile: "universal", runner: "r", startedAt: 0, finishedAt: d2, durationSec: 30, status: "succeeded", exitCode: 0, log: "" });
+    s.addJob({ target: "o/r", jobName: "x", profile: "gpu", runner: "r", startedAt: 0, finishedAt: d2, durationSec: 45, status: "succeeded", exitCode: 0, log: "" });
+    s.addJob({ target: "o/r", jobName: "x", profile: "universal", runner: "r", startedAt: 0, finishedAt: d2, durationSec: 15, status: "succeeded", exitCode: 0, log: "" });
+    expect(s.usageSeconds("o/r", d1)).toBe(60);
+    expect(s.usageSeconds("o/r", d2)).toBe(90);
+    expect(s.usageSeconds("other", d2)).toBe(0);
+    expect(s.listUsage(d2)).toEqual([
+      { day: "2026-12-20", target: "o/r", profile: "gpu", jobs: 1, seconds: 45 },
+      { day: "2026-12-20", target: "o/r", profile: "universal", jobs: 2, seconds: 45 },
+    ]);
+    expect(s.listUsage(d1)).toHaveLength(3);
+    s.db.exec("DELETE FROM jobs");
+    expect(s.usageSeconds("o/r", d2)).toBe(90);
+  });
+
   test("targets CRUD", () => {
     const s = testStore();
     const t = s.createTarget({ kind: "org", name: "acme", profileId: 1, credentialId: null, maxConcurrency: 2, minWarm: 1, enabled: false });
-    expect(t).toEqual({ id: t.id, kind: "org", name: "acme", profileId: 1, credentialId: null, maxConcurrency: 2, minWarm: 1, enabled: false, disabledReason: null, forkPolicy: "block", forkProfileId: null, labelAliases: [], acceptUnlabelled: false, priorityBranches: ["main", "master", "release/*"] });
+    expect(t).toEqual({ id: t.id, kind: "org", name: "acme", profileId: 1, credentialId: null, maxConcurrency: 2, minWarm: 1, enabled: false, disabledReason: null, forkPolicy: "block", forkProfileId: null, labelAliases: [], acceptUnlabelled: false, priorityBranches: ["main", "master", "release/*"], dailyMinutes: 0 });
     expect(s.getTarget(t.id)).toEqual(t);
     expect(s.getTarget(999)).toBeNull();
     expect(s.updateTarget(t.id, { ...t, enabled: true })!.enabled).toBe(true);
