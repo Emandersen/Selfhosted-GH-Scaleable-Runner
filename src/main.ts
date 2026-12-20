@@ -83,6 +83,7 @@ export async function startApp(opts: AppOptions) {
   });
   const server = Bun.serve({ port: cfg.port, hostname: "0.0.0.0", idleTimeout: 60, fetch: handler });
   logs.publish("orchestrator", `[ghaar] web UI listening on :${server.port}`);
+  if (store.backupPath) logs.publish("orchestrator", `[ghaar] database migrated; backup at ${store.backupPath}`);
   if (detected) logs.publish("orchestrator", `[ghaar] host paths: data ${cfg.hostDataDir}, tmp ${cfg.hostTmpDir}`);
 
   await orch.init().catch((e: Error) => logs.publish("orchestrator", `[ghaar] error: init failed: ${e.message}`));

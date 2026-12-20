@@ -4,7 +4,8 @@ import { availableParallelism, totalmem } from "node:os";
 import { sendAlert } from "./alerts.ts";
 import type { Config } from "./config.ts";
 import { randomId, verifyGitHubSignature } from "./crypto.ts";
-import type { ProfileInput, Store, TargetInput } from "./db.ts";
+import { Store, type ProfileInput, type TargetInput } from "./db.ts";
+import pkg from "../package.json" with { type: "json" };
 import type { Docker } from "./docker.ts";
 import type { Exec } from "./exec.ts";
 import { appManifest, type GitHubApp, type Tokens } from "./github-app.ts";
@@ -321,7 +322,11 @@ export function createHandler(d: ServerDeps) {
       return json({ ok: true }, 200, { "Set-Cookie": sessionCookie("", 0, secure) });
     }
     if (path === "/api/status" && method === "GET") {
-      return json({ ...orch.status(), watcher: d.watcher.status() });
+      return json({
+        ...orch.status(),
+        watcher: d.watcher.status(),
+        versions: { ghaar: pkg.version, runner: orch.runnerVersion(), schema: Store.schemaVersion },
+      });
     }
     if (path === "/api/logs/stream" && method === "GET") return sse(req, server, url.searchParams.get("runner"));
 

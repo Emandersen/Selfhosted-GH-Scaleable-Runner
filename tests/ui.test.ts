@@ -147,6 +147,8 @@ describe("pure helpers", () => {
     expect(b).toContain("log · ghaar-a");
     expect(b).toContain('class="click sel"');
     expect(b).toContain("last poll never");
+    expect(b).not.toContain("data-versions");
+    expect(renderDashboard(status({ versions: { ghaar: "0.1.0", runner: null, schema: 8 } }), [], null, NOW)).toContain("ghaar 0.1.0 · runner ? · schema 8");
   });
 
   test("renderProfiles new and editing", () => {

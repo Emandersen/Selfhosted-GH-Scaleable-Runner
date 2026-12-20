@@ -147,6 +147,7 @@ describe("server", () => {
     const s = (await c.j("GET", "/api/status")).body;
     expect(s.capacity).toMatchObject({ standby: 1, max: 4 });
     expect(s.watcher).toMatchObject({ running: false });
+    expect(s.versions).toEqual({ ghaar: "0.1.0", runner: null, schema: expect.any(Number) });
     expect((await c.j("POST", "/api/actions/spawn", {})).body.ok).toBe(true);
     expect(c.orch.counts().standby).toBe(2);
     expect((await c.j("POST", "/api/actions/spawn", { profileId: 999 })).status).toBe(409);

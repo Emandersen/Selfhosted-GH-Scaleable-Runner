@@ -104,3 +104,22 @@ describe("legacy rename (#8)", () => {
     expect(readFileSync(join(d, "ghaar.sqlite"), "utf8")).toBe("db");
   });
 });
+
+describe("upgrade log (#10)", () => {
+  test("startApp logs where the pre-migration backup went", async () => {
+    const e = env({ MIN_STANDBY_RUNNERS: "0", DOCKER_BIN: "true" });
+    const { Database } = await import("bun:sqlite");
+    const old = new Database(join(e.DATA_DIR, "ghaar.sqlite"), { create: true });
+    old.exec("CREATE TABLE profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, image TEXT NOT NULL DEFAULT '', entrypoint TEXT NOT NULL DEFAULT '', extra_flags TEXT NOT NULL DEFAULT '', labels TEXT NOT NULL DEFAULT '[]', auto_commit_cache INTEGER NOT NULL DEFAULT 1, min_standby INTEGER NOT NULL DEFAULT 0, max_job_minutes INTEGER NOT NULL DEFAULT 60, is_universal INTEGER NOT NULL DEFAULT 0)");
+    old.close();
+    const out: string[] = [];
+    const app = await startApp({ env: e, exec: new FakeExec(), fetch: new FakeFetch().fn, stdout: (l) => out.push(l) });
+    try {
+      expect(out.some((l) => l.includes("database migrated; backup at") && l.includes("ghaar.sqlite.bak-"))).toBe(true);
+    } finally {
+      app.watcher.stop();
+      app.orch.stop();
+      app.server.stop(true);
+    }
+  });
+});

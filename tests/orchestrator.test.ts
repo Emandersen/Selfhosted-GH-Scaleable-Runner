@@ -498,7 +498,48 @@ describe("Orchestrator", () => {
     expect(c.exec.find((x) => x[0] === "tar")).toHaveLength(1);
   });
 
-  test("ensureRunnerDist errors", async () => {
+  test("updateRunner swaps in a newer runner atomically; no-op when current; spawns wait for the swap (#10)", async () => {
+    const c = setup(); // seeded dist without a version file (pre-tracking install)
+    let tag = "v2.2.0";
+    c.fetch
+      .on("GET", /releases\/latest/, () => jsonRes({ tag_name: tag, assets: [{ name: `actions-runner-linux-x64-${tag.slice(1)}.tar.gz`, browser_download_url: "https://dl/r.tgz" }] }))
+      .on("GET", /dl\/r\.tgz/, () => new Response("T"));
+    let release!: () => void;
+    let gate: Promise<void> = Promise.resolve();
+    c.exec.on((x) => {
+      if (x[0] !== "tar") return undefined;
+      return gate.then(() => {
+        writeFileSync(join(x[4]!, "run.sh"), `v${tag}`);
+        return { code: 0 };
+      });
+    });
+    expect(c.orch.runnerVersion()).toBeNull();
+    expect(await c.orch.updateRunner()).toBe("2.2.0");
+    expect(c.orch.runnerVersion()).toBe("2.2.0");
+    expect(readFileSync(join(c.orch.runnerDistDir, "run.sh"), "utf8")).toBe("vv2.2.0");
+    for (const s of [".new", ".old"]) expect(existsSync(c.orch.runnerDistDir + s)).toBe(false);
+    expect(await c.orch.updateRunner()).toBeNull(); // already current
+    // a spawn during an update waits for the swap before copying the dist
+    tag = "v2.3.0";
+    gate = new Promise<void>((r) => (release = r));
+    const updating = c.orch.updateRunner();
+    await until(() => c.exec.find((x) => x[0] === "tar").length === 2);
+    const spawning = c.orch.manualSpawn(1);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(c.exec.find((x) => x[0] === "cp")).toHaveLength(0);
+    release();
+    expect(await updating).toBe("2.3.0");
+    await spawning;
+    expect(c.exec.find((x) => x[0] === "cp")).toHaveLength(1);
+  });
+
+  test("daily update timer logs failures instead of throwing", async () => {
+    const c = setup();
+    c.fetch.on("GET", /releases\/latest/, () => jsonRes({}, 500));
+    c.orch.start(60_000, 5);
+    await until(() => c.logs.recent().some((l) => l.line.includes("runner update failed: failed to fetch runner release: HTTP 500")));
+    c.orch.stop();
+  });  test("ensureRunnerDist errors", async () => {
     const c = setup({ seed: false });
     c.fetch
       .on("GET", /releases\/latest/, () => jsonRes({ tag_name: "v2", assets: [{ name: "actions-runner-linux-x64-2.tar.gz", browser_download_url: "https://dl/x" }] }))

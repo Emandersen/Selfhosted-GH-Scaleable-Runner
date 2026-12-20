@@ -113,7 +113,8 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
         <p class="note"><button data-action="filter" data-runner="" class="tab${filter ? "" : " on"}">all runners (combined log)</button></p>
       </section>
       <section><h2>log${filter ? ` · ${h(filter)}` : ""}</h2><div data-logs class="logs">${renderLogLines(logs, filter)}</div></section>
-    </div>`;
+    </div>
+    ${s.versions ? `<p class="note" data-versions>ghaar ${h(s.versions.ghaar)} · runner ${h(s.versions.runner ?? "?")} · schema ${s.versions.schema}</p>` : ""}`;
 }
 
 /** Compact summary of a profile's resource limits. */

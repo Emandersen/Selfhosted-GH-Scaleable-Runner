@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { decrypt, deriveKey } from "../src/crypto.ts";
 import { JOB_HISTORY_LIMIT, SESSION_TTL_MS, Store } from "../src/db.ts";
@@ -118,5 +119,27 @@ describe("Store", () => {
   test("default clock", () => {
     const s = new Store(":memory:", deriveKey("k"), { globalMaxRunners: 1, pollInterval: 1, cacheTtlDays: 1, discordWebhook: "", ntfyUrl: "", webhookSecret: "", minStandbyRunners: 0, maxJobMinutes: 1 });
     expect(s.validSession(s.createSession())).toBe(true);
+  });
+});
+
+describe("upgrade safety (#10)", () => {
+  test("migrating an existing database writes a consistent backup first; fresh and current databases don't", () => {
+    const dir = tempDir();
+    const path = join(dir, "ghaar.sqlite");
+    const old = new Database(path, { create: true });
+    old.exec("CREATE TABLE profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, image TEXT NOT NULL DEFAULT '', entrypoint TEXT NOT NULL DEFAULT '', extra_flags TEXT NOT NULL DEFAULT '', labels TEXT NOT NULL DEFAULT '[]', auto_commit_cache INTEGER NOT NULL DEFAULT 1, min_standby INTEGER NOT NULL DEFAULT 0, max_job_minutes INTEGER NOT NULL DEFAULT 60, is_universal INTEGER NOT NULL DEFAULT 0)");
+    old.exec("INSERT INTO profiles (name, is_universal) VALUES ('legacy', 1)");
+    old.close();
+    const s = testStore(() => 1234, path);
+    expect(s.backupPath).toBe(`${path}.bak-1234`);
+    const bak = new Database(s.backupPath!);
+    expect((bak.query("SELECT name FROM profiles").get() as { name: string }).name).toBe("legacy");
+    expect((bak.query("PRAGMA table_info(profiles)").all() as { name: string }[]).some((c) => c.name === "limits")).toBe(false); // pre-migration copy
+    bak.close();
+    expect(s.listProfiles()[0]).toMatchObject({ name: "legacy", limits: {}, isolated: false });
+    s.close();
+    expect(testStore(() => 5678, path).backupPath).toBeNull(); // already current
+    expect(testStore(() => 1, join(dir, "fresh.sqlite")).backupPath).toBeNull(); // fresh install
+    expect(Store.schemaVersion).toBeGreaterThanOrEqual(8);
   });
 });

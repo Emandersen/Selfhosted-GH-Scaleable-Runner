@@ -1,5 +1,5 @@
 import type { TokenSource } from "./github-app.ts";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync, renameSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import type { Alert } from "./alerts.ts";
 import type { Config } from "./config.ts";
@@ -49,6 +49,8 @@ export interface RunnerState {
 }
 
 const LOG_TAIL = 500;
+const RUNNER_VERSION_FILE = ".ghaar-runner-version";
+const RUNNER_UPDATE_MS = 24 * 3600 * 1000;
 /** Everything GHAAR may have started, including legacy (pre-rename) ghr-* names and labels. */
 const HYGIENE_FILTERS = ["name=^ghaar-", "label=ghaar.parent", "name=^ghr-", "label=ghr.parent"];
 const HOOKS = ["docker-tmp-wrapper.sh", "cleanup-tmp.sh", "runner-entrypoint.sh"];
@@ -78,6 +80,10 @@ export class Orchestrator {
   private reconcileRunning: Promise<void> | null = null;
   private reconcileAgain = false;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private updateTimer: ReturnType<typeof setInterval> | null = null;
+  private updateKick: ReturnType<typeof setTimeout> | null = null;
+  /** In-flight runner dist swap; spawns wait for it. */
+  private updating: Promise<void> | null = null;
   private now: () => number;
 
   constructor(private d: OrchestratorDeps) {
@@ -160,27 +166,65 @@ export class Orchestrator {
   }
 
   async ensureRunnerDist(): Promise<void> {
-    const dir = this.runnerDistDir;
-    if (existsSync(join(dir, "run.sh"))) return;
+    if (existsSync(join(this.runnerDistDir, "run.sh"))) return;
+    await this.installRunner(await latestRunnerAsset(this.d.fetch));
+  }
+
+  /** Installed actions-runner version, or null for installs that predate version tracking. */
+  runnerVersion(): string | null {
+    const f = join(this.runnerDistDir, RUNNER_VERSION_FILE);
+    return existsSync(f) ? readFileSync(f, "utf8").trim() : null;
+  }
+
+  /**
+   * Keeps the runner current (GitHub rejects runners that fall too far behind). Downloads next to the live
+   * dist and swaps directories; spawns wait for the swap so a copy never sees a half-installed runner.
+   */
+  async updateRunner(): Promise<string | null> {
     const asset = await latestRunnerAsset(this.d.fetch);
+    if (asset.version === this.runnerVersion()) return null;
+    this.updating = this.installRunner(asset);
+    try {
+      await this.updating;
+    } finally {
+      this.updating = null;
+    }
+    return asset.version;
+  }
+
+  private async installRunner(asset: { version: string; url: string }): Promise<void> {
+    const dir = this.runnerDistDir;
+    const next = `${dir}.new`;
     this.d.logs.publish("orchestrator", `[ghaar] downloading actions runner ${asset.version}`);
     const res = await this.d.fetch(asset.url);
     if (!res.ok) throw new Error(`runner download failed: HTTP ${res.status}`);
-    mkdirSync(dir, { recursive: true });
+    rmSync(next, { recursive: true, force: true });
+    mkdirSync(next, { recursive: true });
     const tarball = join(this.d.cfg.dataDir, ".cache", "actions-runner.tar.gz");
     await Bun.write(tarball, res);
-    const r = await this.d.exec.run(["tar", "-xzf", tarball, "-C", dir]);
+    const r = await this.d.exec.run(["tar", "-xzf", tarball, "-C", next]);
     rmSync(tarball, { force: true });
     if (r.code !== 0) throw new Error(`runner extract failed: ${r.stderr}`);
+    writeFileSync(join(next, RUNNER_VERSION_FILE), asset.version);
+    rmSync(`${dir}.old`, { recursive: true, force: true });
+    if (existsSync(dir)) renameSync(dir, `${dir}.old`);
+    renameSync(next, dir);
+    rmSync(`${dir}.old`, { recursive: true, force: true });
   }
 
-  start(intervalMs = 15_000): void {
+  start(intervalMs = 15_000, updateMs = RUNNER_UPDATE_MS): void {
     this.watchdogTimer = setInterval(() => void this.checkWatchdog(), intervalMs);
+    const update = () => void this.updateRunner().catch((e: Error) => this.d.logs.publish("orchestrator", `[ghaar] error: runner update failed: ${e.message}`));
+    this.updateTimer = setInterval(update, updateMs);
+    // First check soon after boot (covers installs that predate version tracking), then daily.
+    this.updateKick = setTimeout(update, Math.min(updateMs, 60_000));
   }
 
   stop(): void {
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
-    this.watchdogTimer = null;
+    if (this.updateTimer) clearInterval(this.updateTimer);
+    if (this.updateKick) clearTimeout(this.updateKick);
+    this.watchdogTimer = this.updateTimer = this.updateKick = null;
   }
 
   // ---------- capacity ----------
@@ -300,6 +344,7 @@ export class Orchestrator {
       await this.d.exec.run(["chmod", "1777", tmp]);
       const runnerDir = this.localRunnerDir(name);
       mkdirSync(runnerDir, { recursive: true });
+      await this.updating;
       const cp = await this.d.exec.run(["cp", "-a", "--reflink=auto", `${this.runnerDistDir}/.`, runnerDir]);
       if (cp.code !== 0) throw new Error(`copying actions-runner failed: ${cp.stderr}`);
       if (assign) this.writeJit(name, assign.jit);

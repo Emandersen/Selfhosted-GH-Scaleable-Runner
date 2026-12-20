@@ -96,6 +96,10 @@ export const JOB_HISTORY_LIMIT = 500;
 
 export class Store {
   readonly db: Database;
+  /** Backup written before migrating this database (null if none was needed). */
+  backupPath: string | null = null;
+  /** Number of schema migrations this build knows (shown as the schema version). */
+  static readonly schemaVersion = COLUMN_MIGRATIONS.length;
 
   constructor(
     path: string,
@@ -105,12 +109,17 @@ export class Store {
   ) {
     this.db = new Database(path, { create: true });
     this.db.exec("PRAGMA journal_mode = WAL;");
+    const existing = !!this.db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profiles'").get();
     this.db.exec(SCHEMA);
-    for (const [table, column, ddl] of COLUMN_MIGRATIONS) {
-      if (!(this.db.query(`PRAGMA table_info(${table})`).all() as Row[]).some((c) => c.name === column)) {
-        this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
-      }
+    const hasColumn = (table: string, column: string) =>
+      (this.db.query(`PRAGMA table_info(${table})`).all() as Row[]).some((c) => c.name === column);
+    const pending = COLUMN_MIGRATIONS.filter(([table, column]) => !hasColumn(table, column));
+    if (pending.length && existing && path !== ":memory:") {
+      // Upgrading an existing install: keep a consistent copy first (VACUUM INTO is WAL-safe).
+      this.backupPath = `${path}.bak-${this.now()}`;
+      this.db.query("VACUUM INTO ?").run(this.backupPath);
     }
+    for (const [table, column, ddl] of pending) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
     if (!this.db.query("SELECT 1 FROM profiles WHERE is_universal = 1").get()) {
       this.db
         .query(
