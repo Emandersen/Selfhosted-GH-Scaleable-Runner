@@ -276,7 +276,8 @@ export function createHandler(d: ServerDeps) {
       const value = def.type === "secret" ? (cfg[def.key] ? "(set)" : "") : cfg[def.key];
       return { ...def, value, source };
     });
-  }  function sse(req: Request, server: ServerLike, runner: string | null): Response {
+  }  /** Log stream; `once` replays the recent buffer and closes (for `ghaar logs` without -f). */
+  function sse(req: Request, server: ServerLike, runner: string | null, once = false): Response {
     server.timeout(req, 0);
     const enc = new TextEncoder();
     let unsubscribe: (() => void) | undefined;
@@ -288,6 +289,7 @@ export function createHandler(d: ServerDeps) {
         };
         ctrl.enqueue(enc.encode(": connected\n\n"));
         for (const l of d.logs.recent()) send(l);
+        if (once) return ctrl.close();
         unsubscribe = d.logs.subscribe(send);
         ping = setInterval(() => ctrl.enqueue(enc.encode(": ping\n\n")), 15_000);
       },
@@ -356,12 +358,19 @@ export function createHandler(d: ServerDeps) {
     return json({ dispatching: d.watcher.jobQueued(job) !== null });
   }
 
-  async function api(req: Request, server: ServerLike, url: URL): Promise<Response> {
+  /** Who is calling: "admin" (browser session), "token:<name>" (API token, #48), or null. */
+  function caller(req: Request): string | null {
+    if (store.validSession(parseCookies(req.headers.get("cookie"))[COOKIE])) return "admin";
+    const name = store.apiTokenName(/^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "")?.[1]);
+    return name === null ? null : `token:${name}`;
+  }
+
+  async function api(req: Request, server: ServerLike, url: URL, actor: string | null): Promise<Response> {
     const path = url.pathname;
     const method = req.method;
     const secure = url.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
     const token = parseCookies(req.headers.get("cookie"))[COOKIE];
-    const authed = store.validSession(token);
+    const authed = actor !== null;
 
     // ---- public ----
     if (path === "/api/auth/state") return json({ setupRequired: !store.hasPassword(), authenticated: authed });
@@ -389,6 +398,24 @@ export function createHandler(d: ServerDeps) {
       throw new HttpError(415, "mutating requests must be JSON");
     }
 
+    // ---- API tokens: managed from a browser session only ----
+    if (path.startsWith("/api/tokens") && actor !== "admin") throw new HttpError(403, "API tokens can only be managed from the web UI");
+    if (path === "/api/tokens" && method === "GET") return json(store.listApiTokens());
+    if (path === "/api/tokens" && method === "POST") {
+      const { name } = await body<{ name?: string }>(req);
+      try {
+        const { token: secret, info } = store.createApiToken(String(name ?? "").trim());
+        return json({ ...info, token: secret }, 201);
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    }
+    const tm = /^\/api\/tokens\/(\d+)$/.exec(path);
+    if (tm && method === "DELETE") {
+      if (!store.deleteApiToken(Number(tm[1]))) throw new HttpError(404, "token not found");
+      return json({ ok: true });
+    }
+
     if (path === "/api/auth/logout" && method === "POST") {
       store.deleteSession(token!);
       return json({ ok: true }, 200, { "Set-Cookie": sessionCookie("", 0, secure) });
@@ -402,7 +429,7 @@ export function createHandler(d: ServerDeps) {
         maintenance: d.maintenance?.status() ?? null,
       });
     }
-    if (path === "/api/logs/stream" && method === "GET") return sse(req, server, url.searchParams.get("runner"));
+    if (path === "/api/logs/stream" && method === "GET") return sse(req, server, url.searchParams.get("runner"), url.searchParams.get("once") === "1");
 
     // ---- actions ----
     if (path === "/api/actions/drain" && method === "POST") {
@@ -776,11 +803,12 @@ export function createHandler(d: ServerDeps) {
     if (!url.pathname.startsWith("/api/")) return new Response("not found", { status: 404 });
     // Audit every mutating call by a signed-in user, and every login/setup attempt (incl. failures).
     const isAuth = url.pathname === "/api/auth/login" || url.pathname === "/api/auth/setup";
-    const audited = req.method !== "GET" && url.pathname !== "/api/webhooks/github" && (isAuth || store.validSession(parseCookies(req.headers.get("cookie"))[COOKIE]));
+    const actor = caller(req);
+    const audited = req.method !== "GET" && url.pathname !== "/api/webhooks/github" && (isAuth || actor !== null);
     const raw = audited ? await req.clone().text() : "";
     let res: Response;
     try {
-      res = await api(req, server, url);
+      res = await api(req, server, url, actor);
     } catch (e) {
       if (e instanceof HttpError) res = json({ error: e.message }, e.status);
       else {
@@ -790,7 +818,7 @@ export function createHandler(d: ServerDeps) {
     }
     if (audited) {
       const ip = req.headers.get("x-forwarded-for")?.split(",")[0]!.trim() ?? server.requestIP?.(req)?.address ?? "";
-      store.addAudit({ actor: "admin", action: isAuth ? url.pathname.slice("/api/auth/".length) : `${req.method} ${url.pathname}`, status: res.status, ip, detail: redact(raw) });
+      store.addAudit({ actor: actor ?? "admin", action: isAuth ? url.pathname.slice("/api/auth/".length) : `${req.method} ${url.pathname}`, status: res.status, ip, detail: redact(raw) });
     }
     return res;
   };

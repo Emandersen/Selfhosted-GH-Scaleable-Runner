@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS targets (
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, status INTEGER NOT NULL,
   ip TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
+  last_used_at INTEGER);
 CREATE TABLE IF NOT EXISTS usage (
   day TEXT NOT NULL, target TEXT NOT NULL, profile TEXT NOT NULL, jobs INTEGER NOT NULL, seconds INTEGER NOT NULL,
   PRIMARY KEY (day, target, profile));
@@ -127,6 +130,17 @@ export interface FlakyJob {
 /** Only pass/fail say anything about flakiness (cancelled/skipped don't). */
 const FLAKY_CONCLUSIONS = ["success", "failure"];
 const OUTCOME_TTL_MS = 90 * 24 * 3600 * 1000;
+
+export interface ApiToken {
+  id: number;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+function sha256(s: string): string {
+  return new Bun.CryptoHasher("sha256").update(s).digest("hex");
+}
 
 export interface UsageRow {
   day: string;
@@ -263,6 +277,31 @@ export class Store {
     if (!token) return false;
     this.db.query("DELETE FROM sessions WHERE expires_at < ?").run(this.now());
     return !!this.db.query("SELECT 1 FROM sessions WHERE token = ?").get(token);
+  }
+
+  // ---- API tokens (#48): for the CLI and scripts; only a hash is stored ----
+  createApiToken(name: string): { token: string; info: ApiToken } {
+    if (!/^[\w .-]{1,64}$/.test(name)) throw new Error("token name: 1-64 letters, digits, space . _ -");
+    const token = `ghaar_${randomId(24)}`;
+    const r = this.db
+      .query("INSERT INTO api_tokens (name, hash, created_at) VALUES (?, ?, ?) RETURNING id, name, created_at AS createdAt, last_used_at AS lastUsedAt")
+      .get(name, sha256(token), this.now()) as ApiToken;
+    return { token, info: r };
+  }
+
+  listApiTokens(): ApiToken[] {
+    return this.db.query("SELECT id, name, created_at AS createdAt, last_used_at AS lastUsedAt FROM api_tokens ORDER BY name").all() as ApiToken[];
+  }
+
+  deleteApiToken(id: number): boolean {
+    return this.db.query("DELETE FROM api_tokens WHERE id = ?").run(id).changes > 0;
+  }
+
+  /** The token's name when valid (and marks it used), else null. */
+  apiTokenName(token: string | undefined): string | null {
+    if (!token?.startsWith("ghaar_")) return null;
+    const r = this.db.query("UPDATE api_tokens SET last_used_at = ? WHERE hash = ? RETURNING name").get(this.now(), sha256(token)) as Row | null;
+    return r?.name ?? null;
   }
 
   deleteSession(token: string): void {

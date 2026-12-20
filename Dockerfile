@@ -14,8 +14,11 @@ COPY package.json ./
 COPY src ./src
 COPY ui ./ui
 COPY hooks ./hooks
+COPY bin ./bin
 COPY kill-all.sh ./
-RUN chmod +x hooks/*.sh kill-all.sh
+# `docker exec ghaar ghaar status` (with GHAAR_TOKEN) uses the CLI against the local API.
+RUN chmod +x hooks/*.sh kill-all.sh \
+ && printf '#!/bin/sh\nexec bun /app/bin/ghaar.ts "$@"\n' > /usr/local/bin/ghaar && chmod +x /usr/local/bin/ghaar
 
 ENV DATA_DIR=/data \
     HOOKS_DIR=/app/hooks \

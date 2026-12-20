@@ -368,6 +368,17 @@ export function renderAudit(entries: Json[] | null): string {
     .join("");
   return `<h2>audit log</h2><p class="row"><button data-action="audit" class="btn">${entries ? "refresh" : "show"}</button>${entries ? ' <a class="btn" href="/api/audit?limit=5000" download="ghaar-audit.json">export json</a>' : ""}</p>${entries ? table(["when", "action", "status", "actor", "ip", "details"], rows, "nothing recorded yet") : ""}`;
 }
+/** API tokens for the `ghaar` CLI and scripts (#48). A new token is shown once. */
+export function renderTokens(tokens: Json[], created: Json | null): string {
+  const rows = tokens
+    .map((t) => `<tr><td class="hi">${h(t.name)}</td><td class="dim">${new Date(t.createdAt).toLocaleString()}</td><td class="dim">${t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : "never"}</td><td class="r"><button data-action="token-revoke" data-id="${t.id}" class="btn bad">revoke</button></td></tr>`)
+    .join("");
+  return `<h2>api tokens <span class="dim">· for the ghaar CLI and scripts (Authorization: Bearer …)</span></h2>
+  ${created ? `<div class="flash" data-new-token>token <span class="hi">${h(created.name)}</span> — copy it now, it is not shown again:<br><code class="hi">${h(created.token)}</code><br><span class="dim">GHAAR_URL=&lt;this server&gt; GHAAR_TOKEN=${h(created.token)} ghaar status</span></div>` : ""}
+  <form data-form="token" class="row"><input name="name" required placeholder="name, e.g. laptop" style="max-width:240px"><button class="btn pri">create token</button></form>
+  ${table(["name", "created", "last used", ""], rows, "no tokens")}`;
+}
+
 /** Export/import profiles, targets and settings as YAML (#49). */
 export function renderConfigIO(result: Json | null, text = ""): string {
   const changes = (result?.changes ?? []) as Json[];
@@ -463,6 +474,8 @@ export class App {
   jobDetail: Json | null = null;
   testResult = "";
   configText = "";
+  /** A just-created API token, shown once. */
+  newToken: Json | null = null;
   authed = false;
   /** Open "verify setup" panel: target, start time, last server state. */
   verify: { targetId: number; since: number; data: Json | null } | null = null;
@@ -596,7 +609,7 @@ export class App {
       }
       if (tab === "jobs") [this.data.jobs, this.data.usage, this.data.flaky] = await Promise.all([this.api("GET", "/api/jobs?limit=200"), this.api("GET", "/api/usage?days=30"), this.api("GET", "/api/flaky")]);
       if (tab === "cache") this.data.cache = await this.api("GET", "/api/cache");
-      if (tab === "settings") this.data.settings = await this.api("GET", "/api/settings/schema");
+      if (tab === "settings") [this.data.settings, this.data.tokens] = await Promise.all([this.api("GET", "/api/settings/schema"), this.api("GET", "/api/tokens")]);
     } catch (e) {
       this.flash = (e as Error).message;
     }
@@ -613,7 +626,7 @@ export class App {
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderFlaky(this.data.flaky ?? null) + renderUsage(this.data.usage ?? null),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
-      settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderConfigIO(this.data.configResult ?? null, this.configText) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
+      settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderConfigIO(this.data.configResult ?? null, this.configText) + renderTokens(this.data.tokens ?? [], this.newToken) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
     };
     const active = document.activeElement as HTMLInputElement | null;
     // Avoid clobbering a form the operator is typing into during status polls.
@@ -744,6 +757,10 @@ export class App {
         return this.run(() => this.api("DELETE", "/api/github-app", {}), "GitHub App disconnected.");
       case "prepull":
         return this.run(() => this.api("POST", "/api/actions/prepull", {}), "Pulling profile images — progress in the log.");
+      case "token-revoke":
+        if (!this.d.confirm("Revoke this API token? Scripts using it stop working.")) return;
+        this.newToken = null;
+        return this.run(() => this.api("DELETE", `/api/tokens/${el.dataset.id}`, {}), "Token revoked.");
       case "config-dry":
         return this.importConfig(true);
       case "test-alert":
@@ -830,6 +847,11 @@ export class App {
         return this.run(() => this.api("POST", "/api/github-app/webhook", { publicUrl: f.publicUrl }), "Webhook URL saved on GitHub.");
       case "config-import":
         return this.importConfig(false);
+      case "token":
+        (document.activeElement as HTMLElement | null)?.blur();
+        return this.run(async () => {
+          this.newToken = await this.api("POST", "/api/tokens", { name: f.name });
+        }, "");
       case "settings":
         (document.activeElement as HTMLElement | null)?.blur();
         for (const d of (this.data.settings ?? []) as Json[]) if (d.type === "secret" && f[d.key] === "") delete f[d.key];

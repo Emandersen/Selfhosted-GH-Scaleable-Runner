@@ -12,6 +12,7 @@ import {
   renderUsage,
   renderFlaky,
   renderConfigIO,
+  renderTokens,
   renderLogLines,
   renderGitHubApp,
   renderWebhook,
@@ -399,6 +400,7 @@ class Harness {
       .on("GET /api/usage?days=30", { days: 30, pricePerMinute: 0.008, totals: [{ target: "o/r", jobs: 3, minutes: 12.5, hostedCost: 0.1 }], total: { jobs: 3, minutes: 12.5, hostedCost: 0.1 }, rows: [] })
       .on("GET /api/cache", cache)
       .on("GET /api/settings/schema", settings)
+      .on("GET /api/tokens", [])
       .on("GET /api/setup", { github: true, targets: 1, verified: true, dismissed: false })
       .on("GET /api/github-app", { configured: false, suggestedBaseUrl: "http://localhost" });
   }
@@ -901,6 +903,32 @@ describe("App", () => {
     expect(H.app.flash).toBe("not valid YAML/JSON");
     expect(renderConfigIO({ dryRun: false, changes: [{ kind: "profile", name: "gpu", action: "update" }] })).toContain('class="ok">applied: update profile');
     expect(renderConfigIO(null)).not.toContain("data-config-result");
+  });
+
+  test("settings: API tokens are created (shown once) and revoked (#48)", async () => {
+    let tokens: { id: number; name: string; createdAt: number; lastUsedAt: number | null }[] = [{ id: 1, name: "ci", createdAt: NOW, lastUsedAt: null }];
+    H.authed()
+      .on("GET /api/tokens", () => ({ body: tokens }))
+      .on("POST /api/tokens", (b: { name: string }) => {
+        tokens = [...tokens, { id: 2, name: b.name, createdAt: NOW, lastUsedAt: NOW }];
+        return { status: 201, body: { id: 2, name: b.name, token: "ghaar_abc" } };
+      })
+      .on("DELETE /api/tokens/1", () => ((tokens = tokens.slice(1)), { body: { ok: true } }));
+    await H.app.boot();
+    await H.click('[data-tab="settings"]');
+    expect(H.q("main").innerHTML).toContain(">never<");
+    (H.q('[data-form="token"] input[name="name"]') as unknown as HTMLInputElement).value = "laptop";
+    await H.submit('[data-form="token"]');
+    expect(H.q("[data-new-token]").textContent).toContain("ghaar_abc");
+    expect(H.q("[data-new-token]").textContent).toContain("GHAAR_TOKEN=ghaar_abc ghaar status");
+    H.confirmAnswer = false;
+    await H.click('[data-action="token-revoke"][data-id="1"]');
+    expect(H.last("/api/tokens/1")).toBeUndefined();
+    H.confirmAnswer = true;
+    await H.click('[data-action="token-revoke"][data-id="1"]');
+    expect(H.app.flash).toBe("Token revoked.");
+    expect(H.q("[data-new-token]")).toBeNull();
+    expect(renderTokens([], null)).toContain("no tokens");
   });
 
   test("settings: audit log shows entries and offers a JSON export (#23)", async () => {
