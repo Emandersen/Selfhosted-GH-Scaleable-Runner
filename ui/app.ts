@@ -99,6 +99,7 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
       <span class="meter"><i class="a" style="width:${pct(c.active)}"></i><i class="s" style="width:${pct(c.standby)}"></i></span>
       <span data-capacity><span class="warn">${c.active} active</span> · <span class="ok">${c.standby} standby</span> / ${c.max}</span>
       <span class="dim">last poll ${ago(s.watcher.lastPollAt, now)}</span>
+      ${s.queueWait?.n ? `<span class="dim" data-queue-wait title="time from GitHub queueing a job to GHAAR assigning a runner, last 24h (${s.queueWait.n} jobs)">queue wait p50 ${formatDuration(Math.round(s.queueWait.p50))} · p95 ${formatDuration(Math.round(s.queueWait.p95))}</span>` : ""}
       <span class="row" style="margin-left:auto">
         ${s.draining ? `<button data-action="resume" class="btn pri">resume</button>` : `<button data-action="drain" class="btn">drain</button>`}
         <button data-action="kill-all" class="btn bad">kill all</button>

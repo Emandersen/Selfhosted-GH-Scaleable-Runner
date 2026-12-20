@@ -157,6 +157,8 @@ describe("pure helpers", () => {
     expect(b).toContain('class="click sel"');
     expect(b).toContain("last poll never");
     expect(b).not.toContain("data-versions");
+    expect(b).not.toContain("data-queue-wait");
+    expect(renderDashboard(status({ queueWait: { p50: 3, p95: 65, n: 12 } }), [], null, NOW)).toContain("queue wait p50 3s · p95 1m 5s");
     expect(renderDashboard(status({ versions: { ghaar: "0.1.0", runner: null, schema: 8 } }), [], null, NOW)).toContain("ghaar 0.1.0 · runner ? · schema 8");
   });
 

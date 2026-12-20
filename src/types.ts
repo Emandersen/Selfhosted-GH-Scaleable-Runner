@@ -100,6 +100,8 @@ export interface QueuedJob {
   labels: string[];
   /** Run comes from a pull request whose head is a fork (untrusted code). */
   fork?: boolean;
+  /** When GitHub queued the job (ms), for queue-wait metrics. */
+  createdAt?: number;
 }
 
 export const AUTOSCALE_LABEL = "self-hosted-autoscale";

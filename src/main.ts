@@ -1,3 +1,4 @@
+import { Metrics } from "./metrics.ts";
 import { hostname } from "node:os";
 import { detectHostPaths } from "./doctor.ts";
 import { existsSync, renameSync } from "node:fs";
@@ -67,6 +68,7 @@ export async function startApp(opts: AppOptions) {
   if (cfg.adminPassword && !store.hasPassword()) await store.setPassword(cfg.adminPassword);
 
   const logs = new LogBus();
+  const metrics = new Metrics();
   const stdout = opts.stdout ?? console.log.bind(console);
   logs.subscribe((l) => stdout(`${new Date(l.ts).toISOString()} ${l.runner} ${l.line}`));
   const docker = new Docker(exec, cfg.dockerBin);
@@ -74,12 +76,13 @@ export async function startApp(opts: AppOptions) {
   const app = new GitHubApp(store, gh, fetchFn);
   const tokens = new Tokens(store, app);
   const alert = (a: { title: string; message: string }) => sendAlert(store.getSettings(), fetchFn, a);
-  const orch = new Orchestrator({ cfg, store, docker, gh, logs, exec, fetch: fetchFn, alert, tokens });
+  const orch = new Orchestrator({ cfg, store, docker, gh, logs, exec, fetch: fetchFn, alert, tokens, metrics });
   const watcher = new Watcher({ store, gh, orch, logs, alert, tokens });
 
   const handler = createHandler({
     cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app, detected,
     envSet: new Set(Object.keys(opts.env).filter((k) => opts.env[k])),
+    metrics,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });

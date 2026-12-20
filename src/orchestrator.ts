@@ -1,3 +1,4 @@
+import type { Metrics } from "./metrics.ts";
 import type { TokenSource } from "./github-app.ts";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
@@ -22,6 +23,7 @@ export interface OrchestratorDeps {
   fetch: FetchFn;
   tokens: TokenSource;
   alert: (a: Alert) => Promise<unknown>;
+  metrics?: Metrics;
   now?: () => number;
 }
 
@@ -409,7 +411,7 @@ export class Orchestrator {
   }
 
   /** Hands a queued job to a warm standby runner, or spawns a fresh one. */
-  async dispatch(target: Target, jobId?: number, profileId = target.profileId): Promise<boolean> {
+  async dispatch(target: Target, jobId?: number, profileId = target.profileId, createdAt?: number): Promise<boolean> {
     if (this.draining || this.stopping) return false;
     const token = await this.d.tokens.get(target.credentialId);
     const profile = this.d.store.getProfile(profileId);
@@ -442,6 +444,7 @@ export class Orchestrator {
     } else {
       await this.spawn(profile, "active", { target, jit, name, jobId });
     }
+    this.d.metrics?.dispatched(createdAt, !!standby);
     void this.reconcile();
     return true;
   }
@@ -481,6 +484,7 @@ export class Orchestrator {
         exitCode: code,
         log: r.tail.join("\n"),
       });
+      this.d.metrics?.jobDuration.observe(job.durationSec);
       this.d.logs.publish(r.name, `[ghaar] ${status === "succeeded" ? "✔ succeeded" : `✖ ${status}`}: ${job.jobName}`);
       if (!r.jobName && r.jobId !== null && !r.cancelled) for (const fn of this.jobLostHandlers) fn(r.jobId);
       if (status === "infra") {

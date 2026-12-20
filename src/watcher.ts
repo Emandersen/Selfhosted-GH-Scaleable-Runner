@@ -167,7 +167,7 @@ export class Watcher {
       }
       if (!wants(target, profile, job.labels)) continue;
       this.dispatched.set(job.id, this.now());
-      if (!(await this.d.orch.dispatch(target, job.id, profile.id))) {
+      if (!(await this.d.orch.dispatch(target, job.id, profile.id, job.createdAt))) {
         this.dispatched.delete(job.id);
         break;
       }

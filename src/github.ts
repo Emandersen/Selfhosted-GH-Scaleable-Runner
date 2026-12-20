@@ -153,7 +153,7 @@ export class GitHub {
           runs.workflow_runs.map(async (run) => ({
             fork: isForkRun(run, repo),
             jobs: (
-              await this.request<{ jobs: { id: number; run_id: number; name: string; status: string; labels: string[] }[] }>(
+              await this.request<{ jobs: { id: number; run_id: number; name: string; status: string; labels: string[]; created_at?: string }[] }>(
                 token,
                 `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`,
               )
@@ -163,7 +163,7 @@ export class GitHub {
         return jobs.flatMap((r) =>
           r.jobs
             .filter((job) => job.status === "queued")
-            .map((job) => ({ id: job.id, runId: job.run_id, name: job.name, repo, labels: job.labels, fork: r.fork })),
+            .map((job) => ({ id: job.id, runId: job.run_id, name: job.name, repo, labels: job.labels, fork: r.fork, ...(job.created_at ? { createdAt: Date.parse(job.created_at) } : {}) })),
         );
       }),
     );

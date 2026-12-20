@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Metrics } from "../src/metrics.ts";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "../src/config.ts";
@@ -383,6 +384,28 @@ describe("Orchestrator", () => {
     await c.orch.rerunAfterInfraFailure(fake);
     expect(c.logs.recent().at(-1)!.line).toContain("re-run after infrastructure failure failed");
     await c.orch.rerunAfterInfraFailure({ ...fake, targetId: 999 }); // target deleted meanwhile: nothing to do
+  });  test("metrics: dispatch path, queue wait from created_at, job duration (#22)", async () => {
+    const c = setup();
+    const metrics = new Metrics(() => c.clock.now);
+    (c.orch as any).d.metrics = metrics;
+    await c.orch.init();
+    const r = [...c.orch.runners.values()][0]!;
+    await c.orch.dispatch(c.target, 1, undefined, c.clock.now - 3000);
+    expect(metrics.standbyHits).toBe(1);
+    expect(metrics.recentWaits()).toMatchObject({ p50: 3, n: 1 });
+    c.exec.log(r.name, "2024-01-01 Running job: build");
+    c.exec.log(r.name, "Job build completed with result: Succeeded");
+    c.clock.now += 42_000;
+    c.exec.exit(r.name, 0);
+    await r.exited;
+    expect(metrics.jobDuration.count).toBe(1);
+    expect(metrics.jobDuration.sum).toBe(42);
+    c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });
+    await c.orch.drain();
+    await until(() => c.orch.counts().total === 0);
+    c.orch.draining = false;
+    await c.orch.dispatch(c.target, 2);
+    expect(metrics.coldStarts).toBe(1);
   });  test("jobStatus mapping", () => {
     const c = setup();
     const base = { timedOut: false, cancelled: false, result: null } as any;

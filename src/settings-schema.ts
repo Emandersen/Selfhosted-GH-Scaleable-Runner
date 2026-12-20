@@ -35,6 +35,7 @@ export const SETTINGS: SettingDef[] = [
   { key: "hostTmpDir", env: "HOST_TMP_DIR", type: "string", editable: false, hint: "detected from the identical-path mount if unset" },
   { key: "secretKey", env: "SECRET_KEY", type: "secret", editable: false, hint: "PAT/app-key encryption key; generated into /data/.secret if unset" },
   { key: "adminPassword", env: "ADMIN_PASSWORD", type: "secret", editable: false, hint: "skips the first-boot password screen" },
+  { key: "metricsToken", env: "METRICS_TOKEN", type: "secret", editable: false, hint: "bearer token for Prometheus to scrape /metrics" },
   { key: "port", env: "PORT", type: "int", min: 0, editable: false, internal: true },
   { key: "dataDir", env: "DATA_DIR", type: "string", editable: false, internal: true },
   { key: "dockerBin", env: "DOCKER_BIN", type: "string", editable: false, internal: true },

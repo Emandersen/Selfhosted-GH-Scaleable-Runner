@@ -35,7 +35,7 @@ describe("GitHub", () => {
       .on("GET", /\/runs\/10\/jobs/, () =>
         jsonRes({
           jobs: [
-            { id: 1, run_id: 10, name: "build", status: "queued", labels: ["self-hosted-autoscale"] },
+            { id: 1, run_id: 10, name: "build", status: "queued", labels: ["self-hosted-autoscale"], created_at: "2026-01-01T00:00:00Z" },
             { id: 2, run_id: 10, name: "other", status: "queued", labels: ["ubuntu-latest"] },
             { id: 3, run_id: 10, name: "running", status: "in_progress", labels: ["self-hosted-autoscale"] },
           ],
@@ -43,7 +43,7 @@ describe("GitHub", () => {
       );
     const jobs = await new GitHub(f.fn, "https://api").listQueuedJobs(repo, "t");
     expect(jobs).toEqual([
-      { id: 1, runId: 10, name: "build", repo: "o/r", labels: ["self-hosted-autoscale"], fork: false },
+      { id: 1, runId: 10, name: "build", repo: "o/r", labels: ["self-hosted-autoscale"], fork: false, createdAt: Date.parse("2026-01-01T00:00:00Z") },
       { id: 2, runId: 10, name: "other", repo: "o/r", labels: ["ubuntu-latest"], fork: false },
     ]); // label matching is per target now (watcher.wants)
   });

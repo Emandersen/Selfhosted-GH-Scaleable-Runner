@@ -1,0 +1,99 @@
+/** In-process metrics: Prometheus text exposition plus recent queue-wait percentiles for the dashboard. */
+
+const BUCKETS = [1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600];
+const DAY_MS = 24 * 3600 * 1000;
+
+class Histogram {
+  counts: number[];
+  sum = 0;
+  count = 0;
+
+  constructor() {
+    this.counts = BUCKETS.map(() => 0);
+  }
+
+  observe(v: number): void {
+    this.sum += v;
+    this.count++;
+    BUCKETS.forEach((b, i) => {
+      if (v <= b) this.counts[i]!++;
+    });
+  }
+
+  lines(name: string): string[] {
+    return [
+      ...BUCKETS.map((b, i) => `${name}_bucket{le="${b}"} ${this.counts[i]}`),
+      `${name}_bucket{le="+Inf"} ${this.count}`,
+      `${name}_sum ${this.sum}`,
+      `${name}_count ${this.count}`,
+    ];
+  }
+}
+
+/** p-th percentile (0..1) of a list, nearest-rank; null when empty. */
+export function percentile(values: number[], p: number): number | null {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))]!;
+}
+
+export class Metrics {
+  readonly queueWait = new Histogram();
+  readonly jobDuration = new Histogram();
+  standbyHits = 0;
+  coldStarts = 0;
+  webhookDeliveries = 0;
+  /** (timestamp, seconds) of recent queue waits, for dashboard percentiles. */
+  private waits: [number, number][] = [];
+
+  constructor(private now: () => number = Date.now) {}
+
+  /** Queue wait: GitHub created the job → GHAAR handed it a runner. */
+  dispatched(createdAt: number | undefined, viaStandby: boolean): void {
+    if (viaStandby) this.standbyHits++;
+    else this.coldStarts++;
+    if (createdAt === undefined || !Number.isFinite(createdAt)) return;
+    const s = Math.max(0, (this.now() - createdAt) / 1000);
+    this.queueWait.observe(s);
+    this.waits.push([this.now(), s]);
+  }
+
+  recentWaits(): { p50: number | null; p95: number | null; n: number } {
+    const cutoff = this.now() - DAY_MS;
+    while (this.waits.length && this.waits[0]![0] < cutoff) this.waits.shift();
+    const v = this.waits.map(([, s]) => s);
+    return { p50: percentile(v, 0.5), p95: percentile(v, 0.95), n: v.length };
+  }
+
+  /** Prometheus text format; gauges are passed in by the caller at scrape time. */
+  render(g: {
+    runners: { active: number; standby: number };
+    capacityMax: number;
+    jobsByStatus: Record<string, number>;
+    github: { requests: number; notModified: number; rateRemaining: number | null };
+  }): string {
+    const out = [
+      "# TYPE ghaar_runners gauge",
+      `ghaar_runners{kind="active"} ${g.runners.active}`,
+      `ghaar_runners{kind="standby"} ${g.runners.standby}`,
+      "# TYPE ghaar_capacity_max gauge",
+      `ghaar_capacity_max ${g.capacityMax}`,
+      "# TYPE ghaar_jobs_total counter",
+      ...Object.entries(g.jobsByStatus).map(([s, n]) => `ghaar_jobs_total{status="${s}"} ${n}`),
+      "# TYPE ghaar_queue_wait_seconds histogram",
+      ...this.queueWait.lines("ghaar_queue_wait_seconds"),
+      "# TYPE ghaar_job_duration_seconds histogram",
+      ...this.jobDuration.lines("ghaar_job_duration_seconds"),
+      "# TYPE ghaar_dispatch_total counter",
+      `ghaar_dispatch_total{path="standby"} ${this.standbyHits}`,
+      `ghaar_dispatch_total{path="cold"} ${this.coldStarts}`,
+      "# TYPE ghaar_webhook_deliveries_total counter",
+      `ghaar_webhook_deliveries_total ${this.webhookDeliveries}`,
+      "# TYPE ghaar_github_requests_total counter",
+      `ghaar_github_requests_total ${g.github.requests}`,
+      `ghaar_github_not_modified_total ${g.github.notModified}`,
+      ...(g.github.rateRemaining === null ? [] : ["# TYPE ghaar_github_rate_remaining gauge", `ghaar_github_rate_remaining ${g.github.rateRemaining}`]),
+    ];
+    return `${out.join("\n")}\n`;
+  }
+}

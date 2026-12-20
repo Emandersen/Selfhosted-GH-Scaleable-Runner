@@ -770,3 +770,35 @@ describe("audit log (#23)", () => {
     expect(c.store.listAudit(10000).length).toBe(5000);
   });
 });
+
+describe("/metrics (#22)", () => {
+  test("bearer METRICS_TOKEN or a signed-in session; counts webhook deliveries; queue wait in status", async () => {
+    const c = setup();
+    expect((await c.call("GET", "/metrics")).status).toBe(401);
+    c.cfg.metricsToken = "scrape-me";
+    expect((await c.call("GET", "/metrics", undefined, { authorization: "Bearer nope" })).status).toBe(401);
+    const ok = await c.call("GET", "/metrics", undefined, { authorization: "Bearer scrape-me" });
+    expect(ok.headers.get("content-type")).toContain("text/plain");
+    expect(await ok.text()).toContain("ghaar_capacity_max 4");
+    c.store.updateSettings({ webhookSecret: "whsec" });
+    const ping = await c.call("POST", "/api/webhooks/github", "{}", { "x-github-event": "ping", "x-hub-signature-256": `sha256=${hmacSha256Hex("whsec", "{}")}` });
+    expect(ping.status).toBe(200);
+    c.store.addJob({ target: "o/r", jobName: "x", profile: "universal", runner: "r", startedAt: 1, finishedAt: 2, durationSec: 1, status: "succeeded", exitCode: 0, log: "" });
+    c.cfg.metricsToken = undefined;
+    await c.login();
+    const text = await (await c.call("GET", "/metrics")).text();
+    expect(text).toContain("ghaar_webhook_deliveries_total 1");
+    expect(text).toContain('ghaar_jobs_total{status="succeeded"} 1');
+    expect((await c.j("GET", "/api/status")).body.queueWait).toEqual({ p50: null, p95: null, n: 0 });
+  });
+
+  test("webhook payload created_at reaches the queue-wait metric", async () => {
+    const c = setup();
+    c.store.updateSettings({ webhookSecret: "whsec" });
+    let got: any;
+    c.watcher.jobQueued = (job) => ((got = job), null);
+    const raw = '{"action":"queued","workflow_job":{"id":1,"run_id":2,"name":"b","labels":["self-hosted-autoscale"],"created_at":"2026-01-01T00:00:00Z"},"repository":{"full_name":"o/r"}}';
+    await c.call("POST", "/api/webhooks/github", raw, { "x-github-event": "workflow_job", "x-hub-signature-256": `sha256=${hmacSha256Hex("whsec", raw)}` });
+    expect(got.createdAt).toBe(Date.parse("2026-01-01T00:00:00Z"));
+  });
+});

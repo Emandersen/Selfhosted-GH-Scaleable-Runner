@@ -17,6 +17,8 @@ export interface Config {
   dockerBin: string;
   hooksSourceDir: string;
   wipeImage: string;
+  /** Bearer token for /metrics scrapers (signed-in sessions work without it). */
+  metricsToken?: string;
 }
 
 function int(value: string | undefined, fallback: number, min = 0): number {
@@ -42,5 +44,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     dockerBin: env.DOCKER_BIN || "docker",
     hooksSourceDir: env.HOOKS_DIR || new URL("../hooks", import.meta.url).pathname,
     wipeImage: env.WIPE_IMAGE || "alpine:3",
+    metricsToken: env.METRICS_TOKEN || undefined,
   };
 }

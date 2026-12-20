@@ -4,7 +4,7 @@ import { availableParallelism, totalmem } from "node:os";
 import { sendAlert } from "./alerts.ts";
 import type { Config } from "./config.ts";
 import { randomId, verifyGitHubSignature } from "./crypto.ts";
-import { Store, type ProfileInput, type TargetInput } from "./db.ts";
+import { JOB_HISTORY_LIMIT, Store, type ProfileInput, type TargetInput } from "./db.ts";
 import pkg from "../package.json" with { type: "json" };
 import type { Docker } from "./docker.ts";
 import type { Exec } from "./exec.ts";
@@ -14,6 +14,7 @@ import { parseGitHubJson, type FetchFn, type GitHub } from "./github.ts";
 import type { LogBus, LogLine } from "./logs.ts";
 import type { Orchestrator } from "./orchestrator.ts";
 import { formatBytes } from "./shared.ts";
+import { Metrics } from "./metrics.ts";
 import { SETTINGS } from "./settings-schema.ts";
 import { AUTOSCALE_LABEL, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
@@ -30,6 +31,7 @@ export interface ServerDeps {
   tokens: Tokens;
   app: GitHubApp;
   detected: HostPaths | null;
+  metrics?: Metrics;
   /** Env vars that were set when GHAAR started (to label setting sources). */
   envSet?: Set<string>;
   fetch: FetchFn;
@@ -181,6 +183,7 @@ const TARGET_RE = { org: /^[A-Za-z0-9-]+$/, repo: /^[A-Za-z0-9-]+\/[A-Za-z0-9._-
 
 export function createHandler(d: ServerDeps) {
   const { store, orch } = d;
+  const metrics = d.metrics ?? new Metrics();
 
   function parseTargetInput(b: Record<string, unknown>, globalMax: number): TargetInput {
     const kind = b.kind as TargetKind;
@@ -299,6 +302,7 @@ export function createHandler(d: ServerDeps) {
     if (!secret) throw new HttpError(404, "webhooks are not configured");
     if (!verifyGitHubSignature(secret, raw, req.headers.get("x-hub-signature-256"))) throw new HttpError(401, "bad signature");
     d.watcher.webhookReceived();
+    metrics.webhookDeliveries++;
     const event = req.headers.get("x-github-event");
     if (event === "ping") return json({ ok: true });
     if (event === "installation" || event === "installation_repositories") {
@@ -312,12 +316,12 @@ export function createHandler(d: ServerDeps) {
     if (event !== "workflow_job") return json({ ignored: true });
     const ev = parseGitHubJson(raw) as {
       action: string;
-      workflow_job?: { id: number; run_id: number; name: string; labels: string[] };
+      workflow_job?: { id: number; run_id: number; name: string; labels: string[]; created_at?: string };
       repository?: { full_name: string };
     };
     const wj = ev.workflow_job;
     if (ev.action !== "queued" || !wj || !ev.repository) return json({ ignored: true });
-    const job = { id: wj.id, runId: wj.run_id, name: wj.name, repo: ev.repository.full_name, labels: wj.labels };
+    const job = { id: wj.id, runId: wj.run_id, name: wj.name, repo: ev.repository.full_name, labels: wj.labels, ...(wj.created_at ? { createdAt: Date.parse(wj.created_at) } : {}) };
     // Respond right away (GitHub times out after 10s); dispatch continues in the background.
     return json({ dispatching: d.watcher.jobQueued(job) !== null });
   }
@@ -362,6 +366,7 @@ export function createHandler(d: ServerDeps) {
         ...orch.status(),
         watcher: d.watcher.status(),
         versions: { ghaar: pkg.version, runner: orch.runnerVersion(), schema: Store.schemaVersion },
+        queueWait: metrics.recentWaits(),
       });
     }
     if (path === "/api/logs/stream" && method === "GET") return sse(req, server, url.searchParams.get("runner"));
@@ -672,6 +677,22 @@ export function createHandler(d: ServerDeps) {
     // no-cache: after an upgrade the browser must not keep running the previous UI bundle.
     if (url.pathname === "/app.js") return new Response(d.appJs, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-cache" } });
     if (url.pathname === "/healthz") return json({ ok: true });
+    if (url.pathname === "/metrics") {
+      const bearer = req.headers.get("authorization") === `Bearer ${d.cfg.metricsToken}`;
+      if (!(d.cfg.metricsToken && bearer) && !store.validSession(parseCookies(req.headers.get("cookie"))[COOKIE])) {
+        return new Response("unauthorized\n", { status: 401 });
+      }
+      const st = orch.status();
+      const jobsByStatus: Record<string, number> = {};
+      for (const j of store.listJobs(JOB_HISTORY_LIMIT)) jobsByStatus[j.status] = (jobsByStatus[j.status] ?? 0) + 1;
+      const body = metrics.render({
+        runners: { active: st.capacity.active, standby: st.capacity.standby },
+        capacityMax: st.capacity.max,
+        jobsByStatus,
+        github: { requests: d.gh.stats.requests, notModified: d.gh.stats.notModified, rateRemaining: d.gh.rate.remaining },
+      });
+      return new Response(body, { headers: { "Content-Type": "text/plain; version=0.0.4" } });
+    }
     if (!url.pathname.startsWith("/api/")) return new Response("not found", { status: 404 });
     // Audit every mutating call by a signed-in user, and every login/setup attempt (incl. failures).
     const isAuth = url.pathname === "/api/auth/login" || url.pathname === "/api/auth/setup";
