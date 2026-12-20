@@ -17,7 +17,7 @@ export interface SettingDef {
   editable: boolean;
   hint?: string;
   placeholder?: string;
-  /** Plumbing the image sets itself; not documented in .env.example. */
+  /** Not a controller setting: plumbing the image sets itself, or an agent-side variable (`ghaar agent`). Not in .env.example or the Settings page. */
   internal?: boolean;
   /** Extra check for string settings; throws a readable error. */
   validate?: (v: string) => void;
@@ -53,6 +53,10 @@ export const SETTINGS: SettingDef[] = [
   { key: "secretKey", env: "SECRET_KEY", type: "secret", editable: false, hint: "PAT/app-key encryption key; generated into /data/.secret if unset" },
   { key: "adminPassword", env: "ADMIN_PASSWORD", type: "secret", editable: false, hint: "skips the first-boot password screen" },
   { key: "metricsToken", env: "METRICS_TOKEN", type: "secret", editable: false, hint: "bearer token for Prometheus to scrape /metrics" },
+  { key: "agentImage", env: "AGENT_IMAGE", type: "string", editable: false, hint: "image remote nodes run (used in the join command)" },
+  { key: "agentJoinUrl", env: "GHAAR_JOIN_URL", type: "string", editable: false, internal: true, hint: "agent: controller URL (or --join)" },
+  { key: "agentJoinToken", env: "GHAAR_JOIN_TOKEN", type: "secret", editable: false, internal: true, hint: "agent: one-time join token (or --token)" },
+  { key: "agentAllowedFlags", env: "GHAAR_AGENT_ALLOWED_FLAGS", type: "string", editable: false, internal: true, hint: "agent: comma-separated docker run flags profiles may use on this node" },
   { key: "port", env: "PORT", type: "int", min: 0, editable: false, internal: true },
   { key: "dataDir", env: "DATA_DIR", type: "string", editable: false, internal: true },
   { key: "dockerBin", env: "DOCKER_BIN", type: "string", editable: false, internal: true },

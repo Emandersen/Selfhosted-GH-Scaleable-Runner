@@ -1,7 +1,11 @@
 import { Metrics } from "./metrics.ts";
 import { hostname } from "node:os";
 import { detectHostPaths } from "./doctor.ts";
-import { existsSync, renameSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import pkg from "../package.json" with { type: "json" };
+import { Agent, wsConnect, type Connect } from "./agent.ts";
+import { LocalHost } from "./host.ts";
+import { NodeRegistry, type NodeSocket } from "./nodes.ts";
 import { join } from "node:path";
 import { sendAlert } from "./alerts.ts";
 import { loadConfig } from "./config.ts";
@@ -28,6 +32,8 @@ export interface AppOptions {
   stdout?: (line: string) => void;
   /** Our container id for self-inspection (default: hostname, which docker sets to the short id). */
   containerId?: string;
+  /** Agent WebSocket client (tests inject one). */
+  connect?: Connect;
 }
 
 export async function buildUi(entry = join(import.meta.dir, "../ui/app.ts")): Promise<string> {
@@ -84,6 +90,7 @@ export async function startApp(opts: AppOptions) {
   const alert = (a: { title: string; message: string }) => sendAlert(store.getSettings(), fetchFn, a);
   const orch = new Orchestrator({ cfg, store, docker, gh, logs, exec, fetch: fetchFn, alert, tokens, metrics });
   const watcher = new Watcher({ store, gh, orch, logs, alert, tokens });
+  const nodes = new NodeRegistry({ store, orch, logs, alert, version: pkg.version });
   const maintenance = new Maintenance({ orch, settings: () => store.getSettings(), logs, alert });
 
   const handler = createHandler({
@@ -91,10 +98,21 @@ export async function startApp(opts: AppOptions) {
     envSet: new Set(Object.keys(opts.env).filter((k) => opts.env[k])),
     metrics,
     maintenance,
+    nodes,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
-  const server = Bun.serve({ port: cfg.port, hostname: "0.0.0.0", idleTimeout: 60, fetch: handler });
+  const server = Bun.serve<NodeSocket["data"]>({
+    port: cfg.port,
+    hostname: "0.0.0.0",
+    idleTimeout: 60,
+    fetch: handler,
+    websocket: {
+      open: (ws) => nodes.open(ws),
+      message: (ws, m) => nodes.message(ws, String(m)),
+      close: (ws) => nodes.close(ws),
+    },
+  });
   logs.publish("orchestrator", `[ghaar] web UI listening on :${server.port}`);
   if (store.backupPath) logs.publish("orchestrator", `[ghaar] database migrated; backup at ${store.backupPath}`);
   if (detected) logs.publish("orchestrator", `[ghaar] host paths: data ${cfg.hostDataDir}, tmp ${cfg.hostTmpDir}`);
@@ -103,6 +121,7 @@ export async function startApp(opts: AppOptions) {
   orch.start();
   watcher.start();
   maintenance.start();
+  nodes.start();
 
   const exit = opts.exit ?? process.exit.bind(process);
   let signalled = 0;
@@ -110,6 +129,7 @@ export async function startApp(opts: AppOptions) {
     signalled++;
     watcher.stop();
     maintenance.stop();
+    nodes.stop();
     if (signalled > 1) {
       logs.publish("orchestrator", "[ghaar] second signal: force-killing all runners");
       await orch.shutdown(true);
@@ -117,7 +137,8 @@ export async function startApp(opts: AppOptions) {
     }
     logs.publish("orchestrator", "[ghaar] shutting down: draining, waiting for active jobs");
     await orch.shutdown(false);
-    await server.stop();
+    // Runners are done; close what is left (log streams, agent sockets) instead of waiting on them.
+    await server.stop(true);
     store.close();
     exit(0);
   };
@@ -125,7 +146,47 @@ export async function startApp(opts: AppOptions) {
     process.on("SIGTERM", onSignal);
     process.on("SIGINT", onSignal);
   }
-  return { cfg, store, orch, watcher, server, logs, alert, app, onSignal };
+  return { cfg, store, orch, watcher, server, logs, alert, app, nodes, onSignal };
+}
+
+/**
+ * `ghaar agent --join <controller url> --token <join token>` (#15). The node secret it receives on join is kept in
+ * $DATA_DIR/agent-secret and used from then on (the join token is single-use).
+ */
+export async function startAgent(argv: string[], opts: AppOptions) {
+  const flag = (name: string) => {
+    const i = argv.indexOf(name);
+    return i >= 0 ? argv[i + 1] : undefined;
+  };
+  const cfg = loadConfig(opts.env);
+  const exec = opts.exec ?? realExec;
+  const fetchFn: FetchFn = opts.fetch ?? (globalThis.fetch.bind(globalThis) as FetchFn);
+  const stdout = opts.stdout ?? console.log.bind(console);
+  const url = flag("--join") ?? opts.env.GHAAR_JOIN_URL;
+  const secretFile = join(cfg.dataDir, "agent-secret");
+  const token = existsSync(secretFile) ? readFileSync(secretFile, "utf8").trim() : (flag("--token") ?? opts.env.GHAAR_JOIN_TOKEN);
+  if (!url || !token) throw new Error("usage: ghaar agent --join <controller url> --token <join token>");
+  const detected = await detectHostPaths(exec, cfg.dockerBin, opts.containerId ?? hostname(), cfg.dataDir);
+  if (!opts.env.HOST_DATA_DIR && detected?.hostDataDir) cfg.hostDataDir = detected.hostDataDir;
+  if (!opts.env.HOST_TMP_DIR && detected?.hostTmpDir) cfg.hostTmpDir = detected.hostTmpDir;
+  const say = (prefix: string, line: string) => stdout(prefix + line);
+  const host = new LocalHost({ cfg, docker: new Docker(exec, cfg.dockerBin), exec, fetch: fetchFn, log: say.bind(null, ""), error: say.bind(null, "[ghaar-agent] error: ") });
+  await host.init();
+  const agent = new Agent({
+    host,
+    connect: opts.connect ?? wsConnect,
+    url,
+    token,
+    version: pkg.version,
+    allowedFlags: new Set((opts.env.GHAAR_AGENT_ALLOWED_FLAGS ?? "").split(",").map((f) => f.trim()).filter(Boolean)),
+    log: say.bind(null, ""),
+    saveSecret: (s) => {
+      writeFileSync(secretFile, s, { mode: 0o600 });
+      chmodSync(secretFile, 0o600);
+    },
+  });
+  agent.start();
+  return { agent, host, cfg };
 }
 
 if (import.meta.main) await startApp({ env: process.env, signals: true });

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildUi, migrateDbFile, startApp } from "../src/main.ts";
+import { buildUi, migrateDbFile, startAgent, startApp } from "../src/main.ts";
 import { FakeExec, FakeFetch, jsonRes, seedRunnerDist, tempDir, testConfig, until } from "./helpers.ts";
 
 function env(extra: Record<string, string> = {}) {
@@ -120,6 +120,37 @@ describe("upgrade log (#10)", () => {
       app.watcher.stop();
       app.orch.stop();
       app.server.stop(true);
+    }
+  });
+});
+
+describe("ghaar agent entry (#15)", () => {
+  test("joins a running controller, keeps the node secret, and reconnects with it", async () => {
+    const app = await startApp({ env: env(), exec: new FakeExec(), fetch: new FakeFetch().fn, exit: () => {}, stdout: () => {} });
+    try {
+      const url = `http://127.0.0.1:${app.server.port}`;
+      const { joinToken } = app.store.createNode({ name: "box" });
+      const agentEnv = env();
+      const out: string[] = [];
+      const a = await startAgent(["--join", url, "--token", joinToken], { env: agentEnv, exec: new FakeExec(), fetch: new FakeFetch().fn, stdout: (l) => out.push(l) });
+      await until(() => app.nodes.status()[0]!.online);
+      const secretFile = join(agentEnv.DATA_DIR, "agent-secret");
+      await until(() => existsSync(secretFile));
+      expect(readFileSync(secretFile, "utf8")).toMatch(/^ghaarnode_/);
+      expect((statSync(secretFile).mode & 0o777).toString(8)).toBe("600");
+      a.agent.stop();
+      await until(() => !app.nodes.status()[0]!.online);
+      // second start: the saved secret wins over (now spent) join flags; env works instead of flags
+      const b = await startAgent([], { env: { ...agentEnv, GHAAR_JOIN_URL: url, GHAAR_JOIN_TOKEN: joinToken, GHAAR_AGENT_ALLOWED_FLAGS: "--device, --gpus" }, exec: new FakeExec(), fetch: new FakeFetch().fn, stdout: (l) => out.push(l) });
+      await until(() => app.nodes.status()[0]!.online);
+      expect(out.some((l) => l.includes("connected to") && l.includes("as box"))).toBe(true);
+      // b stays connected through the controller's shutdown below
+      await expect(startAgent([], { env: env(), exec: new FakeExec(), stdout: () => {} })).rejects.toThrow("usage: ghaar agent --join");
+      await app.onSignal();
+      await until(() => out.some((l) => l.includes("disconnected")));
+      b.agent.stop();
+    } finally {
+      await app.onSignal();
     }
   });
 });
