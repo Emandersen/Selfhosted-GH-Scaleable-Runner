@@ -23,6 +23,10 @@ export interface SettingDef {
   validate?: (v: string) => void;
 }
 
+function price(v: string): void {
+  if (!/^\d+(\.\d+)?$/.test(v)) throw new Error("hostedPricePerMinute must be a number like 0.008");
+}
+
 export const SETTINGS: SettingDef[] = [
   { key: "globalMaxRunners", env: "GLOBAL_MAX_RUNNERS", type: "int", min: 1, editable: true, hint: "hard cap on active + standby runners" },
   { key: "pollInterval", env: "POLL_INTERVAL", type: "int", min: 1, editable: true, hint: "seconds between polls (30s safety net while webhooks arrive)" },
@@ -33,6 +37,7 @@ export const SETTINGS: SettingDef[] = [
   { key: "autoAddNewRepos", env: "AUTO_ADD_NEW_REPOS", type: "bool", editable: true, hint: "serve repos newly granted to the GitHub App automatically" },
   { key: "maintenanceWindows", env: "MAINTENANCE_WINDOWS", type: "string", editable: true, placeholder: "Sun 03:00-05:00; Mon-Fri 23:30-00:15", hint: "UTC; drains before each window and resumes after", validate: parseWindows },
   { key: "maintenanceLeadMinutes", env: "MAINTENANCE_LEAD_MINUTES", type: "int", min: 0, editable: true, hint: "stop taking new jobs this many minutes before a window" },
+  { key: "hostedPricePerMinute", env: "HOSTED_PRICE_PER_MINUTE", type: "string", editable: true, hint: "USD per minute of the GitHub-hosted runner your jobs would otherwise use, for the usage report", validate: price },
   { key: "publicBadge", env: "PUBLIC_BADGE", type: "bool", editable: true, hint: "serve /badge.svg (busy/total runners) without signing in" },
 
   { key: "minStandbyRunners", env: "MIN_STANDBY_RUNNERS", type: "int", min: 0, editable: false, hint: "warm runners for the universal profile (initial value; then edit the profile)" },

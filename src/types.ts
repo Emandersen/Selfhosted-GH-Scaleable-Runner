@@ -99,6 +99,8 @@ export interface Settings {
   /** `;`-separated UTC windows, e.g. "Sun 03:00-05:00" (#37). */
   maintenanceWindows: string;
   maintenanceLeadMinutes: number;
+  /** USD per GitHub-hosted runner minute, for the usage report (#43). */
+  hostedPricePerMinute: string;
 }
 
 export interface QueuedJob {

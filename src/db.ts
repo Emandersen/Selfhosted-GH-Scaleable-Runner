@@ -142,7 +142,7 @@ export class Store {
   constructor(
     path: string,
     private key: Buffer,
-    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "maintenanceWindows" | "maintenanceLeadMinutes"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "maintenanceWindows" | "maintenanceLeadMinutes">> & { minStandbyRunners: number; maxJobMinutes: number },
+    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute">> & { minStandbyRunners: number; maxJobMinutes: number },
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
@@ -198,6 +198,7 @@ export class Store {
       autoAddNewRepos: (this.getRaw("autoAddNewRepos") ?? String(d.autoAddNewRepos ?? false)) === "true",
       maintenanceWindows: str("maintenanceWindows", d.maintenanceWindows ?? ""),
       maintenanceLeadMinutes: num("maintenanceLeadMinutes", d.maintenanceLeadMinutes ?? 30),
+      hostedPricePerMinute: str("hostedPricePerMinute", d.hostedPricePerMinute ?? "0.008"),
       publicBadge: (this.getRaw("publicBadge") ?? String(d.publicBadge ?? false)) === "true",
     };
   }

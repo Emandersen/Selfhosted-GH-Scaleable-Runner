@@ -16,6 +16,7 @@ import type { Orchestrator } from "./orchestrator.ts";
 import { formatBytes } from "./shared.ts";
 import type { Maintenance } from "./maintenance.ts";
 import { badgeState, badgeSvg, Metrics } from "./metrics.ts";
+import { summarize, usageCsv } from "./usage.ts";
 import { SETTINGS } from "./settings-schema.ts";
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
@@ -501,6 +502,14 @@ export function createHandler(d: ServerDeps) {
       return json(job);
     }
 
+    if ((path === "/api/usage" || path === "/api/usage.csv") && method === "GET") {
+      const days = intField(url.searchParams.get("days"), "days", 1, 30);
+      // "Last N days" includes today.
+      const rows = store.listUsage(Date.now() - (days - 1) * 86_400_000);
+      const price = Number(store.getSettings().hostedPricePerMinute);
+      if (path === "/api/usage") return json(summarize(rows, price, days));
+      return new Response(usageCsv(rows, price), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="ghaar-usage-${days}d.csv"` } });
+    }
     if (path === "/api/audit" && method === "GET") return json(store.listAudit(intField(url.searchParams.get("limit"), "limit", 1, 200)));
     if (path === "/api/doctor" && method === "GET") {
       return json(await runDoctor({ cfg: d.cfg, exec: d.exec, fetch: d.fetch, detected: d.detected }));

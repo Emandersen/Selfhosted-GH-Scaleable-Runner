@@ -854,3 +854,24 @@ describe("/badge.svg (#47)", () => {
     expect((await c.call("GET", "/badge.svg")).status).toBe(200);
   });
 });
+
+describe("/api/usage (#43)", () => {
+  test("report and CSV over the last N days, at the configured hosted price", async () => {
+    const c = setup();
+    expect((await c.call("GET", "/api/usage")).status).toBe(401);
+    await c.login();
+    const job = { jobName: "x", profile: "universal", runner: "r", startedAt: 0, durationSec: 120, status: "succeeded" as const, exitCode: 0, log: "" };
+    c.store.addJob({ ...job, target: "o/r", finishedAt: Date.now() });
+    c.store.addJob({ ...job, target: "o/old", finishedAt: Date.now() - 40 * 86_400_000 });
+    c.store.updateSettings({ hostedPricePerMinute: "0.5" });
+    expect((await c.j("PUT", "/api/settings", { hostedPricePerMinute: "free" })).status).toBe(400);
+    const r = (await c.j("GET", "/api/usage")).body;
+    expect(r).toMatchObject({ days: 30, pricePerMinute: 0.5, totals: [{ target: "o/r", jobs: 1, minutes: 2, hostedCost: 1 }] });
+    expect((await c.j("GET", "/api/usage?days=60")).body.totals).toHaveLength(2);
+    expect((await c.j("GET", "/api/usage?days=0")).status).toBe(400);
+    const csv = await c.call("GET", "/api/usage.csv?days=7");
+    expect(csv.headers.get("content-type")).toContain("text/csv");
+    expect(csv.headers.get("content-disposition")).toContain("ghaar-usage-7d.csv");
+    expect(await csv.text()).toContain(",o/r,universal,1,2,1\n");
+  });
+});

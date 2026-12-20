@@ -293,6 +293,18 @@ export function renderVerify(name: string, v: Json | null): string {
 
 const STATUS_CLASS: Record<string, string> = { succeeded: "ok", failed: "err", timeout: "warn", cancelled: "dim", infra: "warn" };
 
+/** Usage report (#43): runner-minutes per target and the GitHub-hosted equivalent. */
+export function renderUsage(u: Json | null): string {
+  if (!u) return "";
+  const usd = (n: number) => `$${n.toFixed(2)}`;
+  const rows = (u.totals as Json[])
+    .map((t) => `<tr><td class="hi">${h(t.target)}</td><td class="r">${t.jobs}</td><td class="r">${t.minutes}</td><td class="r">${usd(t.hostedCost)}</td></tr>`)
+    .join("");
+  const total = u.totals.length ? `<tr><td class="dim">total</td><td class="r">${u.total.jobs}</td><td class="r">${u.total.minutes}</td><td class="r ok">${usd(u.total.hostedCost)}</td></tr>` : "";
+  return `<h2>usage · last ${u.days} days <a class="btn" href="/api/usage.csv?days=${u.days}" download>csv</a></h2>
+    ${table(["target", ">jobs", ">runner-minutes", `>hosted equivalent @ $${u.pricePerMinute}/min`], rows + total, "no finished jobs yet")}`;
+}
+
 export function renderJobs(jobs: Json[], detail: Json | null): string {
   const rows = jobs
     .map(
@@ -552,7 +564,7 @@ export class App {
           this.api("GET", "/api/github-app"),
         ]);
       }
-      if (tab === "jobs") this.data.jobs = await this.api("GET", "/api/jobs?limit=200");
+      if (tab === "jobs") [this.data.jobs, this.data.usage] = await Promise.all([this.api("GET", "/api/jobs?limit=200"), this.api("GET", "/api/usage?days=30")]);
       if (tab === "cache") this.data.cache = await this.api("GET", "/api/cache");
       if (tab === "settings") this.data.settings = await this.api("GET", "/api/settings/schema");
     } catch (e) {
@@ -569,7 +581,7 @@ export class App {
       dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) : ""),
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
-      jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail),
+      jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderUsage(this.data.usage ?? null),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
       settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
     };

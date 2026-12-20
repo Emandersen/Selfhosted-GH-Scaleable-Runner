@@ -9,6 +9,7 @@ import {
   renderCache,
   renderDashboard,
   renderJobs,
+  renderUsage,
   renderLogLines,
   renderGitHubApp,
   renderWebhook,
@@ -279,6 +280,14 @@ describe("pure helpers", () => {
   });
 
   test("renderJobs / renderCache / renderSettings", () => {
+    expect(renderUsage(null)).toBe("");
+    const u = renderUsage({ days: 30, pricePerMinute: 0.008, totals: [{ target: "o/<r>", jobs: 3, minutes: 12.5, hostedCost: 0.1 }], total: { jobs: 3, minutes: 12.5, hostedCost: 0.1 } });
+    expect(u).toContain("usage · last 30 days");
+    expect(u).toContain('href="/api/usage.csv?days=30"');
+    expect(u).toContain("o/&lt;r&gt;");
+    expect(u).toContain("$0.10");
+    expect(u).toContain("hosted equivalent @ $0.008/min");
+    expect(renderUsage({ days: 7, pricePerMinute: 0.008, totals: [], total: { jobs: 0, minutes: 0, hostedCost: 0 } })).toContain("no finished jobs yet");
     expect(renderJobs([], null)).toContain("no jobs yet");
     const d = renderJobs(jobs, { jobName: "build", target: "o/r", log: "ok\n✖ failed" });
     expect(d).toContain("data-job-log");
@@ -377,6 +386,7 @@ class Harness {
       .on("GET /api/targets", targets)
       .on("GET /api/credentials", creds)
       .on("GET /api/jobs?limit=200", jobs)
+      .on("GET /api/usage?days=30", { days: 30, pricePerMinute: 0.008, totals: [{ target: "o/r", jobs: 3, minutes: 12.5, hostedCost: 0.1 }], total: { jobs: 3, minutes: 12.5, hostedCost: 0.1 }, rows: [] })
       .on("GET /api/cache", cache)
       .on("GET /api/settings/schema", settings)
       .on("GET /api/setup", { github: true, targets: 1, verified: true, dismissed: false })
