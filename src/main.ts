@@ -66,6 +66,7 @@ export async function startApp(opts: AppOptions) {
     publicBadge: opts.env.PUBLIC_BADGE === "true",
     maintenanceWindows: opts.env.MAINTENANCE_WINDOWS ?? "",
     hostedPricePerMinute: opts.env.HOSTED_PRICE_PER_MINUTE || "0.008",
+    prepullAt: opts.env.PREPULL_AT ?? "",
     maintenanceLeadMinutes: Number(opts.env.MAINTENANCE_LEAD_MINUTES || 30),
     minStandbyRunners: cfg.minStandbyRunners,
     maxJobMinutes: cfg.maxJobMinutes,

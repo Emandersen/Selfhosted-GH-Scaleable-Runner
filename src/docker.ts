@@ -31,6 +31,11 @@ export class Docker {
     return this.ok(["run", ...args]);
   }
 
+  /** Pulls an image (only changed layers are downloaded). */
+  async pull(ref: string): Promise<void> {
+    await this.ok(["pull", "-q", ref]);
+  }
+
   /** Force-removes containers; ignores missing ones. */
   async rm(names: string[]): Promise<void> {
     if (names.length) await this.exec.run([this.bin, "rm", "-f", ...names]);

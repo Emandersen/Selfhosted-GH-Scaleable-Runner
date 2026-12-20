@@ -215,8 +215,47 @@ export class Orchestrator {
     rmSync(`${dir}.old`, { recursive: true, force: true });
   }
 
+  // ---------- scheduled pre-pull (#35) ----------
+  /** UTC day of the last scheduled pre-pull; set on the first check so a restart doesn't pull again. */
+  private prepulledDay: string | null = null;
+  private prepulling: Promise<string[]> | null = null;
+
+  /** Pulls every profile's base image once (shared images once), so the first job of the day doesn't wait. */
+  prepull(): Promise<string[]> {
+    this.prepulling ??= (async () => {
+      const images = [...new Set(this.d.store.listProfiles().map((p) => p.image || this.d.cfg.defaultImage))];
+      const pulled: string[] = [];
+      for (const image of images) {
+        try {
+          await this.d.docker.pull(image);
+          pulled.push(image);
+          this.d.logs.publish("orchestrator", `[ghaar] pre-pulled ${image}`);
+        } catch (e) {
+          this.recordError(`pre-pull of ${image} failed: ${(e as Error).message}`);
+        }
+      }
+      return pulled;
+    })().finally(() => {
+      this.prepulling = null;
+    });
+    return this.prepulling;
+  }
+
+  /** Runs the pre-pull once a day after PREPULL_AT (UTC HH:MM); blank disables it. */
+  async maybePrepull(): Promise<void> {
+    const at = /^(\d\d):(\d\d)$/.exec(this.d.store.getSettings().prepullAt);
+    if (!at) return;
+    const now = new Date(this.now());
+    const day = now.toISOString().slice(0, 10);
+    const due = now.getUTCHours() * 60 + now.getUTCMinutes() >= Number(at[1]) * 60 + Number(at[2]);
+    if (this.prepulledDay === null) this.prepulledDay = due ? day : "";
+    if (!due || this.prepulledDay === day) return;
+    this.prepulledDay = day;
+    await this.prepull();
+  }
+
   start(intervalMs = 15_000, updateMs = RUNNER_UPDATE_MS): void {
-    this.watchdogTimer = setInterval(() => void this.checkWatchdog(), intervalMs);
+    this.watchdogTimer = setInterval(() => void this.checkWatchdog().then(() => this.maybePrepull()), intervalMs);
     const update = () => void this.updateRunner().catch((e: Error) => this.d.logs.publish("orchestrator", `[ghaar] error: runner update failed: ${e.message}`));
     this.updateTimer = setInterval(update, updateMs);
     // First check soon after boot (covers installs that predate version tracking), then daily.

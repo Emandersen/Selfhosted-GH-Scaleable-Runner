@@ -153,6 +153,7 @@ describe("server", () => {
     expect((await c.j("POST", "/api/actions/spawn", {})).body.ok).toBe(true);
     expect(c.orch.counts().standby).toBe(2);
     expect((await c.j("POST", "/api/actions/spawn", { profileId: 999 })).status).toBe(409);
+    expect((await c.j("POST", "/api/actions/prepull", {})).body).toEqual({ pulling: true });
     expect((await c.j("POST", "/api/actions/drain", {})).body).toEqual({ ok: true });
     expect(c.orch.draining).toBe(true);
     expect((await c.j("POST", "/api/actions/resume", {})).body).toEqual({ ok: true });

@@ -175,6 +175,7 @@ While deliveries keep arriving, polling relaxes to a 30-second safety net. If no
 
 - **Graceful Drain** (UI), or `docker compose stop`: stops dispatching new jobs, removes idle standbys, waits for active jobs, then exits. `stop_grace_period` is 65 minutes so jobs can finish. A second `SIGTERM`/`SIGINT` force-kills everything.
 - **Force Kill All** (UI): removes every runner and sibling container right away.
+- **Image pre-pull**: set `PREPULL_AT` (UTC `HH:MM`, in Settings) to `docker pull` every profile's image once a day, so the first job of the morning doesn't wait on a pull; or press **pull images** on the dashboard.
 - **Maintenance windows** (Settings → `MAINTENANCE_WINDOWS`, UTC): e.g. `Sun 03:00-05:00; Mon-Fri 23:30-00:15`. GHAAR drains `MAINTENANCE_LEAD_MINUTES` (default 30) before each window, shows a banner, and resumes when it ends. A manual drain is never auto-resumed, and a manual resume mid-window is respected.
 - **Emergency stop from the host**, even if the orchestrator is down:
 

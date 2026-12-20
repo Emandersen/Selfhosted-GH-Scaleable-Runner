@@ -413,6 +413,11 @@ export function createHandler(d: ServerDeps) {
       orch.resume();
       return json({ ok: true });
     }
+    if (path === "/api/actions/prepull" && method === "POST") {
+      // Long for big images: answer now, report through the log.
+      void orch.prepull();
+      return json({ pulling: true });
+    }
     if (path === "/api/actions/kill-all" && method === "POST") {
       await orch.killAll();
       return json({ ok: true });

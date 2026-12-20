@@ -536,6 +536,7 @@ describe("App", () => {
       .on("POST /api/actions/kill-all", { ok: true })
       .on("POST /api/actions/spawn", () => ({ status: 409, body: { error: "at capacity" } }))
       .on("POST /api/auth/logout", { ok: true })
+      .on("POST /api/actions/prepull", { pulling: true })
       .on("GET /api/status", status({ runners: [{ name: "ghaar-a", kind: "standby", profile: "universal", startedAt: NOW }] }));
     await H.app.boot();
     await H.click('[data-action="filter"][data-runner="ghaar-a"]');
@@ -556,6 +557,8 @@ describe("App", () => {
     expect(H.app.flash).toBe("All runners killed.");
     await H.click('[data-action="spawn"]');
     expect(H.app.flash).toBe("at capacity");
+    await H.click('[data-action="prepull"]');
+    expect(H.app.flash).toContain("Pulling profile images");
     // clicks on non-action elements are ignored
     await H.click("main");
     await H.click('[data-action="logout"]');

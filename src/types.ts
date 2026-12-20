@@ -101,6 +101,8 @@ export interface Settings {
   maintenanceLeadMinutes: number;
   /** USD per GitHub-hosted runner minute, for the usage report (#43). */
   hostedPricePerMinute: string;
+  /** UTC HH:MM for the daily image pre-pull; blank = off (#35). */
+  prepullAt: string;
 }
 
 export interface QueuedJob {

@@ -23,6 +23,10 @@ export interface SettingDef {
   validate?: (v: string) => void;
 }
 
+function hhmm(v: string): void {
+  if (v && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw new Error("prepullAt must be HH:MM (UTC) or blank");
+}
+
 function price(v: string): void {
   if (!/^\d+(\.\d+)?$/.test(v)) throw new Error("hostedPricePerMinute must be a number like 0.008");
 }
@@ -38,6 +42,7 @@ export const SETTINGS: SettingDef[] = [
   { key: "maintenanceWindows", env: "MAINTENANCE_WINDOWS", type: "string", editable: true, placeholder: "Sun 03:00-05:00; Mon-Fri 23:30-00:15", hint: "UTC; drains before each window and resumes after", validate: parseWindows },
   { key: "maintenanceLeadMinutes", env: "MAINTENANCE_LEAD_MINUTES", type: "int", min: 0, editable: true, hint: "stop taking new jobs this many minutes before a window" },
   { key: "hostedPricePerMinute", env: "HOSTED_PRICE_PER_MINUTE", type: "string", editable: true, hint: "USD per minute of the GitHub-hosted runner your jobs would otherwise use, for the usage report", validate: price },
+  { key: "prepullAt", env: "PREPULL_AT", type: "string", editable: true, placeholder: "04:00", hint: "UTC time to pull every profile's image daily, so the first job of the day doesn't wait; blank = off", validate: hhmm },
   { key: "publicBadge", env: "PUBLIC_BADGE", type: "bool", editable: true, hint: "serve /badge.svg (busy/total runners) without signing in" },
 
   { key: "minStandbyRunners", env: "MIN_STANDBY_RUNNERS", type: "int", min: 0, editable: false, hint: "warm runners for the universal profile (initial value; then edit the profile)" },

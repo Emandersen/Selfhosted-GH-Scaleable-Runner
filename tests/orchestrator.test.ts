@@ -649,3 +649,49 @@ describe("Orchestrator", () => {
     expect(o.counts().total).toBe(0);
   });
 });
+
+describe("scheduled pre-pull (#35)", () => {
+  const pulls = (c: Ctx) => c.exec.find((x) => x[1] === "pull").map((x) => x[3]);
+
+  test("scheduled prepull pulls each profile image once per node", async () => {
+    const c = setup();
+    c.store.createProfile({ name: "a", image: "img/a:1", entrypoint: "", extraFlags: "", labels: [], autoCommitCache: false, minStandby: 0, maxJobMinutes: 60 });
+    c.store.createProfile({ name: "b", image: "img/a:1", entrypoint: "", extraFlags: "", labels: [], autoCommitCache: false, minStandby: 0, maxJobMinutes: 60 });
+    c.store.createProfile({ name: "c", image: "", entrypoint: "", extraFlags: "", labels: [], autoCommitCache: false, minStandby: 0, maxJobMinutes: 60 });
+    // off by default
+    await c.orch.maybePrepull();
+    expect(pulls(c)).toEqual([]);
+    const day = Date.UTC(2026, 11, 20);
+    c.store.updateSettings({ prepullAt: "04:00" });
+    // booted after today's time: wait for tomorrow (a restart must not pull again)
+    c.clock.now = day + 10 * 3_600_000;
+    await c.orch.maybePrepull();
+    expect(pulls(c)).toEqual([]);
+    // tomorrow, before the time: nothing; after: once
+    c.clock.now = day + 86_400_000 + 3 * 3_600_000;
+    await c.orch.maybePrepull();
+    expect(pulls(c)).toEqual([]);
+    c.clock.now = day + 86_400_000 + 4 * 3_600_000;
+    await c.orch.maybePrepull();
+    await c.orch.maybePrepull();
+    expect(pulls(c)).toEqual([c.cfg.defaultImage, "img/a:1"]); // shared images pulled once
+    expect(c.logs.recent().at(-1)!.line).toContain("pre-pulled img/a:1");
+  });
+
+  test("booting before the time pulls the same day; failures are reported; concurrent calls share one run", async () => {
+    const c = setup();
+    c.store.updateSettings({ prepullAt: "04:00" });
+    c.clock.now = Date.UTC(2026, 11, 20, 1);
+    await c.orch.maybePrepull();
+    c.exec.on((cmd) => (cmd[1] === "pull" ? { code: 1, stderr: "manifest unknown" } : undefined));
+    c.clock.now = Date.UTC(2026, 11, 20, 5);
+    const [a, b] = [c.orch.prepull(), c.orch.prepull()];
+    expect(await a).toEqual([]);
+    expect(await b).toEqual([]);
+    expect(pulls(c)).toHaveLength(1);
+    expect(c.orch.lastError).toContain("pre-pull of");
+    expect(c.orch.lastError).toContain("manifest unknown");
+    await c.orch.maybePrepull();
+    expect(pulls(c)).toHaveLength(2);
+  });
+});

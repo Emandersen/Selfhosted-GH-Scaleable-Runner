@@ -104,6 +104,7 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
         ${s.draining ? `<button data-action="resume" class="btn pri">resume</button>` : `<button data-action="drain" class="btn">drain</button>`}
         <button data-action="kill-all" class="btn bad">kill all</button>
         <button data-action="spawn" class="btn">spawn standby</button>
+        <button data-action="prepull" class="btn" title="docker pull every profile's image now (runs daily at PREPULL_AT if set)">pull images</button>
       </span>
     </div>
     ${s.maintenance ? `<div class="warn" data-maintenance>maintenance window ${s.maintenance.phase === "active" ? "in progress" : "starting soon"}: ${new Date(s.maintenance.start).toISOString().slice(0, 16).replace("T", " ")} – ${new Date(s.maintenance.end).toISOString().slice(11, 16)} UTC${s.maintenance.autoDrained ? " · drained automatically, resumes after" : s.draining ? "" : " · resumed by hand"}</div>` : ""}
@@ -741,6 +742,8 @@ export class App {
       case "app-disconnect":
         if (!this.d.confirm("Disconnect the GitHub App? Targets using it stop working until reconnected. (Delete the app itself on GitHub.)")) return;
         return this.run(() => this.api("DELETE", "/api/github-app", {}), "GitHub App disconnected.");
+      case "prepull":
+        return this.run(() => this.api("POST", "/api/actions/prepull", {}), "Pulling profile images — progress in the log.");
       case "config-dry":
         return this.importConfig(true);
       case "test-alert":
