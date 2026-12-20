@@ -1,3 +1,5 @@
+import { hostname } from "node:os";
+import { detectHostPaths } from "./doctor.ts";
 import { existsSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { sendAlert } from "./alerts.ts";
@@ -22,6 +24,8 @@ export interface AppOptions {
   exit?: (code: number) => void;
   /** Mirror of every log line, so `docker logs` shows them (default: console.log). */
   stdout?: (line: string) => void;
+  /** Our container id for self-inspection (default: hostname, which docker sets to the short id). */
+  containerId?: string;
 }
 
 export async function buildUi(entry = join(import.meta.dir, "../ui/app.ts")): Promise<string> {
@@ -43,6 +47,10 @@ export async function startApp(opts: AppOptions) {
   const cfg = loadConfig(opts.env);
   const exec = opts.exec ?? realExec;
   const fetchFn: FetchFn = opts.fetch ?? (globalThis.fetch.bind(globalThis) as FetchFn);
+  // Host paths come from our own mounts unless set explicitly, so .env needs no absolute paths.
+  const detected = await detectHostPaths(exec, cfg.dockerBin, opts.containerId ?? hostname(), cfg.dataDir);
+  if (!opts.env.HOST_DATA_DIR && detected?.hostDataDir) cfg.hostDataDir = detected.hostDataDir;
+  if (!opts.env.HOST_TMP_DIR && detected?.hostTmpDir) cfg.hostTmpDir = detected.hostTmpDir;
   const key = deriveKey(loadOrCreateSecret(cfg.dataDir, cfg.secretKey));
   migrateDbFile(cfg.dataDir);
   const store = new Store(join(cfg.dataDir, "ghaar.sqlite"), key, {
@@ -69,12 +77,13 @@ export async function startApp(opts: AppOptions) {
   const watcher = new Watcher({ store, gh, orch, logs, alert, tokens });
 
   const handler = createHandler({
-    cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app,
+    cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app, detected,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
   const server = Bun.serve({ port: cfg.port, hostname: "0.0.0.0", idleTimeout: 60, fetch: handler });
   logs.publish("orchestrator", `[ghaar] web UI listening on :${server.port}`);
+  if (detected) logs.publish("orchestrator", `[ghaar] host paths: data ${cfg.hostDataDir}, tmp ${cfg.hostTmpDir}`);
 
   await orch.init().catch((e: Error) => logs.publish("orchestrator", `[ghaar] error: init failed: ${e.message}`));
   orch.start();

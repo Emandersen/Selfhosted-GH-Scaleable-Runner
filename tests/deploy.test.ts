@@ -18,12 +18,12 @@ describe("docker-compose.yml", () => {
 
   test("mounts the docker socket, data dir and the tmp dir at an identical path", () => {
     expect(svc.volumes).toContain("/var/run/docker.sock:/var/run/docker.sock");
-    expect(svc.volumes).toContain("${HOST_DATA_DIR}:/data");
+    expect(svc.volumes).toContain("${HOST_DATA_DIR:-./data}:/data");
     const tmp = svc.volumes.find((v: string) => v.startsWith("${HOST_TMP_DIR"));
     const [src, dst] = tmp.split(/:(?=\$)/);
     expect(src).toBe(dst);
-    expect(svc.environment.HOST_TMP_DIR).toBe("${HOST_TMP_DIR:-/tmp/ghaar}");
-    expect(svc.environment.HOST_DATA_DIR).toStartWith("${HOST_DATA_DIR:?");
+    // host paths are detected from the mounts, so nothing has to be set in the environment (#3)
+    expect(svc.environment).toBeUndefined();
   });
 
   test("listens on all interfaces, maps to container 8080, allows jobs to finish on stop", () => {

@@ -322,7 +322,15 @@ export function renderCache(c: Json, now: number): string {
     <p class="row"><button data-action="cache-clear-disk" class="btn">clear disk caches</button><button data-action="cache-clear-all" class="btn bad">clear all caches</button></p>`;
 }
 
-export function renderSettings(s: Json): string {
+const CHECK_MARK: Record<string, string> = { ok: '<span class="ok">✔</span>', warn: '<span class="warn">!</span>', fail: '<span class="err">✖</span>' };
+
+/** Preflight checks table (Settings → doctor). */
+export function renderDoctor(checks: Json[] | null): string {
+  const rows = (checks ?? [])
+    .map((c) => `<tr><td>${CHECK_MARK[c.status] ?? ""} ${h(c.name)}</td><td>${h(c.detail)}</td><td class="dim">${c.fix ? h(c.fix) : ""}</td></tr>`)
+    .join("");
+  return `<h2>doctor</h2><p class="row"><button data-action="doctor" class="btn">${checks ? "run again" : "run checks"}</button></p>${checks ? table(["check", "result", "fix"], rows, "no checks") : ""}`;
+}export function renderSettings(s: Json): string {
   return `<h2>settings</h2><form data-form="settings" class="form">
     ${field("GLOBAL_MAX_RUNNERS", `<input name="globalMaxRunners" type="number" min="1" value="${s.globalMaxRunners}">`)}
     ${field("POLL_INTERVAL (s)", `<input name="pollInterval" type="number" min="1" value="${s.pollInterval}">`)}
@@ -535,7 +543,7 @@ export class App {
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
-      settings: () => (this.data.settings ? renderSettings(this.data.settings) : ""),
+      settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderDoctor(this.data.doctor ?? null) : ""),
     };
     const active = document.activeElement as HTMLInputElement | null;
     // Avoid clobbering a form the operator is typing into during status polls.
@@ -648,6 +656,10 @@ export class App {
       case "setup-dismiss":
         await this.api("POST", "/api/setup/dismiss", {});
         return this.show("dashboard");
+      case "doctor":
+        return this.run(async () => {
+          this.data.doctor = await this.api("GET", "/api/doctor");
+        }, "");
       case "app-pick":
         return this.openPicker();
       case "picker-close":

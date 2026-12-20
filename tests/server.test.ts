@@ -29,7 +29,7 @@ function setup() {
   const tokens = new Tokens(store, app);
   const orch = new Orchestrator({ cfg, store, docker, gh, logs, exec, fetch: fetch.fn, alert: async () => {}, tokens });
   const watcher = new Watcher({ store, gh, orch, logs, alert: async () => {}, tokens });
-  const handle = createHandler({ cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetch.fn, tokens, app, indexHtml: "<html>ui</html>", appJs: "console.log(1)" });
+  const handle = createHandler({ cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetch.fn, tokens, app, indexHtml: "<html>ui</html>", appJs: "console.log(1)", detected: null });
   const timeouts: number[] = [];
   const server = { timeout: (_r: Request, s: number) => timeouts.push(s) };
   let cookie = "";
@@ -650,5 +650,18 @@ describe("setup wizard state (#1)", () => {
     await c2.login();
     c2.store.setGitHubApp({ id: 1, slug: "s", clientId: "c", pem: "x", htmlUrl: "h" });
     expect((await c2.j("GET", "/api/setup")).body.github).toBe(true);
+  });
+});
+
+describe("doctor route (#3)", () => {
+  test("GET /api/doctor returns the checks (auth required)", async () => {
+    const c = setup();
+    expect((await c.j("GET", "/api/doctor")).status).toBe(401);
+    await c.login();
+    c.fetch.on("GET", /zen/, () => new Response("ok", { headers: { date: new Date().toUTCString() } }));
+    c.exec.on((x) => (x[1] === "version" ? { stdout: "27\n" } : x[1] === "info" ? { stdout: "{}" } : undefined));
+    const checks = (await c.j("GET", "/api/doctor")).body as { name: string; status: string }[];
+    expect(checks.map((x) => x.name)).toContain("docker daemon");
+    expect(checks.find((x) => x.name === "host paths")!.status).toBe("warn"); // detected: null in tests
   });
 });

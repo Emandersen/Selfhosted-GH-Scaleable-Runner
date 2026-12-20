@@ -79,12 +79,12 @@ Requirements: Docker Engine with Compose v2.24 or newer, on Linux.
 ```bash
 git clone https://github.com/Emandersen/Selfhosted-GH-Scaleable-Runner.git
 cd Selfhosted-GH-Scaleable-Runner
-cp .env.example .env
-# Edit .env: HOST_DATA_DIR must be an ABSOLUTE host path, e.g. /srv/ghaar/data
 docker compose up -d --build
 ```
 
-Open `http://<host>:8080`. Set the admin password, unless you set `ADMIN_PASSWORD` in `.env`. Then connect GitHub.
+No configuration is needed: state goes to `./data`, and GHAAR works out the host paths from its own mounts. To change defaults, copy `.env.example` to `.env`.
+
+Open `http://<host>:8080` and set the admin password. A setup wizard then walks you through connecting GitHub, choosing repositories and running a first job. **Settings → doctor** checks the install: Docker access, disk, clock, GitHub reachability and host paths.
 
 ### Option A: Connect GitHub (recommended, no PATs)
 
@@ -127,7 +127,7 @@ Set these in `.env`. Starred values are only defaults: you can change them later
 
 | Variable | Default | Description |
 |---|---|---|
-| `HOST_DATA_DIR` | — (required) | Absolute host path mounted at `/data`: SQLite, caches, runner copies, hooks |
+| `HOST_DATA_DIR` | `./data` (detected) | Host path mounted at `/data`: SQLite, caches, runner copies, hooks |
 | `HOST_TMP_DIR` | `/tmp/ghaar` | Host dir for per-runner isolated `/tmp` (mounted at the same path in the orchestrator) |
 | `HOST_PORT` | `8080` | Host port for the web UI |
 | `ADMIN_PASSWORD` | — | Skips the first-boot setup screen |

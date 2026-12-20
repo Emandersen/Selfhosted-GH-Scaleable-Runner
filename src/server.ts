@@ -8,6 +8,7 @@ import type { ProfileInput, Store, TargetInput } from "./db.ts";
 import type { Docker } from "./docker.ts";
 import type { Exec } from "./exec.ts";
 import { appManifest, type GitHubApp, type Tokens } from "./github-app.ts";
+import { runDoctor, type HostPaths } from "./doctor.ts";
 import { parseGitHubJson, type FetchFn, type GitHub } from "./github.ts";
 import type { LogBus, LogLine } from "./logs.ts";
 import type { Orchestrator } from "./orchestrator.ts";
@@ -26,6 +27,7 @@ export interface ServerDeps {
   exec: Exec;
   tokens: Tokens;
   app: GitHubApp;
+  detected: HostPaths | null;
   fetch: FetchFn;
   indexHtml: string;
   appJs: string;
@@ -438,6 +440,10 @@ export function createHandler(d: ServerDeps) {
       const job = store.getJob(Number(m[1]));
       if (!job) throw new HttpError(404, "job not found");
       return json(job);
+    }
+
+    if (path === "/api/doctor" && method === "GET") {
+      return json(await runDoctor({ cfg: d.cfg, exec: d.exec, fetch: d.fetch, detected: d.detected }));
     }
 
     // ---- first-run setup wizard ----

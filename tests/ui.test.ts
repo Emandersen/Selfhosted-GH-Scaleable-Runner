@@ -15,6 +15,7 @@ import {
   renderPicker,
   renderVerify,
   renderSetup,
+  renderDoctor,
   setupIncomplete,
   renderMeta,
   parseHash,
@@ -799,6 +800,23 @@ describe("App", () => {
     H.authed().on("GET /api/setup", () => ({ status: 500, body: {} }));
     await H.app.boot();
     expect(H.app.tab).toBe("dashboard");
+  });  test("settings: doctor runs checks and shows status, detail and fix (#3)", async () => {
+    H.authed().on("GET /api/doctor", [
+      { name: "docker daemon", status: "ok", detail: "Docker 27" },
+      { name: "clock", status: "warn", detail: "60s off", fix: "enable NTP" },
+      { name: "tmp mount", status: "fail", detail: "missing", fix: "mount it" },
+    ]);
+    await H.app.boot();
+    await H.click('[data-tab="settings"]');
+    expect(H.q('[data-action="doctor"]').textContent).toBe("run checks");
+    await H.click('[data-action="doctor"]');
+    const html = H.q("main")!.innerHTML;
+    expect(html).toContain('<span class="ok">✔</span> docker daemon');
+    expect(html).toContain('<span class="warn">!</span> clock');
+    expect(html).toContain('<span class="err">✖</span> tmp mount');
+    expect(html).toContain("enable NTP");
+    expect(H.q('[data-action="doctor"]').textContent).toBe("run again");
+    expect(renderDoctor([{ name: "x", status: "other", detail: "d" }])).toContain("<td> x</td>");
   });  test("unknown action and unknown form are ignored", async () => {
     H.authed();
     await H.app.boot();
