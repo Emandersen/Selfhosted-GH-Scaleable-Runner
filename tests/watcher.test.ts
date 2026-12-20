@@ -158,6 +158,46 @@ describe("Watcher", () => {
     await c.w.jobQueued(job(1));
     expect(c.w.status().targetErrors[c.target.id]).toBe("revoked");
     expect(c.alerts).toEqual(["GitHub credential expired or invalid"]);
+  });  test("fork PR jobs: blocked by default (logged once), allowed, or routed to the fork profile (#12)", async () => {
+    const c = setup();
+    const calls: unknown[][] = [];
+    (c.orch as any).dispatch = async (...a: unknown[]) => (calls.push(a), true);
+    c.setJobs([{ ...job(1), fork: true }]);
+    await c.w.tick();
+    await c.w.tick();
+    expect(calls).toEqual([]);
+    expect(c.logs.recent().filter((l) => l.line.includes("blocked fork PR job o/r › j1 (fork policy: block)"))).toHaveLength(1);
+
+    const iso = c.store.createProfile({ name: "iso", image: "", entrypoint: "", extraFlags: "", labels: [], autoCommitCache: false, minStandby: 0, maxJobMinutes: 10, isolated: true });
+    c.store.updateTarget(c.target.id, { ...c.target, forkPolicy: "profile", forkProfileId: iso.id });
+    c.setJobs([{ ...job(2), fork: true }]);
+    await c.w.tick();
+    expect(calls.at(-1)).toEqual([expect.objectContaining({ id: c.target.id }), 2, iso.id]);
+
+    c.store.updateTarget(c.target.id, { ...c.target, forkPolicy: "profile", forkProfileId: 999 }); // deleted profile → blocked
+    c.setJobs([{ ...job(3), fork: true }]);
+    await c.w.tick();
+    expect(calls).toHaveLength(1);
+
+    c.store.updateTarget(c.target.id, { ...c.target, forkPolicy: "allow" });
+    c.setJobs([{ ...job(4), fork: true }, job(5)]);
+    await c.w.tick();
+    expect(calls.slice(1).map((x) => x[2])).toEqual([1, 1]);
+  });
+
+  test("webhook fast path looks up whether the run is a fork", async () => {
+    const c = setup();
+    const calls: unknown[][] = [];
+    (c.orch as any).dispatch = async (...a: unknown[]) => (calls.push(a), true);
+    const seen: number[] = [];
+    c.gh.runIsFork = async (_t, _r, runId) => (seen.push(runId), true);
+    await c.w.jobQueued(job(1));
+    expect(seen).toEqual([1]);
+    expect(calls).toEqual([]); // blocked
+    // no token → not looked up (dispatch would fail anyway)
+    const w = new Watcher({ store: c.store, gh: c.gh, orch: c.orch, logs: c.logs, alert: async () => {}, tokens: { get: async () => null } });
+    await w.jobQueued(job(2));
+    expect(seen).toEqual([1]);
   });  test("stops dispatching for a target once capacity is refused", async () => {
     const c = setup();
     c.setAccept(false);

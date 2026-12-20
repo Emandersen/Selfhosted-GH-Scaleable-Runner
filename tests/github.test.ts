@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { GitHub, GitHubAuthError, GitHubError, latestRunnerAsset, parseGitHubJson } from "../src/github.ts";
+import { GitHub, GitHubAuthError, GitHubError, isForkRun, latestRunnerAsset, parseGitHubJson } from "../src/github.ts";
 import { buildRunArgs, limitFlags } from "../src/runner-spec.ts";
 import type { Target } from "../src/types.ts";
 import { FakeFetch, jsonRes } from "./helpers.ts";
 
-const repo: Target = { id: 1, kind: "repo", name: "o/r", profileId: 1, credentialId: 1, maxConcurrency: 2, minWarm: 0, enabled: true, disabledReason: null };
+const repo: Target = { id: 1, kind: "repo", name: "o/r", profileId: 1, credentialId: 1, maxConcurrency: 2, minWarm: 0, enabled: true, disabledReason: null, forkPolicy: "block", forkProfileId: null };
 const org: Target = { ...repo, id: 2, kind: "org", name: "acme" };
 const rate = { "x-ratelimit-remaining": "4999", "x-ratelimit-limit": "5000", "x-ratelimit-reset": "1700000000" };
 
@@ -42,7 +42,7 @@ describe("GitHub", () => {
         }),
       );
     const jobs = await new GitHub(f.fn, "https://api").listQueuedJobs(repo, "t");
-    expect(jobs).toEqual([{ id: 1, runId: 10, name: "build", repo: "o/r", labels: ["self-hosted-autoscale"] }]);
+    expect(jobs).toEqual([{ id: 1, runId: 10, name: "build", repo: "o/r", labels: ["self-hosted-autoscale"], fork: false }]);
   });
 
   test("org repos are paginated, archived skipped, and cached", async () => {
@@ -278,5 +278,39 @@ describe("limitFlags (#13)", () => {
     const a = buildRunArgs({ name: "ghr-x", kind: "active", profileId: 1, image: "img", entrypoint: "", extraFlags: "--cpus 1", limits: { cpus: "4" }, hostTmp: "/t", hostRunnerDir: "/r", hostDataDir: "/d" });
     expect(a.indexOf("4")).toBeLessThan(a.lastIndexOf("1"));
     expect(a.join(" ")).toContain("--cpus 4");
+  });
+});
+
+describe("fork detection (#12)", () => {
+  test("isForkRun: only pull_request runs whose head repo differs", () => {
+    expect(isForkRun({ id: 1, event: "pull_request", head_repository: { full_name: "evil/r" } }, "o/r")).toBe(true);
+    expect(isForkRun({ id: 1, event: "pull_request", head_repository: { full_name: "o/r" } }, "o/r")).toBe(false);
+    expect(isForkRun({ id: 1, event: "pull_request_target", head_repository: { full_name: "evil/r" } }, "o/r")).toBe(false);
+    expect(isForkRun({ id: 1, event: "push", head_repository: { full_name: "o/r" } }, "o/r")).toBe(false);
+    expect(isForkRun({ id: 1, event: "pull_request", head_repository: null }, "o/r")).toBe(false);
+  });
+
+  test("listQueuedJobs marks jobs of fork runs; runIsFork looks a run up", async () => {
+    const f = new FakeFetch()
+      .on("GET", /\/repos\/o\/r\/actions\/runs\?status=queued/, () => jsonRes({ workflow_runs: [{ id: 11, event: "pull_request", head_repository: { full_name: "evil/r" } }] }))
+      .on("GET", /\/runs\/11\/jobs/, () => jsonRes({ jobs: [{ id: 5, run_id: 11, name: "b", status: "queued", labels: ["self-hosted-autoscale"] }] }))
+      .on("GET", /\/repos\/o\/r\/actions\/runs\/11$/, () => jsonRes({ id: 11, event: "pull_request", head_repository: { full_name: "evil/r" } }));
+    const gh = new GitHub(f.fn, "https://api");
+    expect((await gh.listQueuedJobs(repo, "t"))[0]!.fork).toBe(true);
+    expect(await gh.runIsFork("t", "o/r", 11)).toBe(true);
+  });
+});
+
+describe("isolated profile (#12)", () => {
+  test("no docker socket, no docker wrapper, no shared host caches", () => {
+    const spec = { name: "ghr-x", kind: "active" as const, profileId: 1, image: "img", entrypoint: "", extraFlags: "", hostTmp: "/t", hostRunnerDir: "/r", hostDataDir: "/d" };
+    const open = buildRunArgs(spec).join(" ");
+    const iso = buildRunArgs({ ...spec, isolated: true }).join(" ");
+    for (const m of ["/var/run/docker.sock", "docker-tmp-wrapper.sh", "/d/.cache/toolcache", "/d/.cache/pkg"]) {
+      expect(open).toContain(m);
+      expect(iso).not.toContain(m);
+    }
+    expect(iso).toContain("/r:/workspace/actions-runner");
+    expect(iso).toContain("cleanup-tmp.sh");
   });
 });

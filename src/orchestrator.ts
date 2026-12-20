@@ -310,6 +310,7 @@ export class Orchestrator {
           entrypoint: profile.entrypoint,
           extraFlags: profile.extraFlags,
           limits: profile.limits,
+          isolated: profile.isolated,
           hostTmp: join(this.d.cfg.hostTmpDir, name, "tmp"),
           hostRunnerDir: this.hostRunnerDir(name),
           hostDataDir: this.d.cfg.hostDataDir,
@@ -358,10 +359,10 @@ export class Orchestrator {
   }
 
   /** Hands a queued job to a warm standby runner, or spawns a fresh one. */
-  async dispatch(target: Target, jobId?: number): Promise<boolean> {
+  async dispatch(target: Target, jobId?: number, profileId = target.profileId): Promise<boolean> {
     if (this.draining || this.stopping) return false;
     const token = await this.d.tokens.get(target.credentialId);
-    const profile = this.d.store.getProfile(target.profileId);
+    const profile = this.d.store.getProfile(profileId);
     if (this.draining || this.stopping || !profile || !token) return false;
     if (this.activeForTarget(target.id) >= target.maxConcurrency) return false;
     const standby = [...this.runners.values()].find((r) => r.kind === "standby" && r.ready && r.profileId === profile.id);

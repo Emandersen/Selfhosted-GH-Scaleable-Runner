@@ -230,6 +230,12 @@ describe("pure helpers", () => {
     expect(full).toContain('data-test-result class="ok"');
     expect(full).toContain("target-cancel");
     expect(full).toContain(">github app<");
+    const fp = renderTargets([{ ...targets[0], forkPolicy: "allow" }], [...profiles, { ...profiles[1], id: 7, name: "iso", isolated: true }], creds, { ...targets[0], forkPolicy: "profile", forkProfileId: 7 }, "");
+    expect(fp).toContain("forks: allow");
+    expect(fp).toContain('<option value="profile" selected>');
+    expect(fp).toContain('<option value="7" selected>iso (isolated)</option>');
+    expect(renderTargets([], profiles, [], null, "")).toContain('<option value="block" selected>block (recommended)');
+    expect(renderProfiles([{ ...profiles[1], isolated: true }], { ...profiles[1], isolated: true })).toContain('<span class="tag">isolated</span>');
     const e = renderTargets(targets, profiles, creds, targets[0], "✖ no");
     expect(e).toContain("blank = keep");
     expect(e).toContain('data-test-result class="err"');

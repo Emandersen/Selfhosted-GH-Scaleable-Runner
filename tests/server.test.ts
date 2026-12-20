@@ -64,7 +64,7 @@ describe("helpers", () => {
   });
   test("parseProfileInput", () => {
     expect(parseProfileInput({ name: " p ", labels: "a, self-hosted-autoscale, ,b" })).toEqual({
-      name: "p", image: "", entrypoint: "", extraFlags: "", labels: ["a", "b"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, limits: {},
+      name: "p", image: "", entrypoint: "", extraFlags: "", labels: ["a", "b"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, limits: {}, isolated: false,
     });
     expect(parseProfileInput({ name: "p", labels: ["x"], autoCommitCache: false, minStandby: "2", maxJobMinutes: 5 })).toMatchObject({ labels: ["x"], autoCommitCache: false, minStandby: 2, maxJobMinutes: 5 });
     expect(() => parseProfileInput({})).toThrow("name is required");
@@ -537,5 +537,23 @@ describe("GitHub App without a webhook (created before webhooks were default)", 
     const st2 = (await c.j("GET", "/api/github-app")).body;
     expect(st2.installations).toHaveLength(1);
     expect(st2.webhook.error).toContain("GitHub 500");
+  });
+});
+
+describe("fork policy on targets (#12)", () => {
+  test("validated on create/update; defaults to block; profile policy needs an existing profile", async () => {
+    const c = setup();
+    await c.login();
+    const cred = (await c.j("POST", "/api/credentials", { name: "c", token: "ghp_x" })).body;
+    const base = { kind: "repo", name: "o/r", credentialId: cred.id };
+    const t = await c.j("POST", "/api/targets", base);
+    expect(t.body).toMatchObject({ forkPolicy: "block", forkProfileId: null });
+    expect((await c.j("PUT", `/api/targets/${t.body.id}`, { ...base, forkPolicy: "yolo" })).body.error).toContain("forkPolicy must be");
+    expect((await c.j("PUT", `/api/targets/${t.body.id}`, { ...base, forkPolicy: "profile" })).body.error).toContain("forkProfileId");
+    expect((await c.j("PUT", `/api/targets/${t.body.id}`, { ...base, forkPolicy: "profile", forkProfileId: 99 })).body.error).toBe("unknown fork profile");
+    const iso = (await c.j("POST", "/api/profiles", { name: "iso", isolated: true })).body;
+    expect(iso.isolated).toBe(true);
+    expect((await c.j("PUT", `/api/targets/${t.body.id}`, { ...base, forkPolicy: "profile", forkProfileId: iso.id })).body).toMatchObject({ forkPolicy: "profile", forkProfileId: iso.id });
+    expect((await c.j("PUT", `/api/targets/${t.body.id}`, { ...base, forkPolicy: "allow", forkProfileId: iso.id })).body).toMatchObject({ forkPolicy: "allow", forkProfileId: null });
   });
 });

@@ -12,6 +12,8 @@ export interface Profile {
   isUniversal: boolean;
   /** Per-runner container limits; empty = unlimited. */
   limits: ResourceLimits;
+  /** No docker socket, no docker wrapper, no shared host caches: for untrusted code (fork PRs). */
+  isolated: boolean;
 }
 
 export interface ResourceLimits {
@@ -41,7 +43,14 @@ export interface Target {
   enabled: boolean;
   /** Set when GitHub App sync disabled the target (e.g. access revoked); cleared on re-enable or user edit. */
   disabledReason: string | null;
+  /** What to do with jobs from pull requests opened from forks. */
+  forkPolicy: ForkPolicy;
+  /** Profile used when forkPolicy is "profile" (should be an isolated one). */
+  forkProfileId: number | null;
 }
+
+/** block: never run fork PR jobs (default) · allow: run like any job · profile: run on forkProfileId */
+export type ForkPolicy = "block" | "allow" | "profile";
 
 export interface Credential {
   id: number;
@@ -82,6 +91,8 @@ export interface QueuedJob {
   name: string;
   repo: string;
   labels: string[];
+  /** Run comes from a pull request whose head is a fork (untrusted code). */
+  fork?: boolean;
 }
 
 export const AUTOSCALE_LABEL = "self-hosted-autoscale";

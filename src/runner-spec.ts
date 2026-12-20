@@ -17,6 +17,8 @@ export interface RunnerSpec extends RunnerPaths {
   entrypoint: string;
   extraFlags: string;
   limits?: ResourceLimits;
+  /** Untrusted code: no docker socket, no docker wrapper, no shared host caches. */
+  isolated?: boolean;
 }
 
 /** docker run flags for a profile's resource limits. */
@@ -57,10 +59,14 @@ export function buildRunArgs(s: RunnerSpec): string[] {
     `${s.hostTmp}:/tmp`,
     `${s.hostTmp}:${s.hostTmp}`,
     `${s.hostRunnerDir}:${CONTAINER_RUNNER_DIR}`,
-    `${cache}/toolcache:/opt/hostedtoolcache`,
-    `${cache}/pkg:/cache/pkg`,
-    "/var/run/docker.sock:/var/run/docker.sock",
-    `${hooks}/docker-tmp-wrapper.sh:/usr/local/bin/docker:ro`,
+    ...(s.isolated
+      ? []
+      : [
+          `${cache}/toolcache:/opt/hostedtoolcache`,
+          `${cache}/pkg:/cache/pkg`,
+          "/var/run/docker.sock:/var/run/docker.sock",
+          `${hooks}/docker-tmp-wrapper.sh:/usr/local/bin/docker:ro`,
+        ]),
     `${hooks}/cleanup-tmp.sh:/hooks/cleanup-tmp.sh:ro`,
     `${hooks}/runner-entrypoint.sh:/hooks/runner-entrypoint.sh:ro`,
   ];

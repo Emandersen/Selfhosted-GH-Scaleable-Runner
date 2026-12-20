@@ -146,17 +146,32 @@ export class Watcher {
   }
 
   /** Dispatches queued jobs for a target (deduplicated, label-matched) until capacity is refused. */
-  private async offer(target: Target, profile: Profile, jobs: QueuedJob[]): Promise<void> {
+  private async offer(target: Target, base: Profile, jobs: QueuedJob[]): Promise<void> {
     for (const job of jobs) {
-      if (this.dispatched.has(job.id) || !profileMatches(profile, job.labels)) continue;
+      if (this.dispatched.has(job.id)) continue;
+      const profile = job.fork ? this.forkProfile(target, base) : base;
+      if (!profile) {
+        // Remember it so the block is logged once, not on every poll.
+        this.dispatched.set(job.id, this.now());
+        this.d.logs.publish("orchestrator", `[ghr] blocked fork PR job ${job.repo} › ${job.name} (fork policy: ${target.forkPolicy})`);
+        continue;
+      }
+      if (!profileMatches(profile, job.labels)) continue;
       this.dispatched.set(job.id, this.now());
-      if (!(await this.d.orch.dispatch(target, job.id))) {
+      if (!(await this.d.orch.dispatch(target, job.id, profile.id))) {
         this.dispatched.delete(job.id);
         break;
       }
       this.attempts.set(job.id, (this.attempts.get(job.id) ?? 0) + 1);
       this.d.logs.publish("orchestrator", `[ghr] dispatched ${job.repo} › ${job.name}`);
     }
+  }
+
+  /** Profile to run a fork PR job on, or null when the target blocks fork PRs (the default). */
+  private forkProfile(target: Target, base: Profile): Profile | null {
+    if (target.forkPolicy === "allow") return base;
+    if (target.forkPolicy === "profile" && target.forkProfileId !== null) return this.d.store.getProfile(target.forkProfileId);
+    return null;
   }
 
   /**
@@ -171,7 +186,12 @@ export class Watcher {
     const target = targets.find((t) => t.kind === "repo" && t.name === job.repo) ?? targets.find((t) => t.kind === "org" && t.name === owner);
     const profile = target && this.d.store.getProfile(target.profileId);
     if (!target || !profile) return null;
-    return this.offer(target, profile, [job]).catch((e: Error) => this.fail(target, e));
+    return (async () => {
+      // workflow_job payloads don't say whether the run is a fork PR; one lookup decides.
+      const token = await this.d.tokens.get(target.credentialId);
+      const fork = token ? await this.d.gh.runIsFork(token, job.repo, job.runId) : false;
+      await this.offer(target, profile, [{ ...job, fork }]);
+    })().catch((e: Error) => this.fail(target, e));
   }  private async fail(target: Target, e: Error): Promise<void> {
     this.targetErrors.set(target.id, e.message);
     this.lastError = `${target.name}: ${e.message}`;

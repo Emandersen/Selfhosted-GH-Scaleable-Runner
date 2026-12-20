@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { decrypt, encrypt, randomId } from "./crypto.ts";
 import type { AppConfig } from "./github-app.ts";
-import type { Credential, JobRecord, JobStatus, Profile, ResourceLimits, Settings, Target, TargetKind } from "./types.ts";
+import type { Credential, ForkPolicy, JobRecord, JobStatus, Profile, ResourceLimits, Settings, Target, TargetKind } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -25,6 +25,16 @@ CREATE TABLE IF NOT EXISTS jobs (
 
 type Row = Record<string, any>;
 
+/** Columns added after the first release: [table, column, definition]. Applied in order when missing. */
+const COLUMN_MIGRATIONS: [string, string, string][] = [
+  ["credentials", "installation_id", "INTEGER"], // GitHub App installation credentials
+  ["targets", "disabled_reason", "TEXT"], // why sync disabled a target
+  ["profiles", "limits", "TEXT NOT NULL DEFAULT '{}'"], // resource limits (#13)
+  ["profiles", "isolated", "INTEGER NOT NULL DEFAULT 0"], // no docker socket / host caches (#12)
+  ["targets", "fork_policy", "TEXT NOT NULL DEFAULT 'block'"], // fork PR handling (#12)
+  ["targets", "fork_profile_id", "INTEGER"],
+];
+
 function toProfile(r: Row): Profile {
   return {
     id: r.id,
@@ -38,6 +48,7 @@ function toProfile(r: Row): Profile {
     maxJobMinutes: r.max_job_minutes,
     isUniversal: !!r.is_universal,
     limits: JSON.parse(r.limits),
+    isolated: !!r.isolated,
   };
 }
 
@@ -52,6 +63,8 @@ function toTarget(r: Row): Target {
     minWarm: r.min_warm,
     enabled: !!r.enabled,
     disabledReason: r.disabled_reason ?? null,
+    forkPolicy: r.fork_policy as ForkPolicy,
+    forkProfileId: r.fork_profile_id ?? null,
   };
 }
 
@@ -71,8 +84,8 @@ function toJob(r: Row): JobRecord {
   };
 }
 
-export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits"> & { limits?: ResourceLimits };
-export type TargetInput = Omit<Target, "id" | "disabledReason">;
+export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits" | "isolated"> & { limits?: ResourceLimits; isolated?: boolean };
+export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | "forkProfileId"> & Partial<Pick<Target, "forkPolicy" | "forkProfileId">>;
 
 export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 export const JOB_HISTORY_LIMIT = 500;
@@ -89,16 +102,10 @@ export class Store {
     this.db = new Database(path, { create: true });
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec(SCHEMA);
-    // Migration: credentials backed by a GitHub App installation.
-    if (!(this.db.query("PRAGMA table_info(credentials)").all() as Row[]).some((c) => c.name === "installation_id")) {
-      this.db.exec("ALTER TABLE credentials ADD COLUMN installation_id INTEGER");
-    }
-    // Migration: why a target was disabled automatically (null = enabled, or disabled by the user).
-    if (!(this.db.query("PRAGMA table_info(targets)").all() as Row[]).some((c) => c.name === "disabled_reason")) {
-      this.db.exec("ALTER TABLE targets ADD COLUMN disabled_reason TEXT");
-    }
-    if (!(this.db.query("PRAGMA table_info(profiles)").all() as Row[]).some((c) => c.name === "limits")) {
-      this.db.exec("ALTER TABLE profiles ADD COLUMN limits TEXT NOT NULL DEFAULT '{}'");
+    for (const [table, column, ddl] of COLUMN_MIGRATIONS) {
+      if (!(this.db.query(`PRAGMA table_info(${table})`).all() as Row[]).some((c) => c.name === column)) {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+      }
     }
     if (!this.db.query("SELECT 1 FROM profiles WHERE is_universal = 1").get()) {
       this.db
@@ -203,18 +210,18 @@ export class Store {
   createProfile(p: ProfileInput): Profile {
     const r = this.db
       .query(
-        "INSERT INTO profiles (name, image, entrypoint, extra_flags, labels, auto_commit_cache, min_standby, max_job_minutes, limits) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO profiles (name, image, entrypoint, extra_flags, labels, auto_commit_cache, min_standby, max_job_minutes, limits, isolated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {})) as Row;
+      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0) as Row;
     return toProfile(r);
   }
 
   updateProfile(id: number, p: ProfileInput): Profile | null {
     const r = this.db
       .query(
-        "UPDATE profiles SET name = ?, image = ?, entrypoint = ?, extra_flags = ?, labels = ?, auto_commit_cache = ?, min_standby = ?, max_job_minutes = ?, limits = ? WHERE id = ? RETURNING *",
+        "UPDATE profiles SET name = ?, image = ?, entrypoint = ?, extra_flags = ?, labels = ?, auto_commit_cache = ?, min_standby = ?, max_job_minutes = ?, limits = ?, isolated = ? WHERE id = ? RETURNING *",
       )
-      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), id) as Row | null;
+      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0, id) as Row | null;
     return r ? toProfile(r) : null;
   }
 
@@ -304,18 +311,18 @@ export class Store {
   createTarget(t: TargetInput): Target {
     const r = this.db
       .query(
-        "INSERT INTO targets (kind, name, profile_id, credential_id, max_concurrency, min_warm, enabled) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO targets (kind, name, profile_id, credential_id, max_concurrency, min_warm, enabled, fork_policy, fork_profile_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0) as Row;
+      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null) as Row;
     return toTarget(r);
   }
 
   updateTarget(id: number, t: TargetInput): Target | null {
     const r = this.db
       .query(
-        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ?, disabled_reason = NULL WHERE id = ? RETURNING *",
+        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ?, disabled_reason = NULL, fork_policy = ?, fork_profile_id = ? WHERE id = ? RETURNING *",
       )
-      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, id) as Row | null;
+      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, id) as Row | null;
     return r ? toTarget(r) : null;
   }
 

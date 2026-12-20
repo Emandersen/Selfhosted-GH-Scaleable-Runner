@@ -56,7 +56,7 @@ describe("helpers", () => {
   test("slug / labels / matching", () => {
     expect(slug("My PHP Profile!")).toBe("my-php-profile");
     expect(slug("!!!")).toBe("profile");
-    const p = { id: 1, name: "x", image: "", entrypoint: "", extraFlags: "", labels: ["gpu", "self-hosted"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, isUniversal: false, limits: {} };
+    const p = { id: 1, name: "x", image: "", entrypoint: "", extraFlags: "", labels: ["gpu", "self-hosted"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, isUniversal: false, limits: {}, isolated: false };
     expect(runnerLabels(p)).toEqual(["self-hosted", "linux", "x64", "self-hosted-autoscale", "gpu"]);
     expect(profileMatches(p, ["self-hosted-autoscale", "GPU"])).toBe(true);
     expect(profileMatches(p, ["self-hosted-autoscale", "arm64"])).toBe(false);

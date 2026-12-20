@@ -12,7 +12,7 @@ import { parseGitHubJson, type FetchFn, type GitHub } from "./github.ts";
 import type { LogBus, LogLine } from "./logs.ts";
 import type { Orchestrator } from "./orchestrator.ts";
 import { formatBytes } from "./shared.ts";
-import { AUTOSCALE_LABEL, type ResourceLimits, type Settings, type TargetKind } from "./types.ts";
+import { AUTOSCALE_LABEL, type ForkPolicy, type ResourceLimits, type Settings, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
 
 export interface ServerDeps {
@@ -149,6 +149,7 @@ export function parseLimits(b: Record<string, unknown>, host: HostCapacity): Res
     minStandby: intField(b.minStandby, "minStandby", 0, 0),
     maxJobMinutes: intField(b.maxJobMinutes, "maxJobMinutes", 1, 60),
     limits: parseLimits(b, host),
+    isolated: b.isolated === true,
   };
 }
 
@@ -176,6 +177,13 @@ export function createHandler(d: ServerDeps) {
       }
     }
     if (!store.hasCredential(credentialId)) throw new HttpError(400, "a PAT or saved credential is required");
+    const forkPolicy = (b.forkPolicy ?? "block") as ForkPolicy;
+    if (!["block", "allow", "profile"].includes(forkPolicy)) throw new HttpError(400, "forkPolicy must be block, allow or profile");
+    let forkProfileId: number | null = null;
+    if (forkPolicy === "profile") {
+      forkProfileId = intField(b.forkProfileId, "forkProfileId", 1);
+      if (!store.getProfile(forkProfileId)) throw new HttpError(400, "unknown fork profile");
+    }
     const maxConcurrency = Math.min(intField(b.maxConcurrency, "maxConcurrency", 1, 2), globalMax);
     return {
       kind,
@@ -185,6 +193,8 @@ export function createHandler(d: ServerDeps) {
       maxConcurrency,
       minWarm: intField(b.minWarm, "minWarm", 0, 0),
       enabled: b.enabled !== false,
+      forkPolicy,
+      forkProfileId,
     };
   }
 

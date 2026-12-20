@@ -42,6 +42,20 @@ export function parseGitHubJson(text: string): unknown {
   ));
 }
 
+interface WorkflowRun {
+  id: number;
+  event?: string;
+  head_repository?: { full_name: string } | null;
+}
+
+/**
+ * A `pull_request` run whose head lives in another repository runs untrusted code. (`pull_request_target`
+ * runs the base repo's workflow by design and is treated as trusted, like on GitHub-hosted runners.)
+ */
+export function isForkRun(run: WorkflowRun, repo: string): boolean {
+  return run.event === "pull_request" && !!run.head_repository && run.head_repository.full_name !== repo;
+}
+
 export class GitHub {
   rate: RateLimit = { remaining: null, limit: null, resetAt: null };
   /** Request counters; `notModified` are 304s, which GitHub does not count against the rate limit. */
@@ -130,26 +144,34 @@ export class GitHub {
     const repos = await this.reposFor(target, token);
     const perRepo = await Promise.all(
       repos.map(async (repo) => {
-        const runs = await this.request<{ workflow_runs: { id: number }[] }>(
+        const runs = await this.request<{ workflow_runs: WorkflowRun[] }>(
           token,
           `/repos/${repo}/actions/runs?status=queued&per_page=50`,
         );
         const jobs = await Promise.all(
-          runs.workflow_runs.map((run) =>
-            this.request<{ jobs: { id: number; run_id: number; name: string; status: string; labels: string[] }[] }>(
-              token,
-              `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`,
-            ),
-          ),
+          runs.workflow_runs.map(async (run) => ({
+            fork: isForkRun(run, repo),
+            jobs: (
+              await this.request<{ jobs: { id: number; run_id: number; name: string; status: string; labels: string[] }[] }>(
+                token,
+                `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`,
+              )
+            ).jobs,
+          })),
         );
-        return jobs.flatMap((j) =>
-          j.jobs
+        return jobs.flatMap((r) =>
+          r.jobs
             .filter((job) => job.status === "queued" && job.labels.includes(AUTOSCALE_LABEL))
-            .map((job) => ({ id: job.id, runId: job.run_id, name: job.name, repo, labels: job.labels })),
+            .map((job) => ({ id: job.id, runId: job.run_id, name: job.name, repo, labels: job.labels, fork: r.fork })),
         );
       }),
     );
     return perRepo.flat();
+  }
+
+  /** Whether a run is a pull request from a fork (webhook payloads don't say; one lookup). */
+  async runIsFork(token: string, repo: string, runId: number): Promise<boolean> {
+    return isForkRun(await this.request<WorkflowRun>(token, `/repos/${repo}/actions/runs/${runId}`), repo);
   }
 
   async generateJitConfig(target: Target, token: string, name: string, labels: string[]): Promise<string> {
