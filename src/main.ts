@@ -60,6 +60,7 @@ export async function startApp(opts: AppOptions) {
     discordWebhook: opts.env.DISCORD_WEBHOOK ?? "",
     ntfyUrl: opts.env.NTFY_URL ?? "",
     webhookSecret: opts.env.WEBHOOK_SECRET ?? "",
+    autoAddNewRepos: opts.env.AUTO_ADD_NEW_REPOS === "true",
     minStandbyRunners: cfg.minStandbyRunners,
     maxJobMinutes: cfg.maxJobMinutes,
   });
@@ -78,6 +79,7 @@ export async function startApp(opts: AppOptions) {
 
   const handler = createHandler({
     cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app, detected,
+    envSet: new Set(Object.keys(opts.env).filter((k) => opts.env[k])),
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });

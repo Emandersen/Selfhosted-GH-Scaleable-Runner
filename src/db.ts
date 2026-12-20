@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { SETTINGS, storedValue } from "./settings-schema.ts";
 import { decrypt, encrypt, randomId } from "./crypto.ts";
 import type { AppConfig } from "./github-app.ts";
 import type { Credential, ForkPolicy, JobRecord, JobStatus, Profile, ResourceLimits, Settings, Target, TargetKind } from "./types.ts";
@@ -104,7 +105,7 @@ export class Store {
   constructor(
     path: string,
     private key: Buffer,
-    private defaults: Omit<Settings, "autoAddNewRepos"> & { minStandbyRunners: number; maxJobMinutes: number },
+    private defaults: Omit<Settings, "autoAddNewRepos"> & { autoAddNewRepos?: boolean; minStandbyRunners: number; maxJobMinutes: number },
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
@@ -157,26 +158,14 @@ export class Store {
       discordWebhook: str("discordWebhook", d.discordWebhook),
       ntfyUrl: str("ntfyUrl", d.ntfyUrl),
       webhookSecret: str("webhookSecret", d.webhookSecret),
-      autoAddNewRepos: this.getRaw("autoAddNewRepos") === "true",
+      autoAddNewRepos: (this.getRaw("autoAddNewRepos") ?? String(d.autoAddNewRepos ?? false)) === "true",
     };
   }
 
   updateSettings(patch: Partial<Settings>): Settings {
-    const numeric = new Set(["globalMaxRunners", "pollInterval", "cacheTtlDays"]);
     for (const [k, v] of Object.entries(patch)) {
-      if (v === undefined) continue;
-      if (k === "autoAddNewRepos") {
-        this.setRaw(k, String(v === true || v === "true"));
-        continue;
-      }
-      if (!(k in this.defaults)) continue;
-      if (numeric.has(k)) {
-        const n = Number(v);
-        if (!Number.isFinite(n) || n < (k === "cacheTtlDays" ? 0 : 1)) throw new Error(`invalid ${k}`);
-        this.setRaw(k, String(Math.floor(n)));
-      } else {
-        this.setRaw(k, String(v));
-      }
+      const def = SETTINGS.find((s) => s.editable && s.key === k);
+      if (def && v !== undefined) this.setRaw(k, storedValue(def, v));
     }
     return this.getSettings();
   }

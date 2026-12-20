@@ -1,0 +1,54 @@
+/**
+ * The one list of GHAAR's settings: env var, type, validation, whether the UI can change it, and how the
+ * Settings page labels it. Env parsing (config.ts / main.ts), API validation (Store.updateSettings), the
+ * Settings form and .env.example are all checked against this list.
+ */
+export type SettingType = "int" | "string" | "secret" | "bool";
+
+export interface SettingDef {
+  /** Settings key (editable) or Config key (env-only). */
+  key: string;
+  env: string;
+  type: SettingType;
+  min?: number;
+  /** Changeable in the UI at runtime; otherwise env-only and needs a restart. */
+  editable: boolean;
+  hint?: string;
+  placeholder?: string;
+  /** Plumbing the image sets itself; not documented in .env.example. */
+  internal?: boolean;
+}
+
+export const SETTINGS: SettingDef[] = [
+  { key: "globalMaxRunners", env: "GLOBAL_MAX_RUNNERS", type: "int", min: 1, editable: true, hint: "hard cap on active + standby runners" },
+  { key: "pollInterval", env: "POLL_INTERVAL", type: "int", min: 1, editable: true, hint: "seconds between polls (30s safety net while webhooks arrive)" },
+  { key: "cacheTtlDays", env: "CACHE_TTL_DAYS", type: "int", min: 0, editable: true, hint: "0 disables the docker-commit cache" },
+  { key: "webhookSecret", env: "WEBHOOK_SECRET", type: "secret", editable: true, hint: "enables POST /api/webhooks/github" },
+  { key: "discordWebhook", env: "DISCORD_WEBHOOK", type: "string", editable: true, placeholder: "https://discord.com/api/webhooks/…" },
+  { key: "ntfyUrl", env: "NTFY_URL", type: "string", editable: true, placeholder: "https://ntfy.sh/my-topic" },
+  { key: "autoAddNewRepos", env: "AUTO_ADD_NEW_REPOS", type: "bool", editable: true, hint: "serve repos newly granted to the GitHub App automatically" },
+
+  { key: "minStandbyRunners", env: "MIN_STANDBY_RUNNERS", type: "int", min: 0, editable: false, hint: "warm runners for the universal profile (initial value; then edit the profile)" },
+  { key: "maxJobMinutes", env: "MAX_JOB_MINUTES", type: "int", min: 1, editable: false, hint: "default watchdog timeout (per profile afterwards)" },
+  { key: "defaultImage", env: "DEFAULT_IMAGE", type: "string", editable: false, hint: "image for profiles that leave it blank" },
+  { key: "hostDataDir", env: "HOST_DATA_DIR", type: "string", editable: false, hint: "detected from the /data mount if unset" },
+  { key: "hostTmpDir", env: "HOST_TMP_DIR", type: "string", editable: false, hint: "detected from the identical-path mount if unset" },
+  { key: "secretKey", env: "SECRET_KEY", type: "secret", editable: false, hint: "PAT/app-key encryption key; generated into /data/.secret if unset" },
+  { key: "adminPassword", env: "ADMIN_PASSWORD", type: "secret", editable: false, hint: "skips the first-boot password screen" },
+  { key: "port", env: "PORT", type: "int", min: 0, editable: false, internal: true },
+  { key: "dataDir", env: "DATA_DIR", type: "string", editable: false, internal: true },
+  { key: "dockerBin", env: "DOCKER_BIN", type: "string", editable: false, internal: true },
+  { key: "hooksSourceDir", env: "HOOKS_DIR", type: "string", editable: false, internal: true },
+  { key: "wipeImage", env: "WIPE_IMAGE", type: "string", editable: false, internal: true },
+];
+
+/** Validates a UI/API value for an editable setting and returns its stored form. */
+export function storedValue(def: SettingDef, v: unknown): string {
+  if (def.type === "bool") return String(v === true || v === "true");
+  if (def.type === "int") {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < (def.min ?? 0)) throw new Error(`invalid ${def.key}`);
+    return String(Math.floor(n));
+  }
+  return String(v);
+}

@@ -104,6 +104,8 @@ describe("server", () => {
     expect(await (await c.call("GET", "/")).text()).toBe("<html>ui</html>");
     expect((await c.call("GET", "/index.html")).headers.get("content-type")).toContain("text/html");
     const js = await c.call("GET", "/app.js");
+    expect(js.headers.get("cache-control")).toBe("no-cache"); // upgrades must not leave the old UI cached
+    expect((await c.call("GET", "/")).headers.get("cache-control")).toBe("no-cache");
     expect(js.headers.get("content-type")).toContain("javascript");
     expect(await js.text()).toBe("console.log(1)");
     expect((await c.j("GET", "/healthz")).body).toEqual({ ok: true });
@@ -664,5 +666,60 @@ describe("doctor route (#3)", () => {
     const checks = (await c.j("GET", "/api/doctor")).body as { name: string; status: string }[];
     expect(checks.map((x) => x.name)).toContain("docker daemon");
     expect(checks.find((x) => x.name === "host paths")!.status).toBe("warn"); // detected: null in tests
+  });
+});
+
+describe("settings schema (#9)", () => {
+  test("every setting with value and source (default/env/ui/detected); env-only secrets masked; updates validated by schema", async () => {
+    const c = setup();
+    await c.login();
+    const view = async () => Object.fromEntries(((await c.j("GET", "/api/settings/schema")).body as any[]).map((d) => [d.env, d]));
+    let v = await view();
+    expect(v.GLOBAL_MAX_RUNNERS).toMatchObject({ editable: true, type: "int", value: 4, source: "default" });
+    expect(v.DATA_DIR).toBeUndefined(); // internal plumbing isn't shown
+    expect(v.SECRET_KEY).toMatchObject({ editable: false, value: "" });
+    await c.j("PUT", "/api/settings", { globalMaxRunners: "6", autoAddNewRepos: "true", pollInterval: 2.7, nope: 1 });
+    v = await view();
+    expect(v.GLOBAL_MAX_RUNNERS).toMatchObject({ value: 6, source: "ui" });
+    expect(v.AUTO_ADD_NEW_REPOS).toMatchObject({ value: true, source: "ui" });
+    expect(v.POLL_INTERVAL.value).toBe(2);
+    expect((await c.j("PUT", "/api/settings", { cacheTtlDays: -1 })).body.error).toBe("invalid cacheTtlDays");
+  });
+
+  test("sources: env-provided values and detected host paths are labelled", async () => {
+    const cfg = testConfig({ SECRET_KEY: "k" });
+    const store = testStore();
+    const logs = new LogBus();
+    const exec = new FakeExec();
+    const fetch = new FakeFetch();
+    const gh = new GitHub(fetch.fn, "https://api");
+    const docker = new Docker(exec);
+    const app = new GitHubApp(store, gh, fetch.fn);
+    const tokens = new Tokens(store, app);
+    const orch = new Orchestrator({ cfg, store, docker, gh, logs, exec, fetch: fetch.fn, alert: async () => {}, tokens });
+    const watcher = new Watcher({ store, gh, orch, logs, alert: async () => {}, tokens });
+    const handle = createHandler({ cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetch.fn, tokens, app, indexHtml: "", appJs: "", detected: { hostTmpDir: cfg.hostTmpDir }, envSet: new Set(["SECRET_KEY", "POLL_INTERVAL"]) });
+    await store.setPassword("password123");
+    const login = await handle(new Request("http://x/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "password123" }) }), { timeout() {} });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    const res = await handle(new Request("http://x/api/settings/schema", { headers: { cookie } }), { timeout() {} });
+    const v = Object.fromEntries(((await res.json()) as any[]).map((d) => [d.env, d]));
+    expect(v.SECRET_KEY).toMatchObject({ value: "(set)", source: "env" });
+    expect(v.POLL_INTERVAL.source).toBe("env");
+    expect(v.HOST_TMP_DIR.source).toBe("detected");
+    expect(v.HOST_DATA_DIR.source).toBe("default");
+  });
+});
+
+describe("secrets never leave the server (#9)", () => {
+  test("GET /api/settings and the schema mask the webhook secret", async () => {
+    const c = setup();
+    await c.login();
+    expect((await c.j("GET", "/api/settings")).body.webhookSecret).toBe("");
+    c.store.updateSettings({ webhookSecret: "hunter2" });
+    expect((await c.j("GET", "/api/settings")).body.webhookSecret).toBe("(set)");
+    const v = ((await c.j("GET", "/api/settings/schema")).body as any[]).find((d) => d.env === "WEBHOOK_SECRET");
+    expect(v.value).toBe("(set)");
+    expect(JSON.stringify((await c.j("GET", "/api/settings/schema")).body)).not.toContain("hunter2");
   });
 });

@@ -263,7 +263,7 @@ export function renderVerify(name: string, v: Json | null): string {
     ${field("name", `<input name="name" required value="${h(t.name ?? "")}" placeholder="owner/repo or org">`)}
     ${field("runner profile", `<select name="profileId">${profiles.map((p) => `<option value="${p.id}" ${t.profileId === p.id ? "selected" : ""}>${h(p.name)}${p.isUniversal ? " (universal)" : ""}</option>`).join("")}</select>`)}
     ${field("credential", `<select name="credentialId"><option value="">— new PAT below —</option>${creds.map((c) => `<option value="${c.id}" ${t.credentialId === c.id ? "selected" : ""}>${h(c.name)}</option>`).join("")}</select>`)}
-    ${field("github pat", `<input name="token" type="password" autocomplete="new-password" placeholder="${t.id ? "blank = keep" : "ghp_… / github_pat_…"}">`, "stored encrypted, never shown again")}
+    ${field("github pat", `<input name="token" type="text" class="secret" autocomplete="off" spellcheck="false" placeholder="${t.id ? "blank = keep" : "ghp_… / github_pat_…"}">`, "stored encrypted, never shown again")}
     ${field("credential name", `<input name="credentialName" placeholder="defaults to target name">`)}
     ${field("max concurrency", `<input name="maxConcurrency" type="number" min="1" value="${t.maxConcurrency ?? 2}">`, "bounded by GLOBAL_MAX_RUNNERS")}
     ${field("MIN_WARM_RUNNERS", `<input name="minWarm" type="number" min="0" value="${t.minWarm ?? 0}">`)}
@@ -331,17 +331,33 @@ export function renderDoctor(checks: Json[] | null): string {
     .map((c) => `<tr><td>${CHECK_MARK[c.status] ?? ""} ${h(c.name)}</td><td>${h(c.detail)}</td><td class="dim">${c.fix ? h(c.fix) : ""}</td></tr>`)
     .join("");
   return `<h2>doctor</h2><p class="row"><button data-action="doctor" class="btn">${checks ? "run again" : "run checks"}</button></p>${checks ? table(["check", "result", "fix"], rows, "no checks") : ""}`;
-}export function renderSettings(s: Json): string {
+}
+
+/** Settings page, generated from the settings schema: editable fields, then env-only values. */
+export function renderSettings(schema: Json[]): string {
+  const src = (d: Json) => `<span class="tag" title="where this value comes from">${h(d.source)}</span>`;
+  const input = (d: Json) => {
+    if (d.type === "bool") return `<label class="check"><input type="checkbox" name="${d.key}" ${d.value ? "checked" : ""}> ${h(d.env)} ${src(d)}</label>`;
+    const attrs =
+      d.type === "int"
+        ? `type="number" min="${d.min ?? 0}"`
+        : "";
+    if (d.type === "secret") {
+      // Never sent to the browser; blank keeps the current value.
+      return field(`${h(d.env)} ${src(d)}`, `<input name="${d.key}" type="text" class="secret" autocomplete="off" spellcheck="false" value="" placeholder="${d.value ? "set — leave blank to keep" : "not set"}">`, d.hint ? h(d.hint) : "");
+    }
+    return field(`${h(d.env)} ${src(d)}`, `<input name="${d.key}" ${attrs} value="${h(String(d.value ?? ""))}"${d.placeholder ? ` placeholder="${h(d.placeholder)}"` : ""}>`, d.hint ? h(d.hint) : "");
+  };
+  const editable = schema.filter((d) => d.editable);
+  const fixed = schema
+    .filter((d) => !d.editable)
+    .map((d) => `<tr><td class="hi">${h(d.env)}</td><td>${d.value === "" || d.value === undefined || d.value === null ? '<span class="dim">unset</span>' : h(String(d.value))}</td><td>${src(d)}</td><td class="dim">${d.hint ? h(d.hint) : ""}</td></tr>`)
+    .join("");
   return `<h2>settings</h2><form data-form="settings" class="form">
-    ${field("GLOBAL_MAX_RUNNERS", `<input name="globalMaxRunners" type="number" min="1" value="${s.globalMaxRunners}">`)}
-    ${field("POLL_INTERVAL (s)", `<input name="pollInterval" type="number" min="1" value="${s.pollInterval}">`)}
-    ${field("CACHE_TTL_DAYS", `<input name="cacheTtlDays" type="number" min="0" value="${s.cacheTtlDays}">`, "0 disables the docker-commit cache")}
-    ${field("github webhook secret", `<input name="webhookSecret" type="password" autocomplete="new-password" value="${h(s.webhookSecret)}">`, "enables POST /api/webhooks/github")}
-    ${field("discord webhook url", `<input name="discordWebhook" value="${h(s.discordWebhook)}">`)}
-    ${field("ntfy url", `<input name="ntfyUrl" value="${h(s.ntfyUrl)}" placeholder="https://ntfy.sh/my-topic">`)}
-    <label class="check"><input type="checkbox" name="autoAddNewRepos" ${s.autoAddNewRepos ? "checked" : ""}> automatically serve repos newly granted to the GitHub App</label>
+    ${editable.map(input).join("\n    ")}
     <div class="wide row"><button class="btn pri">save</button><button type="button" data-action="test-alert" class="btn">send test alert</button></div>
-  </form>`;
+  </form>
+  <h2>from the environment <span class="dim">· restart to change</span></h2>${table(["variable", "value", "source", ""], fixed, "none")}`;
 }
 
 /** True while the first-run wizard still has something to do and wasn't skipped. */
@@ -527,7 +543,7 @@ export class App {
       }
       if (tab === "jobs") this.data.jobs = await this.api("GET", "/api/jobs?limit=200");
       if (tab === "cache") this.data.cache = await this.api("GET", "/api/cache");
-      if (tab === "settings") this.data.settings = await this.api("GET", "/api/settings");
+      if (tab === "settings") this.data.settings = await this.api("GET", "/api/settings/schema");
     } catch (e) {
       this.flash = (e as Error).message;
     }
@@ -743,6 +759,7 @@ export class App {
         return this.run(() => this.api("POST", "/api/github-app/webhook", { publicUrl: f.publicUrl }), "Webhook URL saved on GitHub.");
       case "settings":
         (document.activeElement as HTMLElement | null)?.blur();
+        for (const d of (this.data.settings ?? []) as Json[]) if (d.type === "secret" && f[d.key] === "") delete f[d.key];
         return this.run(() => this.api("PUT", "/api/settings", f), "Settings saved.");
     }
   }

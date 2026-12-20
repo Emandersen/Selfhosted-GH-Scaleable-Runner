@@ -14,6 +14,7 @@ import { parseGitHubJson, type FetchFn, type GitHub } from "./github.ts";
 import type { LogBus, LogLine } from "./logs.ts";
 import type { Orchestrator } from "./orchestrator.ts";
 import { formatBytes } from "./shared.ts";
+import { SETTINGS } from "./settings-schema.ts";
 import { AUTOSCALE_LABEL, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
 
@@ -29,6 +30,8 @@ export interface ServerDeps {
   tokens: Tokens;
   app: GitHubApp;
   detected: HostPaths | null;
+  /** Env vars that were set when GHAAR started (to label setting sources). */
+  envSet?: Set<string>;
   fetch: FetchFn;
   indexHtml: string;
   appJs: string;
@@ -224,6 +227,21 @@ export function createHandler(d: ServerDeps) {
     const job = store.listJobs(50).find((j) => j.target === t.name && j.finishedAt >= since);
     const state = job ? (job.status === "succeeded" ? "succeeded" : "failed") : runner ? (runner.jobName ? "running" : "assigned") : "waiting";
     return { yaml, state, runner: runner?.name ?? null, job: job ? { id: job.id, status: job.status, jobName: job.jobName } : null };
+  }  /** Every setting with its current value and where that value comes from (secrets that are env-only are masked). */
+  function settingsView() {
+    const s = store.getSettings() as unknown as Record<string, unknown>;
+    const cfg = d.cfg as unknown as Record<string, unknown>;
+    return SETTINGS.filter((def) => !def.internal).map((def) => {
+      const fromEnv = !!d.envSet?.has(def.env);
+      if (def.editable) {
+        const value = def.type === "secret" ? (s[def.key] ? "(set)" : "") : s[def.key];
+        return { ...def, value, source: store.getRaw(def.key) !== null ? "ui" : fromEnv ? "env" : "default" };
+      }
+      const detected = (d.detected as Record<string, string | undefined> | null)?.[def.key];
+      const source = fromEnv ? "env" : detected && detected === cfg[def.key] ? "detected" : "default";
+      const value = def.type === "secret" ? (cfg[def.key] ? "(set)" : "") : cfg[def.key];
+      return { ...def, value, source };
+    });
   }  function sse(req: Request, server: ServerLike, runner: string | null): Response {
     server.timeout(req, 0);
     const enc = new TextEncoder();
@@ -579,7 +597,8 @@ export function createHandler(d: ServerDeps) {
       d.app.disconnect();
       return json({ ok: true });
     }    // ---- settings ----
-    if (path === "/api/settings" && method === "GET") return json(store.getSettings());
+    if (path === "/api/settings" && method === "GET") return json({ ...store.getSettings(), webhookSecret: store.getSettings().webhookSecret ? "(set)" : "" });
+    if (path === "/api/settings/schema" && method === "GET") return json(settingsView());
     if (path === "/api/settings" && method === "PUT") {
       try {
         const s = store.updateSettings(await body<Partial<Settings>>(req));
@@ -629,9 +648,10 @@ export function createHandler(d: ServerDeps) {
   return async function handle(req: Request, server: ServerLike): Promise<Response> {
     const url = new URL(req.url);
     if (url.pathname === "/" || url.pathname === "/index.html") {
-      return new Response(d.indexHtml, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+      return new Response(d.indexHtml, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } });
     }
-    if (url.pathname === "/app.js") return new Response(d.appJs, { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
+    // no-cache: after an upgrade the browser must not keep running the previous UI bundle.
+    if (url.pathname === "/app.js") return new Response(d.appJs, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-cache" } });
     if (url.pathname === "/healthz") return json({ ok: true });
     if (!url.pathname.startsWith("/api/")) return new Response("not found", { status: 404 });
     try {

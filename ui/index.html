@@ -45,6 +45,8 @@
     input, select { background: var(--bg); color: var(--hi); border: 1px solid var(--line2); border-radius: 2px; padding: 3px 6px; font: inherit; width: 100%; }
     input:focus, select:focus { outline: none; border-color: var(--accent); }
     input[type=checkbox] { width: auto; accent-color: var(--accent); }
+    /* Secrets: text inputs masked by CSS. Browsers never autofill saved passwords into these. */
+    input.secret { -webkit-text-security: disc; }
     input:-webkit-autofill, input:-webkit-autofill:focus { -webkit-box-shadow: 0 0 0 100px var(--bg) inset; -webkit-text-fill-color: var(--hi); caret-color: var(--hi); }
     .form { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 16px; padding: 10px; border: 1px solid var(--line); background: var(--panel); }
     .form label { display: block; }

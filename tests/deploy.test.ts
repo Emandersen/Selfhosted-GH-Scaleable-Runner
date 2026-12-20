@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
+import { SETTINGS } from "../src/settings-schema.ts";
 
 // Guards the packaging invariants the orchestrator relies on at runtime.
 const ROOT = join(import.meta.dir, "..");
@@ -58,12 +59,12 @@ describe(".env.example", () => {
     .map((l) => /^#?\s*([A-Z_]+)=/.exec(l)?.[1])
     .filter(Boolean);
 
-  test("documents every variable the app reads", () => {
+  test("documents every non-internal variable in the settings schema, and the schema covers every env var the app reads (#9)", () => {
+    for (const def of SETTINGS.filter((s) => !s.internal)) expect(keys).toContain(def.env);
     const src = read("src/config.ts") + read("src/main.ts");
-    const internal = new Set(["DATA_DIR", "PORT", "DOCKER_BIN", "HOOKS_DIR", "WIPE_IMAGE"]);
-    const used = [...new Set([...src.matchAll(/env\.([A-Z_]+)/g)].map((m) => m[1]!))].filter((k) => !internal.has(k));
+    const used = [...new Set([...src.matchAll(/env\.([A-Z_]+)/g)].map((m) => m[1]!))];
     expect(used.length).toBeGreaterThan(10);
-    for (const k of used) expect(keys).toContain(k);
-    expect(keys).toContain("HOST_PORT");
+    for (const k of used) expect(SETTINGS.map((s) => s.env)).toContain(k);
+    expect(keys).toContain("HOST_PORT"); // compose-only
   });
 });

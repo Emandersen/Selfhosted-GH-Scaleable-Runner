@@ -75,7 +75,15 @@ const cache = {
   ],
   disk: { toolcache: 2048, pkg: 0 },
 };
-const settings = { globalMaxRunners: 4, pollInterval: 3, cacheTtlDays: 7, webhookSecret: "s", discordWebhook: "", ntfyUrl: "" };
+const settings = [
+  { key: "globalMaxRunners", env: "GLOBAL_MAX_RUNNERS", type: "int", min: 1, editable: true, value: 4, source: "default", hint: "cap" },
+  { key: "pollInterval", env: "POLL_INTERVAL", type: "int", min: 1, editable: true, value: 3, source: "env" },
+  { key: "webhookSecret", env: "WEBHOOK_SECRET", type: "secret", editable: true, value: "s", source: "ui" },
+  { key: "ntfyUrl", env: "NTFY_URL", type: "string", editable: true, value: "", source: "default", placeholder: "https://ntfy.sh/x" },
+  { key: "autoAddNewRepos", env: "AUTO_ADD_NEW_REPOS", type: "bool", editable: true, value: false, source: "default" },
+  { key: "hostDataDir", env: "HOST_DATA_DIR", type: "string", editable: false, value: "/srv/data", source: "detected", hint: "detected" },
+  { key: "secretKey", env: "SECRET_KEY", type: "secret", editable: false, value: "", source: "default" },
+];
 
 describe("pure helpers", () => {
   test("ago", () => {
@@ -265,8 +273,19 @@ describe("pure helpers", () => {
     expect(c).toContain("expired");
     expect(c).toContain("left");
     expect(c).toContain(".cache/toolcache");
-    expect(renderSettings(settings)).toContain('name="globalMaxRunners"');
-    expect(renderSettings({ ...settings, autoAddNewRepos: true })).toContain('name="autoAddNewRepos" checked');
+    const st = renderSettings(settings);
+    expect(st).toContain('GLOBAL_MAX_RUNNERS <span class="tag" title="where this value comes from">default</span>');
+    expect(st).toContain('name="globalMaxRunners" type="number" min="1" value="4"');
+    // secrets: never sent to the browser, never a password-type input
+    expect(st).toContain('name="webhookSecret" type="text" class="secret" autocomplete="off" spellcheck="false" value="" placeholder="set — leave blank to keep"');
+    expect(renderSettings([{ ...settings[2], value: "" }])).toContain('placeholder="not set"');
+    expect(st).toContain('placeholder="https://ntfy.sh/x"');
+    expect(st).toContain('name="autoAddNewRepos" > AUTO_ADD_NEW_REPOS');
+    expect(st).toContain(">/srv/data<");
+    expect(st).toContain(">detected<");
+    expect(st).toContain('<span class="dim">unset</span>');
+    expect(renderSettings([{ ...settings[4], value: true }])).toContain('name="autoAddNewRepos" checked');
+    expect(renderSettings([{ key: "x", env: "X", type: "string", editable: false, value: null, source: "default" }])).toContain("unset");
   });
 
   test("parseHash", () => {
@@ -342,7 +361,7 @@ class Harness {
       .on("GET /api/credentials", creds)
       .on("GET /api/jobs?limit=200", jobs)
       .on("GET /api/cache", cache)
-      .on("GET /api/settings", settings)
+      .on("GET /api/settings/schema", settings)
       .on("GET /api/setup", { github: true, targets: 1, verified: true, dismissed: false })
       .on("GET /api/github-app", { configured: false, suggestedBaseUrl: "http://localhost" });
   }
@@ -455,7 +474,7 @@ describe("App", () => {
     (H.app as any).data = {};
     await H.app.show("cache");
     expect(H.q("[data-flash]").textContent).toBe("cache down");
-    H.on("GET /api/settings", () => ({ status: 500, body: { error: "s down" } }));
+    H.on("GET /api/settings/schema", () => ({ status: 500, body: { error: "s down" } }));
     await H.app.show("settings");
     H.app.status = null;
     H.on("GET /api/status", () => ({ status: 500, body: { error: "st" } }));
@@ -619,6 +638,10 @@ describe("App", () => {
     await H.click('[data-tab="settings"]');
     await H.submit('[data-form="settings"]');
     expect(H.last("/api/settings")!.body.globalMaxRunners).toBe("4");
+    expect("webhookSecret" in H.last("/api/settings")!.body).toBe(false); // blank secret = keep
+    (H.q('input[name="webhookSecret"]') as HTMLInputElement).value = "newsecret";
+    await H.submit('[data-form="settings"]');
+    expect(H.last("/api/settings")!.body.webhookSecret).toBe("newsecret");
     expect(H.app.flash).toBe("Settings saved.");
     H.on("POST /api/settings/test-alert", { ok: true, errors: [] });
     await H.click('[data-action="test-alert"]');
@@ -859,8 +882,10 @@ describe("autoStart", () => {
 });
 
 describe("browser autofill", () => {
-  test("secret fields opt out of password-manager autofill (the admin password once landed in the PAT field)", () => {
-    expect(renderTargets([], profiles, [], null, "")).toContain('name="token" type="password" autocomplete="new-password"');
-    expect(renderSettings(settings)).toContain('name="webhookSecret" type="password" autocomplete="new-password"');
+  test("secret fields are CSS-masked text inputs, so Chrome can't autofill the saved admin password into them", () => {
+    for (const html of [renderTargets([], profiles, [], null, ""), renderSettings(settings)]) {
+      expect(html).not.toContain('type="password"');
+      expect(html).toContain('class="secret" autocomplete="off"');
+    }
   });
 });
