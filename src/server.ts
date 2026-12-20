@@ -440,6 +440,20 @@ export function createHandler(d: ServerDeps) {
       return json(job);
     }
 
+    // ---- first-run setup wizard ----
+    if (path === "/api/setup" && method === "GET") {
+      return json({
+        github: d.app.config() !== null || store.listCredentials().length > 0,
+        targets: store.listTargets().length,
+        verified: store.listJobs(500).some((j) => j.status === "succeeded"),
+        dismissed: store.getRaw("setupDismissed") === "true",
+      });
+    }
+    if (path === "/api/setup/dismiss" && method === "POST") {
+      store.setRaw("setupDismissed", "true");
+      return json({ ok: true });
+    }
+
     // ---- GitHub App (manifest flow: create → install → targets synced) ----
     if (path === "/api/github-app" && method === "GET") {
       const cfg = d.app.config();

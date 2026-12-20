@@ -628,3 +628,27 @@ describe("verify setup (#5)", () => {
     expect((await c.j("GET", `/api/targets/${orphan.id}/verify`)).body.yaml).toContain("runs-on: [self-hosted-autoscale]");
   });
 });
+
+describe("setup wizard state (#1)", () => {
+  test("github → targets → verified progress; dismiss persists", async () => {
+    const c = setup();
+    await c.login();
+    const s = async () => (await c.j("GET", "/api/setup")).body;
+    expect(await s()).toEqual({ github: false, targets: 0, verified: false, dismissed: false });
+    const cred = (await c.j("POST", "/api/credentials", { name: "c", token: "ghp_x" })).body;
+    expect((await s()).github).toBe(true);
+    await c.j("POST", "/api/targets", { kind: "repo", name: "o/r", credentialId: cred.id });
+    expect((await s()).targets).toBe(1);
+    c.store.addJob({ target: "o/r", jobName: "x", profile: "universal", runner: "r", startedAt: 1, finishedAt: 2, durationSec: 1, status: "failed", exitCode: 1, log: "" });
+    expect((await s()).verified).toBe(false);
+    c.store.addJob({ target: "o/r", jobName: "x", profile: "universal", runner: "r", startedAt: 1, finishedAt: 2, durationSec: 1, status: "succeeded", exitCode: 0, log: "" });
+    expect((await s()).verified).toBe(true);
+    expect((await c.j("POST", "/api/setup/dismiss", {})).body).toEqual({ ok: true });
+    expect((await s()).dismissed).toBe(true);
+    // a connected GitHub App alone also counts as "github"
+    const c2 = setup();
+    await c2.login();
+    c2.store.setGitHubApp({ id: 1, slug: "s", clientId: "c", pem: "x", htmlUrl: "h" });
+    expect((await c2.j("GET", "/api/setup")).body.github).toBe(true);
+  });
+});

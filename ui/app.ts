@@ -1,7 +1,7 @@
 import { classifyLine, escapeHtml as h, formatBytes, formatDuration, hideBanner } from "../src/shared.ts";
 
 type Json = any;
-export type Tab = "dashboard" | "profiles" | "targets" | "jobs" | "cache" | "settings";
+export type Tab = "setup" | "dashboard" | "profiles" | "targets" | "jobs" | "cache" | "settings";
 const TABS: [Tab, string][] = [
   ["dashboard", "dashboard"],
   ["profiles", "profiles"],
@@ -62,13 +62,14 @@ export function renderAuth(setup: boolean, error = ""): string {
     </form>`;
 }
 
-export function renderShell(tab: Tab, body: string, flash: string, meta = ""): string {
+export function renderShell(tab: Tab, body: string, flash: string, meta = "", setupPending = false): string {
   return `<header class="bar">
       <span class="brand">GHAAR ▸</span>
       <nav class="tabs">${TABS.map(([id, label]) => `<button data-action="tab" data-tab="${id}" class="tab${id === tab ? " on" : ""}">${label}</button>`).join("")}</nav>
       <span class="meta">${meta}<button data-action="logout" class="tab">logout</button></span>
     </header>
     ${flash ? `<div class="flash" data-flash>${h(flash)}</div>` : ""}
+    ${setupPending && tab !== "setup" ? `<div class="flash" data-setup-banner>setup isn't finished — <button data-action="tab" data-tab="setup" class="tab">continue setup</button></div>` : ""}
     <main>${body}</main>`;
 }
 
@@ -334,7 +335,23 @@ export function renderSettings(s: Json): string {
   </form>`;
 }
 
-export function formData(form: HTMLFormElement): Record<string, string | boolean> {
+/** True while the first-run wizard still has something to do and wasn't skipped. */
+export function setupIncomplete(s: Json | null): boolean {
+  return !!s && !s.dismissed && !s.verified;
+}
+
+/** First-run wizard: connect GitHub → choose repositories → verify, reusing the panels from repos & orgs. */
+export function renderSetup(s: Json | null, app: Json | null, targets: Json[], profiles: Json[], picker: Json[] | null, verify: Json | null): string {
+  if (!s) return `<p class="note">loading…</p>`;
+  const step = (n: number, done: boolean, title: string, body: string) =>
+    `<section class="wizard-step"><h2>${done ? '<span class="ok">✔</span>' : `<span class="warn">${n}</span>`} ${title}</h2>${done ? "" : body}</section>`;
+  const verifying = verify && targets.find((t) => t.id === verify.targetId);
+  return `<p class="note">${s.verified ? "setup complete — runners are working." : "three steps to your first job on a GHAAR runner."} <button data-action="setup-dismiss" class="tab">${s.verified ? "close" : "skip setup"}</button></p>
+    ${step(1, true, "admin password", "")}
+    ${step(2, s.github, `connect github${s.github && app?.slug ? ` <span class="dim">· app ${h(app.slug)}</span>` : ""}`, `${renderGitHubApp(app)}<p class="note">prefer a personal access token? add a target on the <button data-action="tab" data-tab="targets" class="tab">repos &amp; orgs</button> tab instead.</p>`)}
+    ${step(3, s.targets > 0, `choose repositories${s.targets ? ` <span class="dim">· ${s.targets} target(s)</span>` : ""}`, !s.github ? `<p class="note">connect github first.</p>` : picker ? renderPicker(picker, profiles) : `<p class="row"><button data-action="app-pick" class="btn pri">choose repositories</button></p>`)}
+    ${step(4, s.verified, "verify", `${targets.map((t) => `<p class="row"><span class="hi">${h(t.name)}</span><button data-action="target-verify" data-id="${t.id}" class="btn">verify</button></p>`).join("")}${verifying ? renderVerify(verifying.name, verify.data) : ""}`)}`;
+}export function formData(form: HTMLFormElement): Record<string, string | boolean> {
   const out: Record<string, string | boolean> = {};
   for (const el of Array.from(form.elements) as HTMLInputElement[]) {
     if (!el.name) continue;
@@ -346,7 +363,7 @@ export function formData(form: HTMLFormElement): Record<string, string | boolean
 /** Parses the post-install redirect hash into a tab + flash message. */
 export function parseHash(hash: string): { tab: Tab; flash: string; pick: boolean } | null {
   const [tab, kind, ...rest] = hash.replace(/^#/, "").split(":");
-  if (!TABS.some(([id]) => id === tab)) return null;
+  if (tab !== "setup" && !TABS.some(([id]) => id === tab)) return null;
   const msg = decodeURIComponent(rest.join(":"));
   const flash =
     kind === "synced"
@@ -411,6 +428,9 @@ export class App {
     if (fromHash) {
       this.tab = fromHash.tab;
       this.flash = fromHash.flash;
+    } else {
+      const setup = await this.api("GET", "/api/setup").catch(() => null);
+      if (setupIncomplete(setup)) this.tab = "setup";
     }
     this.connectLogs();
     this.poll = this.d.setInterval(() => void this.refreshStatus(), 2000);
@@ -464,7 +484,7 @@ export class App {
   }
 
   async refreshStatus(): Promise<void> {
-    if (this.verify && this.tab === "targets") return this.refreshVerify();
+    if (this.verify && (this.tab === "targets" || this.tab === "setup")) return this.refreshVerify();
     if (this.tab !== "dashboard") return;
     try {
       this.status = await this.api("GET", "/api/status");
@@ -477,6 +497,15 @@ export class App {
   async show(tab: Tab): Promise<void> {
     this.tab = tab;
     try {
+      // Advisory (banner/wizard only): never let it break a tab.
+      this.data.setup = await this.api("GET", "/api/setup").catch(() => null);
+      if (tab === "setup") {
+        [this.data.app, this.data.targets, this.data.profiles] = await Promise.all([
+          this.api("GET", "/api/github-app"),
+          this.api("GET", "/api/targets"),
+          this.api("GET", "/api/profiles"),
+        ]);
+      }
       if (tab === "dashboard") this.status = await this.api("GET", "/api/status");
       if (tab === "profiles") this.data.profiles = await this.api("GET", "/api/profiles");
       if (tab === "targets") {
@@ -500,6 +529,7 @@ export class App {
     if (!this.authed) return;
     const now = Date.now();
     const views: Record<Tab, () => string> = {
+      setup: () => renderSetup(this.data.setup ?? null, this.data.app ?? null, this.data.targets ?? [], this.data.profiles ?? [], this.data.picker ?? null, this.verify),
       dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) : ""),
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
@@ -510,7 +540,7 @@ export class App {
     const active = document.activeElement as HTMLInputElement | null;
     // Avoid clobbering a form the operator is typing into during status polls.
     if (active && active.form && this.root.contains(active)) return;
-    this.root.innerHTML = renderShell(this.tab, views[this.tab](), this.flash, this.status ? renderMeta(this.status) : "");
+    this.root.innerHTML = renderShell(this.tab, views[this.tab](), this.flash, this.status ? renderMeta(this.status) : "", setupIncomplete(this.data.setup ?? null));
   }
 
   async run(fn: () => Promise<unknown>, success: string): Promise<void> {
@@ -615,6 +645,9 @@ export class App {
         }, "");
       case "webhook-test":
         return this.run(() => this.api("POST", "/api/github-app/webhook/test", {}), "Asked GitHub to resend the last delivery — refresh in a few seconds.");
+      case "setup-dismiss":
+        await this.api("POST", "/api/setup/dismiss", {});
+        return this.show("dashboard");
       case "app-pick":
         return this.openPicker();
       case "picker-close":
@@ -640,6 +673,8 @@ export class App {
       case "setup":
       case "login":
         try {
+          // Drop focus first: render() deliberately skips re-rendering while a form input is focused.
+          (document.activeElement as HTMLElement | null)?.blur();
           await this.api("POST", `/api/auth/${form.dataset.form}`, { password: f.password });
           await this.boot();
         } catch (err) {

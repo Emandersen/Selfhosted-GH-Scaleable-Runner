@@ -14,6 +14,8 @@ import {
   renderWebhook,
   renderPicker,
   renderVerify,
+  renderSetup,
+  setupIncomplete,
   renderMeta,
   parseHash,
   renderProfiles,
@@ -338,6 +340,7 @@ class Harness {
       .on("GET /api/jobs?limit=200", jobs)
       .on("GET /api/cache", cache)
       .on("GET /api/settings", settings)
+      .on("GET /api/setup", { github: true, targets: 1, verified: true, dismissed: false })
       .on("GET /api/github-app", { configured: false, suggestedBaseUrl: "http://localhost" });
   }
   q(sel: string) {
@@ -377,6 +380,7 @@ describe("App", () => {
     await H.submit('[data-form="setup"]');
     expect(H.q("[data-error]").textContent).toBe("too short");
     (H.q('input[name="password"]') as HTMLInputElement).value = "good-pass";
+    (H.q('input[name="password"]') as HTMLInputElement).focus(); // as in a real browser after typing
     await H.submit('[data-form="setup"]');
     expect(H.app.authed).toBe(true);
     expect(H.q("[data-capacity]")).toBeTruthy();
@@ -743,6 +747,58 @@ describe("App", () => {
     expect(renderVerify("t", null)).toContain("loading");
     expect(renderVerify("t", { yaml: "", state: "failed", runner: null, job: { id: 7 } })).toContain("job failed — see history #7");
     expect(renderVerify("t", { yaml: "", state: "failed", runner: null, job: null })).toContain("✖ job failed</li>");
+  });  test("first-run wizard: opens on boot when incomplete, walks the steps, banner elsewhere, skip (#1)", async () => {
+    let setupState: any = { github: false, targets: 0, verified: false, dismissed: false };
+    H.authed()
+      .on("GET /api/setup", () => ({ body: setupState }))
+      .on("GET /api/targets", () => ({ body: setupState.targets ? targets : [] }))
+      .on("GET /api/github-app/available", [{ installationId: 2, account: "me", type: "User", entries: [{ kind: "repo", name: "me/b", installationId: 2, targetId: null, enabled: null }] }])
+      .on("POST /api/setup/dismiss", () => ((setupState = { ...setupState, dismissed: true }), { body: { ok: true } }))
+      .on("GET /api/targets/1/verify", { yaml: "y", state: "waiting", runner: null, job: null });
+    await H.app.boot();
+    expect(H.app.tab).toBe("setup");
+    const page = () => H.q("main")!.innerHTML;
+    expect(page()).toContain('<span class="ok">✔</span> admin password');
+    expect(page()).toContain('data-form="github-app"'); // step 2 open: connect form
+    expect(page()).toContain("prefer a personal access token");
+    expect(page()).toContain("connect github first.");
+    expect(page()).not.toContain('data-action="app-pick"');
+    // github connected → step 3 offers the picker
+    setupState = { ...setupState, github: true };
+    H.on("GET /api/github-app", { configured: true, slug: "ghaar-x", htmlUrl: "", installUrl: "", settingsUrl: "", error: null, installations: [], webhook: null });
+    await H.app.show("setup");
+    expect(page()).toContain("app ghaar-x");
+    await H.click('[data-action="app-pick"]');
+    expect(H.q('[data-form="pick"]')).toBeTruthy();
+    // targets added → step 4 offers verify per target
+    setupState = { ...setupState, targets: 2 };
+    (H.app as any).data.picker = null;
+    await H.app.show("setup");
+    expect(page()).toContain("2 target(s)");
+    await H.click('[data-action="target-verify"][data-id="1"]');
+    expect(H.q("[data-verify]")).toBeTruthy();
+    H.intervals[0]!(); // verify polling also runs on the setup tab
+    await settle();
+    expect(H.calls.filter((x) => x.path.startsWith("/api/targets/1/verify")).length).toBeGreaterThanOrEqual(2);
+    // banner on other tabs while incomplete
+    await H.click('[data-tab="jobs"]');
+    expect(H.q("[data-setup-banner]")).toBeTruthy();
+    await H.click('[data-setup-banner] [data-tab="setup"]');
+    expect(H.app.tab).toBe("setup");
+    // skip
+    await H.click('[data-action="setup-dismiss"]');
+    expect(H.app.tab).toBe("dashboard");
+    expect(H.q("[data-setup-banner]")).toBeNull();
+    // complete state text; loading state
+    expect(renderSetup({ github: true, targets: 1, verified: true, dismissed: false }, null, [], [], null, null)).toContain("setup complete");
+    expect(renderSetup(null, null, [], [], null, null)).toContain("loading");
+    expect(setupIncomplete(null)).toBe(false);
+  });
+
+  test("boot goes to the dashboard when setup is done, dismissed or unavailable", async () => {
+    H.authed().on("GET /api/setup", () => ({ status: 500, body: {} }));
+    await H.app.boot();
+    expect(H.app.tab).toBe("dashboard");
   });  test("unknown action and unknown form are ignored", async () => {
     H.authed();
     await H.app.boot();
