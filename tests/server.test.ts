@@ -346,6 +346,16 @@ describe("server", () => {
     expect((await send(other, sign(other))).body).toEqual({ dispatching: false });
     const noRepo = JSON.stringify({ action: "queued", workflow_job: { id: 1, run_id: 1, name: "x", labels: ["self-hosted-autoscale"] } });
     expect((await send(noRepo, sign(noRepo))).body).toEqual({ ignored: true });
+    // completed jobs feed the flaky detector (#41)
+    const done = (attempt: number, conclusion: string | null, extra = {}) => JSON.stringify({ action: "completed", workflow_job: { id: 1, run_id: 1, name: "test", labels: [], head_sha: "abcdef1234", workflow_name: "CI", run_attempt: attempt, conclusion, ...extra }, repository: { full_name: "acme/app" } });
+    expect((await send(done(1, null), sign(done(1, null)))).body).toEqual({ ignored: true }); // in progress
+    expect((await send(done(1, "failure"), sign(done(1, "failure")))).body).toEqual({ recorded: true, flaky: false });
+    expect((await send(done(2, "success"), sign(done(2, "success")))).body).toEqual({ recorded: true, flaky: true });
+    expect(c.logs.recent().at(-1)!.line).toContain("flaky: acme/app › CI › test failed and passed on abcdef1");
+    const bare = done(3, "success", { workflow_name: undefined, run_attempt: undefined });
+    expect((await send(bare, sign(bare))).body).toEqual({ recorded: true, flaky: false });
+    await c.login();
+    expect((await c.j("GET", "/api/flaky")).body).toMatchObject([{ repo: "acme/app", workflow: "CI", job: "test", commits: 1, lastSha: "abcdef1234" }]);
   });
 
   test("unexpected errors become 500", async () => {

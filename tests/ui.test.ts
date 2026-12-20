@@ -10,6 +10,7 @@ import {
   renderDashboard,
   renderJobs,
   renderUsage,
+  renderFlaky,
   renderLogLines,
   renderGitHubApp,
   renderWebhook,
@@ -281,6 +282,12 @@ describe("pure helpers", () => {
 
   test("renderJobs / renderCache / renderSettings", () => {
     expect(renderUsage(null)).toBe("");
+    expect(renderFlaky(null)).toBe("");
+    expect(renderFlaky([])).toContain("needs the GitHub webhook");
+    const fl = renderFlaky([{ repo: "o/r", workflow: "CI", job: "<t>", commits: 2, lastAt: 0, lastSha: "abcdef1234" }]);
+    expect(fl).toContain("&lt;t&gt;");
+    expect(fl).toContain("abcdef1 · ");
+    expect(fl).toContain('<td class="r warn">2</td>');
     const u = renderUsage({ days: 30, pricePerMinute: 0.008, totals: [{ target: "o/<r>", jobs: 3, minutes: 12.5, hostedCost: 0.1 }], total: { jobs: 3, minutes: 12.5, hostedCost: 0.1 } });
     expect(u).toContain("usage · last 30 days");
     expect(u).toContain('href="/api/usage.csv?days=30"');
@@ -386,6 +393,7 @@ class Harness {
       .on("GET /api/targets", targets)
       .on("GET /api/credentials", creds)
       .on("GET /api/jobs?limit=200", jobs)
+      .on("GET /api/flaky", [])
       .on("GET /api/usage?days=30", { days: 30, pricePerMinute: 0.008, totals: [{ target: "o/r", jobs: 3, minutes: 12.5, hostedCost: 0.1 }], total: { jobs: 3, minutes: 12.5, hostedCost: 0.1 }, rows: [] })
       .on("GET /api/cache", cache)
       .on("GET /api/settings/schema", settings)

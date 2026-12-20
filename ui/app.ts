@@ -293,6 +293,16 @@ export function renderVerify(name: string, v: Json | null): string {
 
 const STATUS_CLASS: Record<string, string> = { succeeded: "ok", failed: "err", timeout: "warn", cancelled: "dim", infra: "warn" };
 
+/** Flaky jobs (#41): failed and passed on the same commit. Needs workflow_job webhooks. */
+export function renderFlaky(rows: Json[] | null): string {
+  if (!rows) return "";
+  const body = rows
+    .map((f) => `<tr><td class="hi">${h(f.repo)}</td><td>${h(f.workflow)}</td><td>${h(f.job)}</td><td class="r warn">${f.commits}</td><td class="dim">${h(String(f.lastSha).slice(0, 7))} · ${new Date(f.lastAt).toLocaleString()}</td></tr>`)
+    .join("");
+  return `<h2>flaky jobs <span class="dim">· failed and passed on the same commit, last 90 days (from webhooks)</span></h2>
+    ${table(["repo", "workflow", "job", ">commits", "last"], body, "none seen — needs the GitHub webhook (workflow_job events)")}`;
+}
+
 /** Usage report (#43): runner-minutes per target and the GitHub-hosted equivalent. */
 export function renderUsage(u: Json | null): string {
   if (!u) return "";
@@ -564,7 +574,7 @@ export class App {
           this.api("GET", "/api/github-app"),
         ]);
       }
-      if (tab === "jobs") [this.data.jobs, this.data.usage] = await Promise.all([this.api("GET", "/api/jobs?limit=200"), this.api("GET", "/api/usage?days=30")]);
+      if (tab === "jobs") [this.data.jobs, this.data.usage, this.data.flaky] = await Promise.all([this.api("GET", "/api/jobs?limit=200"), this.api("GET", "/api/usage?days=30"), this.api("GET", "/api/flaky")]);
       if (tab === "cache") this.data.cache = await this.api("GET", "/api/cache");
       if (tab === "settings") this.data.settings = await this.api("GET", "/api/settings/schema");
     } catch (e) {
@@ -581,7 +591,7 @@ export class App {
       dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) : ""),
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
-      jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderUsage(this.data.usage ?? null),
+      jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderFlaky(this.data.flaky ?? null) + renderUsage(this.data.usage ?? null),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
       settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
     };

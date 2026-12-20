@@ -328,10 +328,27 @@ export function createHandler(d: ServerDeps) {
     if (event !== "workflow_job") return json({ ignored: true });
     const ev = parseGitHubJson(raw) as {
       action: string;
-      workflow_job?: { id: number; run_id: number; name: string; labels: string[]; created_at?: string; head_branch?: string | null };
+      workflow_job?: {
+        id: number;
+        run_id: number;
+        name: string;
+        labels: string[];
+        created_at?: string;
+        head_branch?: string | null;
+        head_sha?: string;
+        workflow_name?: string;
+        run_attempt?: number;
+        conclusion?: string | null;
+      };
       repository?: { full_name: string };
     };
     const wj = ev.workflow_job;
+    if (ev.action === "completed" && wj?.head_sha && wj.conclusion && ev.repository) {
+      const o = { repo: ev.repository.full_name, workflow: wj.workflow_name ?? "", job: wj.name, sha: wj.head_sha, attempt: wj.run_attempt ?? 1, conclusion: wj.conclusion };
+      const flaky = store.recordOutcome(o);
+      if (flaky) d.logs.publish("orchestrator", `[ghaar] flaky: ${o.repo} › ${o.workflow} › ${o.job} failed and passed on ${o.sha.slice(0, 7)}`);
+      return json({ recorded: true, flaky });
+    }
     if (ev.action !== "queued" || !wj || !ev.repository) return json({ ignored: true });
     const job = { id: wj.id, runId: wj.run_id, name: wj.name, repo: ev.repository.full_name, labels: wj.labels, ...(wj.head_branch ? { branch: wj.head_branch } : {}), ...(wj.created_at ? { createdAt: Date.parse(wj.created_at) } : {}) };
     // Respond right away (GitHub times out after 10s); dispatch continues in the background.
@@ -510,6 +527,7 @@ export function createHandler(d: ServerDeps) {
       if (path === "/api/usage") return json(summarize(rows, price, days));
       return new Response(usageCsv(rows, price), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="ghaar-usage-${days}d.csv"` } });
     }
+    if (path === "/api/flaky" && method === "GET") return json(store.listFlaky());
     if (path === "/api/audit" && method === "GET") return json(store.listAudit(intField(url.searchParams.get("limit"), "limit", 1, 200)));
     if (path === "/api/doctor" && method === "GET") {
       return json(await runDoctor({ cfg: d.cfg, exec: d.exec, fetch: d.fetch, detected: d.detected }));

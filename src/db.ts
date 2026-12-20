@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS audit (
 CREATE TABLE IF NOT EXISTS usage (
   day TEXT NOT NULL, target TEXT NOT NULL, profile TEXT NOT NULL, jobs INTEGER NOT NULL, seconds INTEGER NOT NULL,
   PRIMARY KEY (day, target, profile));
+CREATE TABLE IF NOT EXISTS outcomes (
+  repo TEXT NOT NULL, workflow TEXT NOT NULL, job TEXT NOT NULL, sha TEXT NOT NULL, attempt INTEGER NOT NULL,
+  conclusion TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, workflow, job, sha, attempt));
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, job_name TEXT NOT NULL, profile TEXT NOT NULL,
   runner TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, duration_sec INTEGER NOT NULL,
@@ -101,6 +104,29 @@ function toJob(r: Row): JobRecord {
 
 export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits" | "isolated"> & { limits?: ResourceLimits; isolated?: boolean };
 export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches" | "dailyMinutes"> & Partial<Pick<Target, "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches" | "dailyMinutes">>;
+
+export interface Outcome {
+  repo: string;
+  workflow: string;
+  job: string;
+  sha: string;
+  attempt: number;
+  conclusion: string;
+}
+
+export interface FlakyJob {
+  repo: string;
+  workflow: string;
+  job: string;
+  /** Commits on which the job both failed and passed (last 90 days). */
+  commits: number;
+  lastAt: number;
+  lastSha: string;
+}
+
+/** Only pass/fail say anything about flakiness (cancelled/skipped don't). */
+const FLAKY_CONCLUSIONS = ["success", "failure"];
+const OUTCOME_TTL_MS = 90 * 24 * 3600 * 1000;
 
 export interface UsageRow {
   day: string;
@@ -394,6 +420,36 @@ export class Store {
 
   listAudit(limit = 200): AuditEntry[] {
     return this.db.query("SELECT * FROM audit ORDER BY id DESC LIMIT ?").all(limit) as AuditEntry[];
+  }
+
+  // ---- flaky jobs (#41) ----
+  /**
+   * Records a completed job attempt (from workflow_job webhooks). Returns true when this outcome makes the job
+   * flaky for that commit: it both failed and succeeded on the same sha.
+   */
+  recordOutcome(o: Outcome): boolean {
+    if (!FLAKY_CONCLUSIONS.includes(o.conclusion)) return false;
+    this.db
+      .query("INSERT OR REPLACE INTO outcomes (repo, workflow, job, sha, attempt, conclusion, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(o.repo, o.workflow, o.job, o.sha, o.attempt, o.conclusion, this.now());
+    this.db.query("DELETE FROM outcomes WHERE at < ?").run(this.now() - OUTCOME_TTL_MS);
+    const r = this.db
+      .query("SELECT COUNT(DISTINCT conclusion) AS n FROM outcomes WHERE repo = ? AND workflow = ? AND job = ? AND sha = ?")
+      .get(o.repo, o.workflow, o.job, o.sha) as Row;
+    return r.n > 1;
+  }
+
+  /** Jobs that failed and passed on the same commit, most flaky first. */
+  listFlaky(): FlakyJob[] {
+    return this.db
+      .query(
+        // SQLite: with a single MAX(), the bare `sha` comes from the row holding that max (the latest flake).
+        `SELECT repo, workflow, job, COUNT(*) AS commits, MAX(last) AS lastAt, sha AS lastSha FROM (
+           SELECT repo, workflow, job, sha, MAX(at) AS last FROM outcomes GROUP BY repo, workflow, job, sha
+           HAVING SUM(conclusion = 'failure') > 0 AND SUM(conclusion = 'success') > 0)
+         GROUP BY repo, workflow, job ORDER BY commits DESC, lastAt DESC`,
+      )
+      .all() as FlakyJob[];
   }
 
   // ---- jobs ----
