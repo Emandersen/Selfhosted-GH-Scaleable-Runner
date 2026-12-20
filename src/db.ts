@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { SETTINGS, storedValue } from "./settings-schema.ts";
 import { decrypt, encrypt, randomId } from "./crypto.ts";
 import type { AppConfig } from "./github-app.ts";
+import type { StepTiming } from "./steps.ts";
 import { DEFAULT_PRIORITY_BRANCHES, type Credential, type ForkPolicy, type JobRecord, type JobStatus, type Profile, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 
 const SCHEMA = `
@@ -30,6 +31,9 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE TABLE IF NOT EXISTS outcomes (
   repo TEXT NOT NULL, workflow TEXT NOT NULL, job TEXT NOT NULL, sha TEXT NOT NULL, attempt INTEGER NOT NULL,
   conclusion TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, workflow, job, sha, attempt));
+CREATE TABLE IF NOT EXISTS step_timings (
+  repo TEXT NOT NULL, workflow TEXT NOT NULL, job TEXT NOT NULL, step TEXT NOT NULL, seconds REAL NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS step_timings_at ON step_timings (at);
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, job_name TEXT NOT NULL, profile TEXT NOT NULL,
   runner TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, duration_sec INTEGER NOT NULL,
@@ -130,6 +134,8 @@ export interface FlakyJob {
 /** Only pass/fail say anything about flakiness (cancelled/skipped don't). */
 const FLAKY_CONCLUSIONS = ["success", "failure"];
 const OUTCOME_TTL_MS = 90 * 24 * 3600 * 1000;
+/** One recent week plus a four-week baseline (#40). */
+const STEP_TTL_MS = 35 * 24 * 3600 * 1000;
 
 export interface ApiToken {
   id: number;
@@ -490,6 +496,17 @@ export class Store {
          GROUP BY repo, workflow, job ORDER BY commits DESC, lastAt DESC`,
       )
       .all() as FlakyJob[];
+  }
+
+  // ---- step timings (#40) ----
+  recordSteps(key: { repo: string; workflow: string; job: string }, steps: { name: string; seconds: number }[]): void {
+    const q = this.db.query("INSERT INTO step_timings (repo, workflow, job, step, seconds, at) VALUES (?, ?, ?, ?, ?, ?)");
+    for (const s of steps) q.run(key.repo, key.workflow, key.job, s.name, s.seconds, this.now());
+    this.db.query("DELETE FROM step_timings WHERE at < ?").run(this.now() - STEP_TTL_MS);
+  }
+
+  listStepTimings(since: number): StepTiming[] {
+    return this.db.query("SELECT repo, workflow, job, step, seconds, at FROM step_timings WHERE at >= ?").all(since) as StepTiming[];
   }
 
   // ---- jobs ----

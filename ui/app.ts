@@ -304,6 +304,16 @@ export function renderFlaky(rows: Json[] | null): string {
     ${table(["repo", "workflow", "job", ">commits", "last"], body, "none seen — needs the GitHub webhook (workflow_job events)")}`;
 }
 
+/** Steps that got slower (#40): last week's median vs the four weeks before. Needs workflow_job webhooks. */
+export function renderSlowSteps(rows: Json[] | null): string {
+  if (!rows) return "";
+  const body = rows
+    .map((s) => `<tr><td class="hi">${h(s.repo)}</td><td>${h(s.workflow)} › ${h(s.job)}</td><td>${h(s.step)}</td><td class="r">${formatDuration(Math.round(s.baseline))} → <span class="warn">${formatDuration(Math.round(s.recent))}</span></td><td class="r warn">+${Math.round(s.change * 100)}%</td></tr>`)
+    .join("");
+  return `<h2>slower steps <span class="dim">· last 7 days vs the 4 weeks before, ≥30% and ≥10s slower (from webhooks)</span></h2>
+    ${table(["repo", "job", "step", ">median", ">change"], body, "no slowdowns")}`;
+}
+
 /** Usage report (#43): runner-minutes per target and the GitHub-hosted equivalent. */
 export function renderUsage(u: Json | null): string {
   if (!u) return "";
@@ -607,7 +617,7 @@ export class App {
           this.api("GET", "/api/github-app"),
         ]);
       }
-      if (tab === "jobs") [this.data.jobs, this.data.usage, this.data.flaky] = await Promise.all([this.api("GET", "/api/jobs?limit=200"), this.api("GET", "/api/usage?days=30"), this.api("GET", "/api/flaky")]);
+      if (tab === "jobs") [this.data.jobs, this.data.usage, this.data.flaky, this.data.slow] = await Promise.all([this.api("GET", "/api/jobs?limit=200"), this.api("GET", "/api/usage?days=30"), this.api("GET", "/api/flaky"), this.api("GET", "/api/slow-steps")]);
       if (tab === "cache") this.data.cache = await this.api("GET", "/api/cache");
       if (tab === "settings") [this.data.settings, this.data.tokens] = await Promise.all([this.api("GET", "/api/settings/schema"), this.api("GET", "/api/tokens")]);
     } catch (e) {
@@ -624,7 +634,7 @@ export class App {
       dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) : ""),
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
-      jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderFlaky(this.data.flaky ?? null) + renderUsage(this.data.usage ?? null),
+      jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderFlaky(this.data.flaky ?? null) + renderSlowSteps(this.data.slow ?? null) + renderUsage(this.data.usage ?? null),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
       settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderConfigIO(this.data.configResult ?? null, this.configText) + renderTokens(this.data.tokens ?? [], this.newToken) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
     };

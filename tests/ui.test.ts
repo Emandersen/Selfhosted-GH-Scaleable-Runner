@@ -11,6 +11,7 @@ import {
   renderJobs,
   renderUsage,
   renderFlaky,
+  renderSlowSteps,
   renderConfigIO,
   renderTokens,
   renderLogLines,
@@ -285,6 +286,12 @@ describe("pure helpers", () => {
   test("renderJobs / renderCache / renderSettings", () => {
     expect(renderUsage(null)).toBe("");
     expect(renderFlaky(null)).toBe("");
+    expect(renderSlowSteps(null)).toBe("");
+    expect(renderSlowSteps([])).toContain("no slowdowns");
+    const sl = renderSlowSteps([{ repo: "o/r", workflow: "CI", job: "build", step: "Run npm ci", recent: 84.4, baseline: 60, change: 0.41, samples: 5 }]);
+    expect(sl).toContain("CI › build");
+    expect(sl).toContain('1m 0s → <span class="warn">1m 24s</span>');
+    expect(sl).toContain("+41%");
     expect(renderFlaky([])).toContain("needs the GitHub webhook");
     const fl = renderFlaky([{ repo: "o/r", workflow: "CI", job: "<t>", commits: 2, lastAt: 0, lastSha: "abcdef1234" }]);
     expect(fl).toContain("&lt;t&gt;");
@@ -397,6 +404,7 @@ class Harness {
       .on("GET /api/credentials", creds)
       .on("GET /api/jobs?limit=200", jobs)
       .on("GET /api/flaky", [])
+      .on("GET /api/slow-steps", [])
       .on("GET /api/usage?days=30", { days: 30, pricePerMinute: 0.008, totals: [{ target: "o/r", jobs: 3, minutes: 12.5, hostedCost: 0.1 }], total: { jobs: 3, minutes: 12.5, hostedCost: 0.1 }, rows: [] })
       .on("GET /api/cache", cache)
       .on("GET /api/settings/schema", settings)

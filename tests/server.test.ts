@@ -357,6 +357,11 @@ describe("server", () => {
     expect((await send(bare, sign(bare))).body).toEqual({ recorded: true, flaky: false });
     await c.login();
     expect((await c.j("GET", "/api/flaky")).body).toMatchObject([{ repo: "acme/app", workflow: "CI", job: "test", commits: 1, lastSha: "abcdef1234" }]);
+    // ...and step timings (#40)
+    const steps = done(4, "success", { steps: [{ name: "npm ci", conclusion: "success", started_at: "2026-12-20T10:00:00Z", completed_at: "2026-12-20T10:00:30Z" }] });
+    await send(steps, sign(steps));
+    expect(c.store.listStepTimings(0)).toMatchObject([{ repo: "acme/app", workflow: "CI", job: "test", step: "npm ci", seconds: 30 }]);
+    expect((await c.j("GET", "/api/slow-steps")).body).toEqual([]);
   });
 
   test("unexpected errors become 500", async () => {

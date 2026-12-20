@@ -18,6 +18,7 @@ import { ConfigError, exportConfig, importConfig } from "./config-file.ts";
 import type { Maintenance } from "./maintenance.ts";
 import { badgeState, badgeSvg, Metrics } from "./metrics.ts";
 import { summarize, usageCsv } from "./usage.ts";
+import { BASELINE_DAYS, RECENT_DAYS, slowdowns, stepDurations, type WebhookStep } from "./steps.ts";
 import { SETTINGS } from "./settings-schema.ts";
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
@@ -342,6 +343,7 @@ export function createHandler(d: ServerDeps) {
         workflow_name?: string;
         run_attempt?: number;
         conclusion?: string | null;
+        steps?: WebhookStep[];
       };
       repository?: { full_name: string };
     };
@@ -349,6 +351,7 @@ export function createHandler(d: ServerDeps) {
     if (ev.action === "completed" && wj?.head_sha && wj.conclusion && ev.repository) {
       const o = { repo: ev.repository.full_name, workflow: wj.workflow_name ?? "", job: wj.name, sha: wj.head_sha, attempt: wj.run_attempt ?? 1, conclusion: wj.conclusion };
       const flaky = store.recordOutcome(o);
+      store.recordSteps(o, stepDurations(wj.steps));
       if (flaky) d.logs.publish("orchestrator", `[ghaar] flaky: ${o.repo} › ${o.workflow} › ${o.job} failed and passed on ${o.sha.slice(0, 7)}`);
       return json({ recorded: true, flaky });
     }
@@ -585,6 +588,10 @@ export function createHandler(d: ServerDeps) {
         if (e instanceof ConfigError) throw new HttpError(400, e.message);
         throw e;
       }
+    }
+    if (path === "/api/slow-steps" && method === "GET") {
+      const now = Date.now();
+      return json(slowdowns(store.listStepTimings(now - (RECENT_DAYS + BASELINE_DAYS) * 86_400_000), now));
     }
     if (path === "/api/flaky" && method === "GET") return json(store.listFlaky());
     if (path === "/api/audit" && method === "GET") return json(store.listAudit(intField(url.searchParams.get("limit"), "limit", 1, 200)));
