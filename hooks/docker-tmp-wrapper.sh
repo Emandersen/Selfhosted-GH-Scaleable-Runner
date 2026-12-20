@@ -70,7 +70,12 @@ while [ $i -lt ${#args[@]} ]; do
     --mount) i=$((i + 1)); out+=("$a" "$(map_mount "${args[$i]}")") ;;
     --mount=*) out+=("--mount=$(map_mount "${a#*=}")") ;;
     --) out+=("${args[@]:$i}"); break ;;
-    -*) out+=("$a") ;;
+    --*=*) out+=("$a") ;;
+    # Boolean flags (alone or bundled like -it); everything else takes a value, which must not be
+    # mistaken for the image name (the runner passes --name/--label/--workdir before its -v mounts).
+    --rm|--detach|--interactive|--tty|--init|--privileged|--publish-all|--read-only|--no-healthcheck|--oom-kill-disable|--quiet|--sig-proxy|--disable-content-trust|--help) out+=("$a") ;;
+    -[ditP]|-[ditP][ditP]|-[ditP][ditP][ditP]) out+=("$a") ;;
+    -*) i=$((i + 1)); out+=("$a" "${args[$i]}") ;;
     *) out+=("${args[@]:$i}"); break ;; # image: everything after belongs to the container command
   esac
   i=$((i + 1))

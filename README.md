@@ -49,7 +49,19 @@ Each runner can use the host's Docker daemon. Two hooks keep it contained:
 - **`hooks/docker-tmp-wrapper.sh`** is mounted over `/usr/local/bin/docker` inside the runner. It rewrites bind-mount sources such as `-v /tmp:…`, `--volume`, and `--mount source=/tmp…` to the runner's real host paths. That way, sibling containers see the runner's isolated `/tmp` without any workflow changes. It also adds `--label ghaar.parent=ghaar-<id>` to every `docker run` and `docker create`, so leftover siblings get reaped.
 - **`hooks/cleanup-tmp.sh`** runs as `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` and wipes `/tmp`. It skips the busy nested mountpoint, retries with `sudo -n` when needed, and always exits 0.
 
-### Caching
+### Compatibility
+
+Checked against real GitHub with [`ghaar-compat.yml`](.github/workflows/ghaar-compat.yml); run it yourself from the Actions tab.
+
+| Feature | Status | Notes |
+|---|---|---|
+| Plain steps, `actions/checkout` | ✅ | |
+| `container:` jobs (incl. Alpine images) | ✅ | runner workspace, externals and tool cache are path-mapped for the sibling container |
+| `services:` with health checks | ✅ | runners use host networking, so `localhost:<port>` works as on GitHub-hosted runners |
+| `docker run -v /tmp:…` / `-v $PWD:…` in steps | ✅ | `/tmp` is the runner's isolated tmp, shared with siblings |
+| Docker container actions (`uses: docker://…`) | ✅ | |
+
+Caveats: two jobs that publish the **same host port** at the same time conflict, as on any single-host self-hosted runner. Isolated profiles have no Docker access at all, so container jobs and services don't work there.### Caching
 
 | Layer | What | Where |
 |---|---|---|

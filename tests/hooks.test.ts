@@ -220,7 +220,26 @@ describe("docker-tmp-wrapper.sh", () => {
     ]);
   });
 
-  test("named volumes, non-matching and prefix-lookalike paths are untouched", async () => {
+  test("valued options before the mounts (the runner's container-job create) are not mistaken for the image (#6)", async () => {
+    const map = "/workspace/actions-runner=/h/runner;/tmp=/h/tmp;/opt/hostedtoolcache=/h/tc";
+    expect(
+      await run(
+        ["create", "--name", "abc_node22alpine", "--label", "211f8e", "--workdir", "/__w/r/r", "--network", "github_network_1", "-e", "HOME=/github/home",
+          "-v", "/workspace/actions-runner/externals:/__e", "-v", "/opt/hostedtoolcache:/__t", "--entrypoint", "tail", "node:22-alpine", "-f", "/dev/null"],
+        { GHAAR_PATH_MAP: map },
+      ),
+    ).toEqual([
+      "create", "--name", "abc_node22alpine", "--label", "211f8e", "--workdir", "/__w/r/r", "--network", "github_network_1", "-e", "HOME=/github/home",
+      "-v", "/h/runner/externals:/__e", "-v", "/h/tc:/__t", "--entrypoint", "tail", "node:22-alpine", "-f", "/dev/null",
+    ]);
+  });
+
+  test("boolean flags (long, short and bundled) don't swallow the next argument", async () => {
+    expect(await run(["run", "-it", "--rm", "-d", "--init", "--privileged", "-v", "/tmp:/x", "img", "-v", "/tmp:/y"])).toEqual([
+      "run", "-it", "--rm", "-d", "--init", "--privileged", "-v", "/host/t:/x", "img", "-v", "/tmp:/y",
+    ]);
+    expect(await run(["run", "-dit", "--name=n", "-v", "/tmp:/x", "img"])).toEqual(["run", "-dit", "--name=n", "-v", "/host/t:/x", "img"]);
+  });  test("named volumes, non-matching and prefix-lookalike paths are untouched", async () => {
     expect(await run(["create", "-v", "vol:/x", "-v", "/tmpfoo:/y", "-v", "/srv:/z", "--rm", "img"])).toEqual([
       "create", "-v", "vol:/x", "-v", "/tmpfoo:/y", "-v", "/srv:/z", "--rm", "img",
     ]);

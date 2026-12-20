@@ -314,3 +314,16 @@ describe("isolated profile (#12)", () => {
     expect(iso).toContain("cleanup-tmp.sh");
   });
 });
+
+describe("compatibility defaults (#6)", () => {
+  const spec = { name: "ghaar-x", kind: "active" as const, profileId: 1, image: "img", entrypoint: "", extraFlags: "", hostTmp: "/t", hostRunnerDir: "/r", hostDataDir: "/d" };
+  test("non-isolated runners use host networking so services are reachable on localhost; isolated ones don't", () => {
+    expect(buildRunArgs(spec).join(" ")).toContain("--network host");
+    expect(buildRunArgs({ ...spec, isolated: true }).join(" ")).not.toContain("--network");
+  });
+  test("the tool cache is path-mapped for container jobs (-v /opt/hostedtoolcache:/__t)", () => {
+    const env = (a: string[]) => a[a.findIndex((x) => x.startsWith("GHAAR_PATH_MAP="))]!;
+    expect(env(buildRunArgs(spec))).toBe("GHAAR_PATH_MAP=/workspace/actions-runner=/r;/tmp=/t;/opt/hostedtoolcache=/d/.cache/toolcache");
+    expect(env(buildRunArgs({ ...spec, isolated: true }))).toBe("GHAAR_PATH_MAP=/workspace/actions-runner=/r;/tmp=/t");
+  });
+});

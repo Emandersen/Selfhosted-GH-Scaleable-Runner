@@ -41,6 +41,7 @@ export function buildRunArgs(s: RunnerSpec): string[] {
   const pathMap = [
     `${CONTAINER_RUNNER_DIR}=${s.hostRunnerDir}`,
     `/tmp=${s.hostTmp}`,
+    ...(s.isolated ? [] : [`/opt/hostedtoolcache=${cache}/toolcache`]),
   ].join(";");
   const env: Record<string, string> = {
     RUNNER_HOST_TMP: s.hostTmp,
@@ -83,6 +84,8 @@ export function buildRunArgs(s: RunnerSpec): string[] {
     ...volumes.flatMap((v) => ["-v", v]),
     ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
     ...limitFlags(s.limits),
+    // Like GitHub-hosted runners, steps reach published service/sibling ports on localhost.
+    ...(s.isolated ? [] : ["--network", "host"]),
     ...shellSplit(s.extraFlags),
     "--entrypoint",
     "/bin/bash",
