@@ -105,7 +105,8 @@ export class GitHub {
     }
     if (res.status === 401) throw new GitHubAuthError(`GitHub rejected the token for ${path}`);
     if (!res.ok) throw new GitHubError(`GitHub ${res.status} for ${path}: ${(await res.text()).slice(0, 200)}`, res.status);
-    const body = res.status === 204 ? null : parseGitHubJson(await res.text());
+    const text = res.status === 204 ? "" : await res.text();
+    const body = text ? parseGitHubJson(text) : null; // e.g. 201 with an empty body (job rerun)
     const etag = res.headers.get("etag");
     if (get && etag) {
       this.etags.delete(path);
@@ -172,6 +173,26 @@ export class GitHub {
   /** Whether a run is a pull request from a fork (webhook payloads don't say; one lookup). */
   async runIsFork(token: string, repo: string, runId: number): Promise<boolean> {
     return isForkRun(await this.request<WorkflowRun>(token, `/repos/${repo}/actions/runs/${runId}`), repo);
+  }
+
+  /** The job a given runner ran (a JIT runner may take any matching queued job, not the one we saw). */
+  async findJobByRunner(token: string, target: Target, runnerName: string): Promise<{ id: number; repo: string; status: string } | null> {
+    for (const repo of await this.reposFor(target, token)) {
+      const runs = await this.request<{ workflow_runs: { id: number }[] }>(token, `/repos/${repo}/actions/runs?per_page=10`);
+      for (const run of runs.workflow_runs) {
+        const jobs = await this.request<{ jobs: { id: number; status: string; runner_name: string | null }[] }>(
+          token,
+          `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`,
+        );
+        const job = jobs.jobs.find((j) => j.runner_name === runnerName);
+        if (job) return { id: job.id, repo, status: job.status };
+      }
+    }
+    return null;
+  }
+
+  async rerunJob(token: string, repo: string, jobId: number): Promise<void> {
+    await this.request(token, `/repos/${repo}/actions/jobs/${jobId}/rerun`, { method: "POST", body: "{}" });
   }
 
   async generateJitConfig(target: Target, token: string, name: string, labels: string[]): Promise<string> {

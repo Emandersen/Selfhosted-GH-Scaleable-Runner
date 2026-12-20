@@ -42,6 +42,12 @@ export class Docker {
     return r.code === 0 && Number.isFinite(code) ? code : -1;
   }
 
+  /** True when the kernel OOM-killed the container (an infrastructure failure, not a failing test). */
+  async oomKilled(name: string): Promise<boolean> {
+    const r = await this.exec.run([this.bin, "inspect", "--format", "{{.State.OOMKilled}}", name]);
+    return r.code === 0 && r.stdout.trim() === "true";
+  }
+
   async ps(filters: string[]): Promise<string[]> {
     const out = await this.ok(["ps", "-a", "--format", "{{.Names}}", ...filters.flatMap((f) => ["--filter", f])]);
     return out ? out.split("\n") : [];

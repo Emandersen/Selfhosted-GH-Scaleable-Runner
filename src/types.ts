@@ -64,7 +64,8 @@ export interface Credential {
   kind: "pat" | "app";
 }
 
-export type JobStatus = "succeeded" | "failed" | "timeout" | "cancelled";
+/** infra: the runner died (OOM, signal) while running the job — retried automatically, not a test failure. */
+export type JobStatus = "succeeded" | "failed" | "timeout" | "cancelled" | "infra";
 
 export interface JobRecord {
   id: number;

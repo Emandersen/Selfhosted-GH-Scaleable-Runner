@@ -268,6 +268,7 @@ describe("pure helpers", () => {
     expect(d).toContain("data-job-log");
     expect(d).toContain('class="ok">succeeded');
     expect(d).toContain('class="">weird');
+    expect(renderJobs([{ ...jobs[0], status: "infra" }], null)).toContain('class="warn">infra');
     expect(renderCache({ ttlDays: 0, images: [], disk: {} }, NOW)).toContain("no cached images");
     const c = renderCache(cache, NOW);
     expect(c).toContain("expired");

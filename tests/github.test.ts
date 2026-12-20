@@ -330,3 +330,18 @@ describe("compatibility defaults (#6)", () => {
     expect(env(buildRunArgs({ ...spec, isolated: true }))).toBe("GHAAR_PATH_MAP=/workspace/actions-runner=/r;/tmp=/t");
   });
 });
+
+describe("infra-failure re-run helpers (#18)", () => {
+  test("findJobByRunner finds the job a runner actually ran; rerunJob posts the rerun", async () => {
+    const f = new FakeFetch()
+      .on("GET", /\/repos\/o\/r\/actions\/runs\?per_page=10$/, () => jsonRes({ workflow_runs: [{ id: 1 }, { id: 2 }] }))
+      .on("GET", /\/runs\/1\/jobs/, () => jsonRes({ jobs: [{ id: 10, status: "completed", runner_name: "other" }] }))
+      .on("GET", /\/runs\/2\/jobs/, () => jsonRes({ jobs: [{ id: 20, status: "in_progress", runner_name: "ghaar-x" }, { id: 21, status: "queued", runner_name: null }] }))
+      .on("POST", /\/actions\/jobs\/20\/rerun$/, () => new Response(null, { status: 201 }));
+    const gh = new GitHub(f.fn, "https://api");
+    expect(await gh.findJobByRunner("t", repo, "ghaar-x")).toEqual({ id: 20, repo: "o/r", status: "in_progress" });
+    expect(await gh.findJobByRunner("t", repo, "ghaar-none")).toBeNull();
+    await gh.rerunJob("t", "o/r", 20);
+    expect(f.calls.at(-1)!.url).toBe("https://api/repos/o/r/actions/jobs/20/rerun");
+  });
+});

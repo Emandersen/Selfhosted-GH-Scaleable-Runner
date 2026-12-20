@@ -287,7 +287,7 @@ export function renderVerify(name: string, v: Json | null): string {
     <h2>saved credentials</h2>${table(["name", "kind", ""], credRows, "none")}`;
 }
 
-const STATUS_CLASS: Record<string, string> = { succeeded: "ok", failed: "err", timeout: "warn", cancelled: "dim" };
+const STATUS_CLASS: Record<string, string> = { succeeded: "ok", failed: "err", timeout: "warn", cancelled: "dim", infra: "warn" };
 
 export function renderJobs(jobs: Json[], detail: Json | null): string {
   const rows = jobs

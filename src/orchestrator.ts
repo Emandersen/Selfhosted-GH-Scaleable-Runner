@@ -50,6 +50,7 @@ export interface RunnerState {
 
 const LOG_TAIL = 500;
 const RUNNER_VERSION_FILE = ".ghaar-runner-version";
+const RERUN_POLLS = 20;
 const RUNNER_UPDATE_MS = 24 * 3600 * 1000;
 /** Everything GHAAR may have started, including legacy (pre-rename) ghr-* names and labels. */
 const HYGIENE_FILTERS = ["name=^ghaar-", "label=ghaar.parent", "name=^ghr-", "label=ghr.parent"];
@@ -455,6 +456,8 @@ export class Orchestrator {
   // ---------- exit / reaping ----------
   async handleExit(r: RunnerState, code: number): Promise<void> {
     r.logHandle?.kill();
+    // Ask before removal: only a live container can tell whether the kernel OOM-killed it.
+    const oom = r.kind === "active" && !!r.jobName && !r.result && (await this.d.docker.oomKilled(r.name));
     await this.d.docker.reapSiblings(r.name);
     const profile = this.d.store.getProfile(r.profileId);
     if (code === 0 && r.result === "Succeeded" && r.kind === "active" && !r.timedOut && !r.cancelled && !r.fromCache && profile?.autoCommitCache) {
@@ -464,7 +467,7 @@ export class Orchestrator {
     await this.cleanupDirs(r.name);
     this.runners.delete(r.name);
     if (r.kind === "active" && r.target) {
-      const status = this.jobStatus(r, code);
+      const status = this.jobStatus(r, code, oom);
       const finishedAt = this.now();
       const job = this.d.store.addJob({
         target: r.target,
@@ -480,6 +483,10 @@ export class Orchestrator {
       });
       this.d.logs.publish(r.name, `[ghaar] ${status === "succeeded" ? "✔ succeeded" : `✖ ${status}`}: ${job.jobName}`);
       if (!r.jobName && r.jobId !== null && !r.cancelled) for (const fn of this.jobLostHandlers) fn(r.jobId);
+      if (status === "infra") {
+        await this.d.alert({ title: `Job hit an infrastructure failure: ${job.jobName}`, message: `${r.target} · ${r.name} · ${oom ? "OOM-killed" : `exit ${code}`} — re-running` });
+        void this.rerunAfterInfraFailure(r);
+      }
       if (status === "failed" || status === "timeout") {
         await this.d.alert({ title: `Job ${status}: ${job.jobName}`, message: `${r.target} · ${r.name} · ${job.durationSec}s (exit ${code})` });
       }
@@ -487,15 +494,42 @@ export class Orchestrator {
     void this.reconcile();
   }
 
-  /** Called with the GitHub job id when a dispatched runner exits without ever running its job. */
+  /** Seconds between "is the lost job marked failed yet?" checks (GitHub needs a few minutes to notice). */
+  rerunDelayMs = 30_000;
+
+  /**
+   * Re-runs the job a runner was executing when it died of an infrastructure failure, once. GitHub only allows a
+   * re-run after it has marked the job completed, so this polls (bounded) until then.
+   */
+  async rerunAfterInfraFailure(r: RunnerState): Promise<void> {
+    const target = this.d.store.listTargets().find((t) => t.id === r.targetId);
+    try {
+      const token = target && (await this.d.tokens.get(target.credentialId));
+      if (!target || !token) return;
+      for (let i = 0; i < RERUN_POLLS; i++) {
+        const job = await this.d.gh.findJobByRunner(token, target, r.name);
+        if (job?.status === "completed") {
+          await this.d.gh.rerunJob(token, job.repo, job.id);
+          this.d.logs.publish("orchestrator", `[ghaar] re-ran ${job.repo} job ${job.id} after an infrastructure failure on ${r.name}`);
+          return;
+        }
+        await new Promise((res) => setTimeout(res, this.rerunDelayMs));
+      }
+      this.d.logs.publish("orchestrator", `[ghaar] error: gave up re-running the job of ${r.name} (not completed on GitHub)`);
+    } catch (e) {
+      this.d.logs.publish("orchestrator", `[ghaar] error: re-run after infrastructure failure failed: ${(e as Error).message}`);
+    }
+  }  /** Called with the GitHub job id when a dispatched runner exits without ever running its job. */
   onJobLost(fn: (jobId: number) => void): void {
     this.jobLostHandlers.add(fn);
   }
 
-  jobStatus(r: RunnerState, code: number): JobStatus {
+  jobStatus(r: RunnerState, code: number, oom = false): JobStatus {
     if (r.timedOut) return "timeout";
     if (r.cancelled) return "cancelled";
     if (r.result) return r.result === "Succeeded" ? "succeeded" : r.result === "Canceled" ? "cancelled" : "failed";
+    // Died mid-job without the runner reporting a result: OOM kill, signal (128+n) or a lost container.
+    if (r.jobName && (oom || code >= 128 || code < 0)) return "infra";
     // A runner that never picked up its job (crashed at boot, bad image) is a failure even on exit 0.
     return code === 0 && r.jobName ? "succeeded" : "failed";
   }

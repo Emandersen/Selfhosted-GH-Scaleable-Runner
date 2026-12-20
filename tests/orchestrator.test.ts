@@ -340,6 +340,49 @@ describe("Orchestrator", () => {
     const burst = [...c.orch.runners.values()][0]!;
     expect(burst.kind).toBe("active");
     expect(burst.jobId).toBe(99);
+  });  test("OOM-kill or signal mid-job → status infra, alert, and the job the runner ran is re-run once completed (#18)", async () => {
+    const c = setup();
+    c.orch.rerunDelayMs = 1;
+    let status = "in_progress";
+    const reruns: string[] = [];
+    c.fetch
+      .on("GET", /\/actions\/runs\?per_page=10$/, () => jsonRes({ workflow_runs: [{ id: 7 }] }))
+      .on("GET", /\/runs\/7\/jobs/, () => jsonRes({ jobs: [{ id: 70, status, runner_name: r.name }] }))
+      .on("POST", /\/jobs\/70\/rerun$/, (u) => (reruns.push(u), new Response(null, { status: 201 })));
+    c.exec.on((x) => (x[1] === "inspect" && x.includes("{{.State.OOMKilled}}") ? { stdout: "true\n" } : undefined));
+    await c.orch.init();
+    const r = [...c.orch.runners.values()][0]!;
+    await c.orch.dispatch(c.target, 1);
+    c.exec.log(r.name, "2024-01-01 Running job: build");
+    setTimeout(() => (status = "completed"), 15);
+    c.exec.exit(r.name, 137);
+    await r.exited;
+    expect(c.store.listJobs()[0]!.status).toBe("infra");
+    expect(c.alerts.map((a) => a.title)).toContain("Job hit an infrastructure failure: build");
+    expect(c.alerts.at(-1)!.message).toContain("OOM-killed");
+    await until(() => reruns.length === 1);
+    expect(c.logs.recent().some((l) => l.line.includes("re-ran o/r job 70 after an infrastructure failure"))).toBe(true);
+  });
+
+  test("infra classification: signal without OOM; not for timeouts, kills, completed results or no job; re-run gives up / logs errors", async () => {
+    const c = setup();
+    const base = { timedOut: false, cancelled: false, result: null, jobName: "b" } as any;
+    expect(c.orch.jobStatus(base, 143)).toBe("infra");
+    expect(c.orch.jobStatus(base, -1)).toBe("infra");
+    expect(c.orch.jobStatus(base, 1, true)).toBe("infra");
+    expect(c.orch.jobStatus({ ...base, result: "Failed" }, 137, true)).toBe("failed");
+    expect(c.orch.jobStatus({ ...base, timedOut: true }, 137)).toBe("timeout");
+    expect(c.orch.jobStatus({ ...base, jobName: null }, 137)).toBe("failed");
+    expect(c.orch.jobStatus(base, 1)).toBe("failed");
+    c.orch.rerunDelayMs = 0;
+    const fake = { name: "ghaar-gone", targetId: c.target.id } as any;
+    c.fetch.on("GET", /\/actions\/runs\?per_page=10$/, () => jsonRes({ workflow_runs: [] }));
+    await c.orch.rerunAfterInfraFailure(fake);
+    expect(c.logs.recent().at(-1)!.line).toContain("gave up re-running the job of ghaar-gone");
+    c.fetch.on("GET", /\/actions\/runs\?per_page=10$/, () => jsonRes({}, 500));
+    await c.orch.rerunAfterInfraFailure(fake);
+    expect(c.logs.recent().at(-1)!.line).toContain("re-run after infrastructure failure failed");
+    await c.orch.rerunAfterInfraFailure({ ...fake, targetId: 999 }); // target deleted meanwhile: nothing to do
   });  test("jobStatus mapping", () => {
     const c = setup();
     const base = { timedOut: false, cancelled: false, result: null } as any;
