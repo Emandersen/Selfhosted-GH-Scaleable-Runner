@@ -981,5 +981,9 @@ describe("config export/import (#49)", () => {
     expect(c.store.getSettings().globalMaxRunners).toBe(6); // rolled back with the failing target
     // minimal valid file: no settings, profiles or targets
     expect((await imp(c, "version: 1")).body).toEqual({ dryRun: false, changes: [] });
+    // YAML may be posted as application/yaml (what the UI and curl --data-binary send); text/plain is refused (CSRF)
+    expect((await c.call("POST", "/api/config/import?dryRun=1", "version: 1", { "content-type": "application/yaml" })).status).toBe(200);
+    expect((await c.call("POST", "/api/config/import", "version: 1", { "content-type": "text/plain" })).status).toBe(415);
+    expect((await c.call("POST", "/api/settings/test-alert", "{}", { "content-type": "application/yaml" })).status).toBe(415);
   });
 });

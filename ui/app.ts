@@ -481,7 +481,7 @@ export class App {
     const res = await this.d.fetch(path, {
       method,
       // A string payload is sent as-is (e.g. a YAML config file).
-      headers: payload === undefined ? {} : { "Content-Type": typeof payload === "string" ? "text/plain" : "application/json" },
+      headers: payload === undefined ? {} : { "Content-Type": typeof payload === "string" ? "application/yaml" : "application/json" },
       body: payload === undefined ? undefined : typeof payload === "string" ? payload : JSON.stringify(payload),
       credentials: "same-origin",
     });

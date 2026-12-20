@@ -383,7 +383,9 @@ export function createHandler(d: ServerDeps) {
     if (path === "/api/webhooks/github" && method === "POST") return webhook(req);
 
     if (!authed) throw new HttpError(401, "authentication required");
-    if (method !== "GET" && !(req.headers.get("content-type") ?? "").includes("application/json")) {
+    // CSRF: plain HTML forms can't send these types cross-site without a CORS preflight.
+    const type = req.headers.get("content-type") ?? "";
+    if (method !== "GET" && !type.includes("application/json") && !(path === "/api/config/import" && type.includes("application/yaml"))) {
       throw new HttpError(415, "mutating requests must be JSON");
     }
 

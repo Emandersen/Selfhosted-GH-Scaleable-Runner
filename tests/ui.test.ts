@@ -365,7 +365,7 @@ class Harness {
       fetch: (async (path: string, init: RequestInit) => {
         const method = init.method!;
         const raw = init.body as string | undefined;
-        const body = raw === undefined ? undefined : (init.headers as Record<string, string>)["Content-Type"] === "text/plain" ? raw : JSON.parse(raw);
+        const body = raw === undefined ? undefined : (init.headers as Record<string, string>)["Content-Type"] === "application/yaml" ? raw : JSON.parse(raw);
         this.calls.push({ method, path, body });
         const r = this.routes.get(`${method} ${path}`) ?? this.routes.get(`${method} ${path.split("?")[0]}`);
         const out = r ? await r(body) : { status: 404, body: {} };
