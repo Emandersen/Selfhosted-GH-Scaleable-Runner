@@ -14,6 +14,7 @@ import {
   renderSlowSteps,
   renderConfigIO,
   renderTokens,
+  renderNodes,
   renderLogLines,
   renderGitHubApp,
   renderWebhook,
@@ -911,6 +912,65 @@ describe("App", () => {
     expect(H.app.flash).toBe("not valid YAML/JSON");
     expect(renderConfigIO({ dryRun: false, changes: [{ kind: "profile", name: "gpu", action: "update" }] })).toContain('class="ok">applied: update profile');
     expect(renderConfigIO(null)).not.toContain("data-config-result");
+  });
+
+  test("nodes: add shows the join command once; edit, rotate, remove (#15)", async () => {
+    const box = { id: 3, name: "gpu-box", online: true, enabled: true, joinPending: false, labels: ["gpu"], maxRunners: 2, runners: 1, version: "1.0.0", lastSeenAt: Date.now() - 3000, inventory: { arch: "arm64", cpus: 16, memBytes: 64 * 1024 ** 3, diskFreeBytes: 500 * 1024 ** 3 } };
+    let nodes: any[] = [box];
+    const puts: any[] = [];
+    H.authed()
+      .on("GET /api/nodes", () => ({ body: { local: { max: 4, labels: ["x64"], runners: 2 }, nodes } }))
+      .on("POST /api/nodes", (b: any) => {
+        nodes = [...nodes, { id: 4, name: b.name, online: false, enabled: true, joinPending: true, labels: [], maxRunners: b.maxRunners, runners: 0, version: null, lastSeenAt: null, inventory: null }];
+        return { status: 201, body: { joinToken: "ghaarjoin_x", joinCommand: "docker run … ghaar agent --join https://ci --token ghaarjoin_x" } };
+      })
+      .on("PUT /api/nodes/3", (b: any) => (puts.push(b), { body: { ...box, ...b } }))
+      .on("POST /api/nodes/3/rejoin", { joinToken: "ghaarjoin_y", joinCommand: "… --token ghaarjoin_y" })
+      .on("DELETE /api/nodes/3", () => ((nodes = nodes.slice(1)), { body: { ok: true } }));
+    await H.app.boot();
+    await H.click('[data-tab="nodes"]');
+    const html = H.q("main").innerHTML;
+    expect(html).toContain("2/4 runners");
+    expect(html).toContain("arm64 · 16 CPU · 64.0 GB · 500.0 GB free");
+    expect(html).toContain('<span class="ok dot">online</span>');
+    expect(html).toContain("3s ago");
+    // add
+    (H.q('[data-form="node"] input[name="name"]') as unknown as HTMLInputElement).value = "arm-box";
+    await H.submit('[data-form="node"]');
+    expect(H.calls.find((c) => c.method === "POST" && c.path === "/api/nodes")!.body).toEqual({ name: "arm-box", labels: "", maxRunners: 2 });
+    expect(H.q("[data-join]").textContent).toContain("ghaarjoin_x");
+    expect(H.q("main").innerHTML).toContain("waiting to join");
+    await H.click('[data-join] [data-action="node-cancel"]');
+    expect(H.q("[data-join]")).toBeNull();
+    // edit
+    await H.click('[data-action="node-edit"][data-id="3"]');
+    expect(H.q("main").innerHTML).toContain("edit node: gpu-box");
+    (H.q('[data-form="node"] input[name="maxRunners"]') as unknown as HTMLInputElement).value = "5";
+    await H.submit('[data-form="node"]');
+    expect(puts).toEqual([{ labels: "gpu", maxRunners: 5, enabled: true }]);
+    expect(H.app.flash).toBe("Node saved.");
+    await H.click('[data-action="node-edit"][data-id="3"]');
+    await H.click('[data-action="node-cancel"]');
+    expect(H.app.editingNode).toBeNull();
+    // rotate and remove ask first
+    H.confirmAnswer = false;
+    await H.click('[data-action="node-rejoin"][data-id="3"]');
+    await H.click('[data-action="node-delete"][data-id="3"]');
+    expect(H.last("/api/nodes/3/rejoin")).toBeUndefined();
+    H.confirmAnswer = true;
+    await H.click('[data-action="node-rejoin"][data-id="3"]');
+    expect(H.q("[data-join]").textContent).toContain("ghaarjoin_y");
+    await H.click('[data-action="node-delete"][data-id="3"]');
+    expect(H.app.flash).toBe("Node removed.");
+    // states
+    const st = (n: any) => renderNodes({ local: { max: 1, labels: ["x64"], runners: 0 }, nodes: [{ ...box, ...n }] }, null, null, NOW);
+    expect(st({ online: false, enabled: false })).toContain("disabled");
+    expect(st({ online: false })).toContain('class="err dot">offline');
+    expect(st({ online: false, inventory: null, version: null, labels: [] })).toContain("<td>" + '<span class="dim">—</span>');
+    expect(renderNodes({ local: { max: 1, labels: ["x64"], runners: 0 }, nodes: [] }, null, null, NOW)).toContain("no remote nodes yet");
+    expect(renderNodes({ local: { max: 1, labels: ["x64"], runners: 0 }, nodes: [] }, { ...box, enabled: false }, null, NOW)).toContain('name="enabled" >');
+    // the dashboard tags remote runners with their node
+    expect(renderDashboard(status({ runners: [{ name: "ghaar-r", kind: "active", node: "gpu-box", profile: "u", startedAt: NOW }] }), [], null, NOW)).toContain('<span class="tag">@gpu-box</span>');
   });
 
   test("settings: API tokens are created (shown once) and revoked (#48)", async () => {
