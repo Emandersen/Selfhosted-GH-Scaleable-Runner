@@ -24,11 +24,11 @@ Built with Bun + TypeScript (`bun:sqlite`, `Bun.serve()`, SSE live logs). The te
 │                  │                                      │
 │                  │ write encoded JIT config (0600)      │
 │                  ▼                                      │
-│   $HOST_TMP_DIR/ghr-<id>/tmp/.jit                       │
+│   $HOST_TMP_DIR/ghaar-<id>/tmp/.jit                       │
 └──────────────────┼──────────────────────────────────────┘
                    │ (bind mount = the runner's /tmp)
                    ▼
-┌──── ghr-<id> (warm standby, already booted) ────┐
+┌──── ghaar-<id> (warm standby, already booted) ────┐
 │ runner-entrypoint.sh: wait for /tmp/.jit        │
 │   JIT=$(cat /tmp/.jit); rm /tmp/.jit            │
 │   exec ./run.sh --jitconfig "$JIT"   → 1 job    │
@@ -36,7 +36,7 @@ Built with Bun + TypeScript (`bun:sqlite`, `Bun.serve()`, SSE live logs). The te
         meanwhile: a replacement standby boots in the background
 ```
 
-1. A standby container (`ghr-<id>`) boots ahead of time from the profile's image (or its cached image), with a fresh copy of the actions runner, an isolated `/tmp` and the hooks mounted. Then it waits.
+1. A standby container (`ghaar-<id>`) boots ahead of time from the profile's image (or its cached image), with a fresh copy of the actions runner, an isolated `/tmp` and the hooks mounted. Then it waits.
 2. When a matching job is queued, the orchestrator mints a JIT config and writes it into that container's `/tmp/.jit`. The container reads the file, deletes it, and runs exactly one job.
 3. The JIT config is **never** passed as an environment variable, so `docker commit` can't bake the secret into a cached image.
 4. When the standby pool is empty (a burst), or for profiles with no standby, a fresh container is started with the `.jit` already in place.
@@ -46,14 +46,14 @@ Built with Bun + TypeScript (`bun:sqlite`, `Bun.serve()`, SSE live logs). The te
 
 Each runner can use the host's Docker daemon. Two hooks keep it contained:
 
-- **`hooks/docker-tmp-wrapper.sh`** is mounted over `/usr/local/bin/docker` inside the runner. It rewrites bind-mount sources such as `-v /tmp:…`, `--volume`, and `--mount source=/tmp…` to the runner's real host paths. That way, sibling containers see the runner's isolated `/tmp` without any workflow changes. It also adds `--label ghr.parent=ghr-<id>` to every `docker run` and `docker create`, so leftover siblings get reaped.
+- **`hooks/docker-tmp-wrapper.sh`** is mounted over `/usr/local/bin/docker` inside the runner. It rewrites bind-mount sources such as `-v /tmp:…`, `--volume`, and `--mount source=/tmp…` to the runner's real host paths. That way, sibling containers see the runner's isolated `/tmp` without any workflow changes. It also adds `--label ghaar.parent=ghaar-<id>` to every `docker run` and `docker create`, so leftover siblings get reaped.
 - **`hooks/cleanup-tmp.sh`** runs as `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` and wipes `/tmp`. It skips the busy nested mountpoint, retries with `sudo -n` when needed, and always exits 0.
 
 ### Caching
 
 | Layer | What | Where |
 |---|---|---|
-| 1. OS image | After a clean exit (code 0), the container is committed once per profile (with a per-profile mutex) to `ghr-cache/<profile>:latest`. New runners boot from it until it is older than `CACHE_TTL_DAYS`; after that they start fresh from the base image, so layers never stack. | Docker images |
+| 1. OS image | After a clean exit (code 0), the container is committed once per profile (with a per-profile mutex) to `ghaar-cache/<profile>:latest`. New runners boot from it until it is older than `CACHE_TTL_DAYS`; after that they start fresh from the base image, so layers never stack. | Docker images |
 | 2. Shared host caches | `/opt/hostedtoolcache` (`RUNNER_TOOL_CACHE`), `/cache/pkg/{composer,npm,pip,go}` | `$HOST_DATA_DIR/.cache/` |
 
 You can view or clear both layers from the **Cache** tab.
@@ -68,7 +68,7 @@ Requirements: Docker Engine with Compose v2.24 or newer, on Linux.
 git clone https://github.com/Emandersen/Selfhosted-GH-Scaleable-Runner.git
 cd Selfhosted-GH-Scaleable-Runner
 cp .env.example .env
-# Edit .env: HOST_DATA_DIR must be an ABSOLUTE host path, e.g. /srv/ghr/data
+# Edit .env: HOST_DATA_DIR must be an ABSOLUTE host path, e.g. /srv/ghaar/data
 docker compose up -d --build
 ```
 
@@ -116,7 +116,7 @@ Set these in `.env`. Starred values are only defaults: you can change them later
 | Variable | Default | Description |
 |---|---|---|
 | `HOST_DATA_DIR` | — (required) | Absolute host path mounted at `/data`: SQLite, caches, runner copies, hooks |
-| `HOST_TMP_DIR` | `/tmp/ghr` | Host dir for per-runner isolated `/tmp` (mounted at the same path in the orchestrator) |
+| `HOST_TMP_DIR` | `/tmp/ghaar` | Host dir for per-runner isolated `/tmp` (mounted at the same path in the orchestrator) |
 | `HOST_PORT` | `8080` | Host port for the web UI |
 | `ADMIN_PASSWORD` | — | Skips the first-boot setup screen |
 | `SECRET_KEY` | auto | PAT encryption key; generated into `/data/.secret` if unset |
@@ -124,7 +124,7 @@ Set these in `.env`. Starred values are only defaults: you can change them later
 | `GLOBAL_MAX_RUNNERS`* | `4` | Hard cap on active + standby containers |
 | `MIN_STANDBY_RUNNERS`* | `1` | Warm idle containers for the universal profile |
 | `POLL_INTERVAL`* | `3` | Seconds between polls (backs off automatically when the rate limit runs low) |
-| `CACHE_TTL_DAYS`* | `7` | Max age of `ghr-cache/*` images; `0` disables layer-1 caching |
+| `CACHE_TTL_DAYS`* | `7` | Max age of `ghaar-cache/*` images; `0` disables layer-1 caching |
 | `MAX_JOB_MINUTES`* | `60` | Watchdog timeout (can be overridden per profile) |
 | `DISCORD_WEBHOOK`* / `NTFY_URL`* | — | Alert destinations |
 | `WEBHOOK_SECRET`* | — | Enables `POST /api/webhooks/github` |
@@ -164,10 +164,10 @@ While deliveries keep arriving, polling relaxes to a 30-second safety net. If no
 - **Emergency stop from the host**, even if the orchestrator is down:
 
   ```bash
-  HOST_TMP_DIR=/tmp/ghr ./kill-all.sh
+  HOST_TMP_DIR=/tmp/ghaar ./kill-all.sh
   ```
 
-  It removes all `ghr-*`, `ghr.managed=1` and `ghr.parent=*` containers and wipes `$HOST_TMP_DIR/ghr-*`.
+  It removes all `ghaar-*`, `ghaar.managed=1` and `ghaar.parent=*` containers and wipes `$HOST_TMP_DIR/ghaar-*`.
 - On boot, the orchestrator cleans up orphaned containers and directories from a previous run, then starts the standby pool.
 - Logs: `docker compose logs -f`, or the live log view on the dashboard.
 

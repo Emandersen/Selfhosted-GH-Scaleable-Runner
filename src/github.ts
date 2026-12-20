@@ -83,7 +83,7 @@ export class GitHub {
         Accept: "application/vnd.github+json",
         Authorization: `Bearer ${token}`,
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "selfhosted-gh-scaleable-runner",
+        "User-Agent": "ghaar",
         ...(init.body ? { "Content-Type": "application/json" } : {}),
       },
     });
@@ -191,7 +191,7 @@ export class GitHub {
         return { ok: true, message: `OK: the GitHub App can manage runners on ${name}` };
       }
       const res = await this.fetchFn(`${this.api}/user`, {
-        headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "selfhosted-gh-scaleable-runner" },
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "ghaar" },
       });
       if (!res.ok) return { ok: false, message: `token rejected (HTTP ${res.status})` };
       const user = (await res.json()) as { login: string };
@@ -212,7 +212,7 @@ export interface RunnerAsset {
 
 export async function latestRunnerAsset(fetchFn: FetchFn, arch = "x64"): Promise<RunnerAsset> {
   const res = await fetchFn("https://api.github.com/repos/actions/runner/releases/latest", {
-    headers: { Accept: "application/vnd.github+json", "User-Agent": "selfhosted-gh-scaleable-runner" },
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "ghaar" },
   });
   if (!res.ok) throw new Error(`failed to fetch runner release: HTTP ${res.status}`);
   const rel = (await res.json()) as { tag_name: string; assets: { name: string; browser_download_url: string }[] };

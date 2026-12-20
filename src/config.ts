@@ -30,7 +30,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     port: int(env.PORT, 8080, 0),
     dataDir,
     hostDataDir: env.HOST_DATA_DIR || dataDir,
-    hostTmpDir: env.HOST_TMP_DIR || "/tmp/ghr",
+    hostTmpDir: env.HOST_TMP_DIR || "/tmp/ghaar",
     secretKey: env.SECRET_KEY || undefined,
     adminPassword: env.ADMIN_PASSWORD || undefined,
     defaultImage: env.DEFAULT_IMAGE || "catthehacker/ubuntu:full-latest",

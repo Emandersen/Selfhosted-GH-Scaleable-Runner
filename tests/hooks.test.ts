@@ -59,12 +59,12 @@ describe("runner-entrypoint.sh", () => {
   test("waits for .jit, deletes it, execs run.sh --jitconfig", async () => {
     const d = runnerDir();
     const jit = join(d, ".jit");
-    const r = await sh(ep, [], { GHR_RUNNER_DIR: d, GHR_JIT_FILE: jit, GHR_POLL_SECONDS: "0.05" }, {
+    const r = await sh(ep, [], { GHAAR_RUNNER_DIR: d, GHAAR_JIT_FILE: jit, GHAAR_POLL_SECONDS: "0.05" }, {
       onStart: () => setTimeout(() => writeFileSync(jit, "ENCODED=="), 150),
     });
     expect(r.code).toBe(0);
-    expect(r.out).toContain("[ghr] standby: waiting for JIT config");
-    expect(r.out).toContain("[ghr] JIT config received");
+    expect(r.out).toContain("[ghaar] standby: waiting for JIT config");
+    expect(r.out).toContain("[ghaar] JIT config received");
     expect(readFileSync(join(d, "args"), "utf8")).toBe("--jitconfig\nENCODED==\n");
     expect(existsSync(jit)).toBe(false);
   });
@@ -73,7 +73,7 @@ describe("runner-entrypoint.sh", () => {
     const d = runnerDir();
     const jit = join(d, ".jit");
     writeFileSync(jit, "");
-    const r = await sh(ep, [], { GHR_RUNNER_DIR: d, GHR_JIT_FILE: jit, GHR_POLL_SECONDS: "0.05" }, {
+    const r = await sh(ep, [], { GHAAR_RUNNER_DIR: d, GHAAR_JIT_FILE: jit, GHAAR_POLL_SECONDS: "0.05" }, {
       onStart: () => setTimeout(() => writeFileSync(jit, "X"), 150),
     });
     expect(r.code).toBe(0);
@@ -85,9 +85,9 @@ describe("runner-entrypoint.sh", () => {
       const d = runnerDir();
       const jit = join(d, ".jit");
       writeFileSync(jit, "J");
-      const r = await sh(ep, [], { GHR_RUNNER_DIR: d, GHR_JIT_FILE: jit, RUNNER_ENTRYPOINT: cmd });
+      const r = await sh(ep, [], { GHAAR_RUNNER_DIR: d, GHAAR_JIT_FILE: jit, RUNNER_ENTRYPOINT: cmd });
       expect(r.code).toBe(0);
-      expect(r.out).toContain("[ghr] running RUNNER_ENTRYPOINT");
+      expect(r.out).toContain("[ghaar] running RUNNER_ENTRYPOINT");
       expect(r.out.includes("exited non-zero, continuing")).toBe(failed);
       expect(existsSync(join(d, "ran"))).toBe(true);
       expect(existsSync(join(d, "args"))).toBe(true);
@@ -102,7 +102,7 @@ describe("runner-entrypoint.sh", () => {
       writeFileSync(join(bin, "ldconfig"), `#!/usr/bin/env bash\n${hasIcu ? "echo '\tlibicuuc.so.74 (libc6,x86-64) => /usr/lib/libicuuc.so.74'" : "echo '\tlibc.so.6'"}\n`);
       chmodSync(join(bin, "ldconfig"), 0o755);
       writeFileSync(join(d, ".jit"), "J");
-      const r = await sh(ep, [], { GHR_RUNNER_DIR: d, GHR_JIT_FILE: join(d, ".jit"), PATH: `${bin}:${process.env.PATH}` });
+      const r = await sh(ep, [], { GHAAR_RUNNER_DIR: d, GHAAR_JIT_FILE: join(d, ".jit"), PATH: `${bin}:${process.env.PATH}` });
       expect(r.code).toBe(0);
       expect(readFileSync(join(d, "icu"), "utf8")).toBe(expected);
       expect(r.out.includes("libicu not found")).toBe(!hasIcu);
@@ -110,12 +110,12 @@ describe("runner-entrypoint.sh", () => {
     // an explicit setting from the profile/image is respected
     const d = runnerDir();
     writeFileSync(join(d, ".jit"), "J");
-    await sh(ep, [], { GHR_RUNNER_DIR: d, GHR_JIT_FILE: join(d, ".jit"), DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "0" });
+    await sh(ep, [], { GHAAR_RUNNER_DIR: d, GHAAR_JIT_FILE: join(d, ".jit"), DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "0" });
     expect(readFileSync(join(d, "icu"), "utf8")).toBe("0");
   });  test("missing runner dir exits 1", async () => {
-    const r = await sh(ep, [], { GHR_RUNNER_DIR: join(tempDir(), "nope") });
+    const r = await sh(ep, [], { GHAAR_RUNNER_DIR: join(tempDir(), "nope") });
     expect(r.code).toBe(1);
-    expect(r.out).toContain("[ghr] runner dir missing");
+    expect(r.out).toContain("[ghaar] runner dir missing");
   });
 });
 
@@ -124,21 +124,21 @@ describe("cleanup-tmp.sh", () => {
 
   test("wipes everything except the nested mountpoint and its ancestor chain", async () => {
     const d = tempDir();
-    const keep = join(d, "ghr", "ghr-x", "tmp");
+    const keep = join(d, "ghr", "ghaar-x", "tmp");
     mkdirSync(join(keep, "inner"), { recursive: true });
     writeFileSync(join(keep, "inner", "f"), "keep");
     writeFileSync(join(d, "ghr", "sibling"), "x");
-    mkdirSync(join(d, "ghr", "ghr-x", "other"), { recursive: true });
+    mkdirSync(join(d, "ghr", "ghaar-x", "other"), { recursive: true });
     mkdirSync(join(d, "nested", "deep"), { recursive: true });
     writeFileSync(join(d, "nested", "deep", "f"), "x");
     writeFileSync(join(d, ".hidden"), "x");
     writeFileSync(join(d, "plain"), "x");
-    const r = await sh(cl, [], { GHR_CLEANUP_DIR: `${d}/`, RUNNER_HOST_TMP: keep });
+    const r = await sh(cl, [], { GHAAR_CLEANUP_DIR: `${d}/`, RUNNER_HOST_TMP: keep });
     expect(r.code).toBe(0);
-    expect(r.out).toContain("[ghr] cleanup: tmp wiped");
+    expect(r.out).toContain("[ghaar] cleanup: tmp wiped");
     expect(readdirSync(d)).toEqual(["ghr"]);
-    expect(readdirSync(join(d, "ghr"))).toEqual(["ghr-x"]);
-    expect(readdirSync(join(d, "ghr", "ghr-x"))).toEqual(["tmp"]);
+    expect(readdirSync(join(d, "ghr"))).toEqual(["ghaar-x"]);
+    expect(readdirSync(join(d, "ghr", "ghaar-x"))).toEqual(["tmp"]);
     expect(readFileSync(join(keep, "inner", "f"), "utf8")).toBe("keep");
   });
 
@@ -146,14 +146,14 @@ describe("cleanup-tmp.sh", () => {
     const d = tempDir();
     mkdirSync(join(d, "a", "b"), { recursive: true });
     writeFileSync(join(d, ".x"), "");
-    const r = await sh(cl, [], { GHR_CLEANUP_DIR: d });
+    const r = await sh(cl, [], { GHAAR_CLEANUP_DIR: d });
     expect(r.code).toBe(0);
     expect(readdirSync(d)).toEqual([]);
   });
 
   test("refuses '/', empty-ish and missing dirs, still exit 0", async () => {
     for (const dir of ["/", join(tempDir(), "missing")]) {
-      const r = await sh(cl, [], { GHR_CLEANUP_DIR: dir });
+      const r = await sh(cl, [], { GHAAR_CLEANUP_DIR: dir });
       expect(r.code).toBe(0);
       expect(r.out).toContain("refusing");
     }
@@ -183,7 +183,7 @@ describe("cleanup-tmp.sh", () => {
 
   test("exits 0 even when rm fails and sudo is unavailable", async () => {
     const { d, locked } = lockedTree();
-    const r = await sh(cl, [], { GHR_CLEANUP_DIR: d, PATH: `${fakeSudo("deny")}:${process.env.PATH}` });
+    const r = await sh(cl, [], { GHAAR_CLEANUP_DIR: d, PATH: `${fakeSudo("deny")}:${process.env.PATH}` });
     expect(r.code).toBe(0);
     if (nonRoot) expect(r.out).toContain(`could not remove ${locked}`);
   });
@@ -191,7 +191,7 @@ describe("cleanup-tmp.sh", () => {
   test("retries root-owned files with sudo -n", async () => {
     const { d, locked } = lockedTree();
     const s = fakeSudo("ok");
-    const r = await sh(cl, [], { GHR_CLEANUP_DIR: d, PATH: `${s}:${process.env.PATH}` });
+    const r = await sh(cl, [], { GHAAR_CLEANUP_DIR: d, PATH: `${s}:${process.env.PATH}` });
     expect(r.code).toBe(0);
     expect(existsSync(locked)).toBe(false);
     if (nonRoot) expect(readFileSync(join(s, "sudo.log"), "utf8")).toBe(`-n rm -rf -- ${locked}\n`);
@@ -203,14 +203,14 @@ describe("docker-tmp-wrapper.sh", () => {
   async function run(args: string[], env: Record<string, string> = {}) {
     const d = tempDir();
     const stub = stubDocker(d);
-    const r = await sh(wr, args, { GHR_REAL_DOCKER: stub.bin, RUNNER_HOST_TMP: "/host/t", ...env });
+    const r = await sh(wr, args, { GHAAR_REAL_DOCKER: stub.bin, RUNNER_HOST_TMP: "/host/t", ...env });
     expect(r.code).toBe(0);
     return stub.calls()[0]!;
   }
 
   test("rewrites -v only before the image; injects parent label", async () => {
-    expect(await run(["run", "-v", "/tmp:/x", "img", "cmd", "-v", "/tmp:/y"], { RUNNER_CONTAINER_NAME: "ghr-a" })).toEqual([
-      "run", "--label", "ghr.parent=ghr-a", "-v", "/host/t:/x", "img", "cmd", "-v", "/tmp:/y",
+    expect(await run(["run", "-v", "/tmp:/x", "img", "cmd", "-v", "/tmp:/y"], { RUNNER_CONTAINER_NAME: "ghaar-a" })).toEqual([
+      "run", "--label", "ghaar.parent=ghaar-a", "-v", "/host/t:/x", "img", "cmd", "-v", "/tmp:/y",
     ]);
   });
 
@@ -227,31 +227,31 @@ describe("docker-tmp-wrapper.sh", () => {
   });
 
   test("container run and global options with values", async () => {
-    expect(await run(["--context", "foo", "-D", "container", "run", "-v", "/tmp:/x", "img"], { RUNNER_CONTAINER_NAME: "ghr-b" })).toEqual([
-      "--context", "foo", "-D", "container", "run", "--label", "ghr.parent=ghr-b", "-v", "/host/t:/x", "img",
+    expect(await run(["--context", "foo", "-D", "container", "run", "-v", "/tmp:/x", "img"], { RUNNER_CONTAINER_NAME: "ghaar-b" })).toEqual([
+      "--context", "foo", "-D", "container", "run", "--label", "ghaar.parent=ghaar-b", "-v", "/host/t:/x", "img",
     ]);
   });
 
   test("non-run commands pass through untouched without a label", async () => {
-    expect(await run(["ps", "-a", "-v", "/tmp:/x"], { RUNNER_CONTAINER_NAME: "ghr-a" })).toEqual(["ps", "-a", "-v", "/tmp:/x"]);
-    expect(await run(["container", "ls"], { RUNNER_CONTAINER_NAME: "ghr-a" })).toEqual(["container", "ls"]);
+    expect(await run(["ps", "-a", "-v", "/tmp:/x"], { RUNNER_CONTAINER_NAME: "ghaar-a" })).toEqual(["ps", "-a", "-v", "/tmp:/x"]);
+    expect(await run(["container", "ls"], { RUNNER_CONTAINER_NAME: "ghaar-a" })).toEqual(["container", "ls"]);
   });
 
   test("'--' stops rewriting", async () => {
     expect(await run(["run", "--rm", "--", "img", "-v", "/tmp:/x"])).toEqual(["run", "--rm", "--", "img", "-v", "/tmp:/x"]);
   });
 
-  test("GHR_PATH_MAP: most specific entry first, empty entries skipped", async () => {
+  test("GHAAR_PATH_MAP: most specific entry first, empty entries skipped", async () => {
     const map = ";/workspace/actions-runner/_work/_actions=/h/actions;/workspace/actions-runner=/h/runner;/tmp=/h/tmp";
     expect(
-      await run(["run", "-v", "/workspace/actions-runner/_work/_actions/x:/a", "-v", "/workspace/actions-runner/_work/r:/w", "-v", "/tmp:/t", "img"], { GHR_PATH_MAP: map }),
+      await run(["run", "-v", "/workspace/actions-runner/_work/_actions/x:/a", "-v", "/workspace/actions-runner/_work/r:/w", "-v", "/tmp:/t", "img"], { GHAAR_PATH_MAP: map }),
     ).toEqual(["run", "-v", "/h/actions/x:/a", "-v", "/h/runner/_work/r:/w", "-v", "/h/tmp:/t", "img"]);
   });
 
   test("defaults /tmp to /tmp when RUNNER_HOST_TMP is unset", async () => {
     const d = tempDir();
     const stub = stubDocker(d);
-    await sh(wr, ["run", "-v", "/tmp:/x", "img"], { GHR_REAL_DOCKER: stub.bin });
+    await sh(wr, ["run", "-v", "/tmp:/x", "img"], { GHAAR_REAL_DOCKER: stub.bin });
     expect(stub.calls()[0]).toEqual(["run", "-v", "/tmp:/x", "img"]);
   });
 });
@@ -259,19 +259,20 @@ describe("docker-tmp-wrapper.sh", () => {
 describe("kill-all.sh", () => {
   const ka = script("kill-all.sh");
 
-  test("removes deduplicated containers and wipes only ghr-* tmp dirs", async () => {
+  test("removes deduplicated containers and wipes only ghaar-* tmp dirs", async () => {
     const d = tempDir();
     const stub = stubDocker(d);
     const tmp = join(d, "tmp");
-    mkdirSync(join(tmp, "ghr-a", "tmp"), { recursive: true });
-    mkdirSync(join(tmp, "ghr-b"), { recursive: true });
+    mkdirSync(join(tmp, "ghaar-a", "tmp"), { recursive: true });
+    mkdirSync(join(tmp, "ghaar-b"), { recursive: true });
+    mkdirSync(join(tmp, "ghr-legacy"), { recursive: true });
     mkdirSync(join(tmp, "keep"), { recursive: true });
     const r = await sh(ka, [], { DOCKER: stub.bin, HOST_TMP_DIR: tmp, PS_OUT: "c1\\nc2\\n" });
     expect(r.code).toBe(0);
     expect(r.out).toContain("removed 2 container(s)");
     const calls = stub.calls();
-    expect(calls.slice(0, 3).map((c) => c.at(-1))).toEqual(["label=ghr.parent", "label=ghr.managed=1", "name=^ghr-"]);
-    expect(calls[3]).toEqual(["rm", "-f", "c1", "c2"]);
+    expect(calls.slice(0, 6).map((c) => c.at(-1))).toEqual(["label=ghaar.parent", "label=ghaar.managed=1", "name=^ghaar-", "label=ghr.parent", "label=ghr.managed=1", "name=^ghr-"]);
+    expect(calls[6]).toEqual(["rm", "-f", "c1", "c2"]);
     expect(readdirSync(tmp)).toEqual(["keep"]);
     expect(r.out).toContain("done");
   });
@@ -280,15 +281,15 @@ describe("kill-all.sh", () => {
     const d = tempDir();
     const stub = stubDocker(d);
     const tmp = join(d, "tmp");
-    const locked = join(tmp, "ghr-x");
+    const locked = join(tmp, "ghaar-x");
     mkdirSync(locked, { recursive: true });
     writeFileSync(join(locked, "f"), "");
     chmodSync(locked, 0o500);
     restore.push(locked);
     const r = await sh(ka, [], { DOCKER: stub.bin, HOST_TMP_DIR: tmp, PS_OUT: "" });
     expect(r.code).toBe(0);
-    expect(r.out).toContain("no ghr containers running");
-    if (process.getuid?.() !== 0) expect(stub.calls().at(-1)).toEqual(["run", "--rm", "-v", `${tmp}:/wipe`, "alpine:3", "sh", "-c", "rm -rf /wipe/ghr-*"]);
+    expect(r.out).toContain("no ghaar containers running");
+    if (process.getuid?.() !== 0) expect(stub.calls().at(-1)).toEqual(["run", "--rm", "-v", `${tmp}:/wipe`, "alpine:3", "sh", "-c", "rm -rf /wipe/ghaar-* /wipe/ghr-*"]);
 
     const r2 = await sh(ka, [], { DOCKER: stub.bin, HOST_TMP_DIR: join(d, "absent"), PS_OUT: "" });
     expect(r2.code).toBe(0);

@@ -21,5 +21,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: docker build -t selfhosted-gh-scaleable-runner .
-      - run: HOST_DATA_DIR=/tmp/ghr-data docker compose config -q
+      - run: docker build -t ghaar .
+      - run: HOST_DATA_DIR=/tmp/ghaar-data docker compose config -q

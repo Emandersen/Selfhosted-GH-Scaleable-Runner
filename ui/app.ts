@@ -601,7 +601,7 @@ export class App {
 
 export function autoStart(w: Json): App | null {
   const el = w.document?.getElementById("app");
-  if (!el || w.__GHR_TEST__) return null;
+  if (!el || w.__GHAAR_TEST__) return null;
   const app = new App(el, {
     fetch: w.fetch.bind(w),
     EventSource: w.EventSource,

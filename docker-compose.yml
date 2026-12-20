@@ -1,8 +1,8 @@
 services:
   orchestrator:
     build: .
-    # Must NOT start with "ghr-": startup hygiene and kill-all.sh remove containers matching name=^ghr-.
-    container_name: gh-scaleable-runner
+    # Must NOT start with "ghaar-": startup hygiene and kill-all.sh remove containers matching name=^ghaar-.
+    container_name: ghaar
     restart: unless-stopped
     ports:
       - "0.0.0.0:${HOST_PORT:-8080}:8080"
@@ -11,12 +11,12 @@ services:
         required: false
     environment:
       # Absolute HOST paths: runner containers are siblings, so their bind mounts resolve on the host.
-      HOST_DATA_DIR: ${HOST_DATA_DIR:?set HOST_DATA_DIR to an absolute host path, e.g. /srv/ghr/data}
-      HOST_TMP_DIR: ${HOST_TMP_DIR:-/tmp/ghr}
+      HOST_DATA_DIR: ${HOST_DATA_DIR:?set HOST_DATA_DIR to an absolute host path, e.g. /srv/ghaar/data}
+      HOST_TMP_DIR: ${HOST_TMP_DIR:-/tmp/ghaar}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${HOST_DATA_DIR}:/data
       # Mounted at the identical path inside and out so per-runner tmp dirs match on both sides.
-      - ${HOST_TMP_DIR:-/tmp/ghr}:${HOST_TMP_DIR:-/tmp/ghr}
+      - ${HOST_TMP_DIR:-/tmp/ghaar}:${HOST_TMP_DIR:-/tmp/ghaar}
     # Graceful shutdown waits for active jobs (MAX_JOB_MINUTES default 60) before exiting.
     stop_grace_period: 65m

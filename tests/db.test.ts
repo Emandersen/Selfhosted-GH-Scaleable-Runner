@@ -104,7 +104,7 @@ describe("Store", () => {
 
   test("jobs history is capped", () => {
     const s = testStore();
-    const base = { target: "o/r", jobName: "build", profile: "universal", runner: "ghr-1", startedAt: 1, finishedAt: 2, durationSec: 1, status: "succeeded" as const, exitCode: 0, log: "l" };
+    const base = { target: "o/r", jobName: "build", profile: "universal", runner: "ghaar-1", startedAt: 1, finishedAt: 2, durationSec: 1, status: "succeeded" as const, exitCode: 0, log: "l" };
     for (let i = 0; i < JOB_HISTORY_LIMIT + 3; i++) s.addJob({ ...base, jobName: `j${i}` });
     expect(s.listJobs(1000)).toHaveLength(JOB_HISTORY_LIMIT);
     const [latest] = s.listJobs();

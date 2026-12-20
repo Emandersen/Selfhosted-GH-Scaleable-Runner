@@ -1,11 +1,11 @@
 #!/bin/bash
 # Mounted over /usr/local/bin/docker inside runner containers.
-# - Rewrites bind-mount sources (e.g. /tmp) to their host paths via GHR_PATH_MAP
+# - Rewrites bind-mount sources (e.g. /tmp) to their host paths via GHAAR_PATH_MAP
 #   ("container=host;container=host", most specific first), so sibling
 #   containers see the runner's isolated /tmp without workflow changes.
-# - Labels sibling containers with ghr.parent=$RUNNER_CONTAINER_NAME for reaping.
-REAL="${GHR_REAL_DOCKER:-/usr/bin/docker}"
-MAP="${GHR_PATH_MAP:-/tmp=${RUNNER_HOST_TMP:-/tmp}}"
+# - Labels sibling containers with ghaar.parent=$RUNNER_CONTAINER_NAME for reaping.
+REAL="${GHAAR_REAL_DOCKER:-/usr/bin/docker}"
+MAP="${GHAAR_PATH_MAP:-/tmp=${RUNNER_HOST_TMP:-/tmp}}"
 
 map_path() {
   local p="$1" entry src dst
@@ -59,7 +59,7 @@ while [ $i -lt ${#args[@]} ]; do
       *) out+=("${args[@]:$((i + 1))}"); exec "$REAL" "${out[@]}" ;;
     esac
     if [ -n "$sub" ] && [ -n "${RUNNER_CONTAINER_NAME:-}" ]; then
-      out+=(--label "ghr.parent=$RUNNER_CONTAINER_NAME")
+      out+=(--label "ghaar.parent=$RUNNER_CONTAINER_NAME")
     fi
     i=$((i + 1))
     continue

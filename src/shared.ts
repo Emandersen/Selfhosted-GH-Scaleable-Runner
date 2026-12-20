@@ -17,7 +17,7 @@ export function hideBanner<T extends { runner: string; line: string }>(lines: T[
   return lines.filter((l) => {
     if (seen.has(l.runner)) return true;
     if (l.line.includes(LISTENING_MARKER)) seen.add(l.runner);
-    return l.line.startsWith("[ghr]");
+    return l.line.startsWith("[ghaar]");
   });
 }
 

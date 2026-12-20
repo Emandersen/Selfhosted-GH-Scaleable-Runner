@@ -58,11 +58,11 @@ export class Watcher {
   jobLost(jobId: number): void {
     const n = this.attempts.get(jobId) ?? 0;
     if (n >= MAX_DISPATCH_ATTEMPTS) {
-      this.d.logs.publish("orchestrator", `[ghr] error: job ${jobId} lost its runner ${n} times; not retrying`);
+      this.d.logs.publish("orchestrator", `[ghaar] error: job ${jobId} lost its runner ${n} times; not retrying`);
       return;
     }
     this.dispatched.delete(jobId);
-    this.d.logs.publish("orchestrator", `[ghr] runner for job ${jobId} exited before starting it; will retry`);
+    this.d.logs.publish("orchestrator", `[ghaar] runner for job ${jobId} exited before starting it; will retry`);
   }
 
   webhookReceived(): void {
@@ -153,7 +153,7 @@ export class Watcher {
       if (!profile) {
         // Remember it so the block is logged once, not on every poll.
         this.dispatched.set(job.id, this.now());
-        this.d.logs.publish("orchestrator", `[ghr] blocked fork PR job ${job.repo} › ${job.name} (fork policy: ${target.forkPolicy})`);
+        this.d.logs.publish("orchestrator", `[ghaar] blocked fork PR job ${job.repo} › ${job.name} (fork policy: ${target.forkPolicy})`);
         continue;
       }
       if (!profileMatches(profile, job.labels)) continue;
@@ -163,7 +163,7 @@ export class Watcher {
         break;
       }
       this.attempts.set(job.id, (this.attempts.get(job.id) ?? 0) + 1);
-      this.d.logs.publish("orchestrator", `[ghr] dispatched ${job.repo} › ${job.name}`);
+      this.d.logs.publish("orchestrator", `[ghaar] dispatched ${job.repo} › ${job.name}`);
     }
   }
 

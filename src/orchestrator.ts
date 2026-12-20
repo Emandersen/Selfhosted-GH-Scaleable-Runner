@@ -49,6 +49,8 @@ export interface RunnerState {
 }
 
 const LOG_TAIL = 500;
+/** Everything GHAAR may have started, including legacy (pre-rename) ghr-* names and labels. */
+const HYGIENE_FILTERS = ["name=^ghaar-", "label=ghaar.parent", "name=^ghr-", "label=ghr.parent"];
 const HOOKS = ["docker-tmp-wrapper.sh", "cleanup-tmp.sh", "runner-entrypoint.sh"];
 const CACHE_DIRS = ["toolcache", "pkg/composer", "pkg/npm", "pkg/pip", "pkg/go"];
 
@@ -119,9 +121,11 @@ export class Orchestrator {
   }
 
   async startupHygiene(): Promise<void> {
-    const names = new Set([...(await this.d.docker.ps(["name=^ghr-"])), ...(await this.d.docker.ps(["label=ghr.parent"]))]);
+    // Also reaps containers from installs that predate the GHAAR rename (ghr-* / ghr.parent).
+    const names = new Set<string>();
+    for (const filter of HYGIENE_FILTERS) for (const n of await this.d.docker.ps([filter])) names.add(n);
     await this.d.docker.rm([...names]);
-    await this.wipeChildren(this.d.cfg.hostTmpDir, this.d.cfg.hostTmpDir, (n) => n.startsWith("ghr-"));
+    await this.wipeChildren(this.d.cfg.hostTmpDir, this.d.cfg.hostTmpDir, (n) => n.startsWith("ghaar-") || n.startsWith("ghr-"));
     const runners = join(this.d.cfg.dataDir, "runners");
     await this.wipeChildren(runners, join(this.d.cfg.hostDataDir, "runners"), () => true);
   }
@@ -159,7 +163,7 @@ export class Orchestrator {
     const dir = this.runnerDistDir;
     if (existsSync(join(dir, "run.sh"))) return;
     const asset = await latestRunnerAsset(this.d.fetch);
-    this.d.logs.publish("orchestrator", `[ghr] downloading actions runner ${asset.version}`);
+    this.d.logs.publish("orchestrator", `[ghaar] downloading actions runner ${asset.version}`);
     const res = await this.d.fetch(asset.url);
     if (!res.ok) throw new Error(`runner download failed: HTTP ${res.status}`);
     mkdirSync(dir, { recursive: true });
@@ -241,12 +245,12 @@ export class Orchestrator {
 
   private recordError(msg: string): void {
     this.lastError = msg;
-    this.d.logs.publish("orchestrator", `[ghr] error: ${msg}`);
+    this.d.logs.publish("orchestrator", `[ghaar] error: ${msg}`);
   }
 
   // ---------- caching ----------
   cacheRef(profile: Profile): string {
-    return `ghr-cache/${slug(profile.name)}:latest`;
+    return `ghaar-cache/${slug(profile.name)}:latest`;
   }
 
   async cacheValid(ref: string): Promise<boolean> {
@@ -265,7 +269,7 @@ export class Orchestrator {
 
   // ---------- spawning ----------
   async spawn(profile: Profile, kind: "standby" | "active", assign?: { target: Target; jit: string; name: string; jobId?: number }): Promise<RunnerState> {
-    const name = assign?.name ?? `ghr-${randomId()}`;
+    const name = assign?.name ?? `ghaar-${randomId()}`;
     const r: RunnerState = {
       name,
       kind,
@@ -323,7 +327,7 @@ export class Orchestrator {
       throw e;
     }
     r.ready = true;
-    this.d.logs.publish(name, `[ghr] ${kind} runner started (${profile.name}${r.fromCache ? ", cached image" : ""})`);
+    this.d.logs.publish(name, `[ghaar] ${kind} runner started (${profile.name}${r.fromCache ? ", cached image" : ""})`);
     r.logHandle = this.d.docker.logs(name, (line) => this.onLog(r, line));
     r.exited = this.d.docker.wait(name).then((code) => this.handleExit(r, code));
     // Drain / kill-all may have run while this container was still being created.
@@ -346,7 +350,7 @@ export class Orchestrator {
     const job = /Running job: (.+)$/.exec(line);
     if (job) {
       r.jobName = job[1]!.trim();
-      this.d.logs.publish(r.name, `[ghr] ▶ job ${r.jobName} on ${r.target}`);
+      this.d.logs.publish(r.name, `[ghaar] ▶ job ${r.jobName} on ${r.target}`);
     }
     const done = /completed with result: (\w+)/.exec(line);
     if (done) r.result = done[1]!;
@@ -374,7 +378,7 @@ export class Orchestrator {
       r.assignedAt = this.now();
       r.jobId = jobId ?? null;
     };
-    const name = standby?.name ?? `ghr-${randomId()}`;
+    const name = standby?.name ?? `ghaar-${randomId()}`;
     if (standby) claim(standby);
     let jit: string;
     try {
@@ -388,7 +392,7 @@ export class Orchestrator {
     }
     if (standby) {
       this.writeJit(name, jit);
-      this.d.logs.publish(name, `[ghr] standby assigned to ${target.name}`);
+      this.d.logs.publish(name, `[ghaar] standby assigned to ${target.name}`);
     } else {
       await this.spawn(profile, "active", { target, jit, name, jobId });
     }
@@ -429,7 +433,7 @@ export class Orchestrator {
         exitCode: code,
         log: r.tail.join("\n"),
       });
-      this.d.logs.publish(r.name, `[ghr] ${status === "succeeded" ? "✔ succeeded" : `✖ ${status}`}: ${job.jobName}`);
+      this.d.logs.publish(r.name, `[ghaar] ${status === "succeeded" ? "✔ succeeded" : `✖ ${status}`}: ${job.jobName}`);
       if (!r.jobName && r.jobId !== null && !r.cancelled) for (const fn of this.jobLostHandlers) fn(r.jobId);
       if (status === "failed" || status === "timeout") {
         await this.d.alert({ title: `Job ${status}: ${job.jobName}`, message: `${r.target} · ${r.name} · ${job.durationSec}s (exit ${code})` });
@@ -457,7 +461,7 @@ export class Orchestrator {
     try {
       if (await this.cacheValid(r.cacheRef)) return;
       await this.d.docker.commit(r.name, r.cacheRef);
-      this.d.logs.publish(r.name, `[ghr] cached image saved as ${r.cacheRef}`);
+      this.d.logs.publish(r.name, `[ghaar] cached image saved as ${r.cacheRef}`);
     } catch (e) {
       this.recordError(`cache commit failed: ${(e as Error).message}`);
     } finally {
@@ -478,7 +482,7 @@ export class Orchestrator {
       if (this.now() - r.assignedAt > limit) {
         r.timedOut = true;
         kills.push(r.name);
-        this.d.logs.publish(r.name, `[ghr] ✖ MAX_JOB_MINUTES exceeded, killing runner`);
+        this.d.logs.publish(r.name, `[ghaar] ✖ MAX_JOB_MINUTES exceeded, killing runner`);
       }
     }
     await this.d.docker.rm(kills);

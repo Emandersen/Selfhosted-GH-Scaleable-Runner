@@ -1,3 +1,4 @@
+import { existsSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { sendAlert } from "./alerts.ts";
 import { loadConfig } from "./config.ts";
@@ -29,12 +30,22 @@ export async function buildUi(entry = join(import.meta.dir, "../ui/app.ts")): Pr
   return out.outputs[0]!.text();
 }
 
+/** Installs from before the GHAAR rename keep their data: ghr.sqlite (+ WAL files) becomes ghaar.sqlite. */
+export function migrateDbFile(dataDir: string): boolean {
+  const from = join(dataDir, "ghr.sqlite");
+  const to = join(dataDir, "ghaar.sqlite");
+  if (existsSync(to) || !existsSync(from)) return false;
+  for (const suffix of ["", "-wal", "-shm"]) if (existsSync(from + suffix)) renameSync(from + suffix, to + suffix);
+  return true;
+}
+
 export async function startApp(opts: AppOptions) {
   const cfg = loadConfig(opts.env);
   const exec = opts.exec ?? realExec;
   const fetchFn: FetchFn = opts.fetch ?? (globalThis.fetch.bind(globalThis) as FetchFn);
   const key = deriveKey(loadOrCreateSecret(cfg.dataDir, cfg.secretKey));
-  const store = new Store(join(cfg.dataDir, "ghr.sqlite"), key, {
+  migrateDbFile(cfg.dataDir);
+  const store = new Store(join(cfg.dataDir, "ghaar.sqlite"), key, {
     globalMaxRunners: cfg.globalMaxRunners,
     pollInterval: cfg.pollInterval,
     cacheTtlDays: cfg.cacheTtlDays,
@@ -63,9 +74,9 @@ export async function startApp(opts: AppOptions) {
     appJs: await buildUi(),
   });
   const server = Bun.serve({ port: cfg.port, hostname: "0.0.0.0", idleTimeout: 60, fetch: handler });
-  logs.publish("orchestrator", `[ghr] web UI listening on :${server.port}`);
+  logs.publish("orchestrator", `[ghaar] web UI listening on :${server.port}`);
 
-  await orch.init().catch((e: Error) => logs.publish("orchestrator", `[ghr] error: init failed: ${e.message}`));
+  await orch.init().catch((e: Error) => logs.publish("orchestrator", `[ghaar] error: init failed: ${e.message}`));
   orch.start();
   watcher.start();
 
@@ -75,11 +86,11 @@ export async function startApp(opts: AppOptions) {
     signalled++;
     watcher.stop();
     if (signalled > 1) {
-      logs.publish("orchestrator", "[ghr] second signal: force-killing all runners");
+      logs.publish("orchestrator", "[ghaar] second signal: force-killing all runners");
       await orch.shutdown(true);
       return exit(1);
     }
-    logs.publish("orchestrator", "[ghr] shutting down: draining, waiting for active jobs");
+    logs.publish("orchestrator", "[ghaar] shutting down: draining, waiting for active jobs");
     await orch.shutdown(false);
     await server.stop();
     store.close();

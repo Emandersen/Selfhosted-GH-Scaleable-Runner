@@ -30,12 +30,12 @@ describe("Docker", () => {
     await expect(d.run(["bad"])).rejects.toThrow("docker run failed (125): nope");
   });
   test("rm, ps, reapSiblings", async () => {
-    const ex = new FakeExec().on((c) => (c[1] === "ps" && c.includes("label=ghr.parent=ghr-1") ? { stdout: "s1\ns2\n" } : c[1] === "ps" ? { stdout: "" } : undefined));
+    const ex = new FakeExec().on((c) => (c[1] === "ps" && c.includes("label=ghaar.parent=ghaar-1") ? { stdout: "s1\ns2\n" } : c[1] === "ps" ? { stdout: "" } : undefined));
     const d = new Docker(ex);
     await d.rm([]);
     expect(ex.calls).toHaveLength(0);
     expect(await d.ps(["name=x"])).toEqual([]);
-    expect(await d.reapSiblings("ghr-1")).toEqual(["s1", "s2"]);
+    expect(await d.reapSiblings("ghaar-1")).toEqual(["s1", "s2"]);
     expect(ex.calls.at(-1)).toEqual(["docker", "rm", "-f", "s1", "s2"]);
     expect(ex.calls[0]).toEqual(["docker", "ps", "-a", "--format", "{{.Names}}", "--filter", "name=x"]);
   });
@@ -49,16 +49,16 @@ describe("Docker", () => {
     const ex = new FakeExec();
     const d = new Docker(ex);
     const got: string[] = [];
-    const h = d.logs("ghr-1", (l) => got.push(l));
-    ex.log("ghr-1", "hello");
+    const h = d.logs("ghaar-1", (l) => got.push(l));
+    ex.log("ghaar-1", "hello");
     h.kill();
     expect(got).toEqual(["hello"]);
-    expect(ex.killed).toEqual(["ghr-1"]);
-    await d.commit("ghr-1", "ghr-cache/u:latest");
-    await d.rmi("ghr-cache/u:latest");
+    expect(ex.killed).toEqual(["ghaar-1"]);
+    await d.commit("ghaar-1", "ghaar-cache/u:latest");
+    await d.rmi("ghaar-cache/u:latest");
     expect(ex.calls.slice(1)).toEqual([
-      ["docker", "commit", "ghr-1", "ghr-cache/u:latest"],
-      ["docker", "rmi", "-f", "ghr-cache/u:latest"],
+      ["docker", "commit", "ghaar-1", "ghaar-cache/u:latest"],
+      ["docker", "rmi", "-f", "ghaar-cache/u:latest"],
     ]);
   });
   test("imageCreated", async () => {
@@ -71,11 +71,11 @@ describe("Docker", () => {
     expect(await d.imageCreated("junk")).toBeNull();
   });
   test("listImages", async () => {
-    let out = JSON.stringify({ Repository: "ghr-cache/u", Tag: "latest", Size: "1.2GB", CreatedAt: "2024-01-02 03:04:05 +0000 UTC" });
+    let out = JSON.stringify({ Repository: "ghaar-cache/u", Tag: "latest", Size: "1.2GB", CreatedAt: "2024-01-02 03:04:05 +0000 UTC" });
     const ex = new FakeExec().on((c) => (c[1] === "image" ? { stdout: out } : undefined));
     const d = new Docker(ex);
-    expect(await d.listImages("ghr-cache/*")).toEqual([{ ref: "ghr-cache/u:latest", size: "1.2GB", createdAt: Date.parse("2024-01-02T03:04:05Z") }]);
+    expect(await d.listImages("ghaar-cache/*")).toEqual([{ ref: "ghaar-cache/u:latest", size: "1.2GB", createdAt: Date.parse("2024-01-02T03:04:05Z") }]);
     out = "";
-    expect(await d.listImages("ghr-cache/*")).toEqual([]);
+    expect(await d.listImages("ghaar-cache/*")).toEqual([]);
   });
 });

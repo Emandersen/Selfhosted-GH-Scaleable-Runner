@@ -8,7 +8,7 @@ import { FakeFetch, jsonRes, tempDir, testStore } from "./helpers.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PEM = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
-const CFG: AppConfig = { id: 42, slug: "ghr-x", clientId: "Iv1.x", pem: PEM, htmlUrl: "https://gh/apps/ghr-x" };
+const CFG: AppConfig = { id: 42, slug: "ghaar-x", clientId: "Iv1.x", pem: PEM, htmlUrl: "https://gh/apps/ghaar-x" };
 const NOW = 1_700_000_000_000;
 
 function setup(opts: { configured?: boolean } = {}) {
@@ -59,7 +59,7 @@ describe("GitHubApp", () => {
     const { app } = setup();
     expect(app.manifestUrl("", "s t")).toBe("https://gh/settings/apps/new?state=s%20t");
     expect(app.manifestUrl("acme", "s")).toBe("https://gh/organizations/acme/settings/apps/new?state=s");
-    expect(app.installUrl(CFG)).toBe("https://gh/apps/ghr-x/installations/new");
+    expect(app.installUrl(CFG)).toBe("https://gh/apps/ghaar-x/installations/new");
   });
 
   test("convert saves the app (encrypted) and returns the webhook secret; failures throw", async () => {

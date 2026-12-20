@@ -65,8 +65,8 @@ const jobs = [
 const cache = {
   ttlDays: 7,
   images: [
-    { ref: "ghr-cache/universal:latest", size: "1GB", createdAt: NOW - 1000, expiresAt: NOW + 3600_000 },
-    { ref: "ghr-cache/old:latest", size: "2GB", createdAt: NOW - 1000, expiresAt: NOW - 1 },
+    { ref: "ghaar-cache/universal:latest", size: "1GB", createdAt: NOW - 1000, expiresAt: NOW + 3600_000 },
+    { ref: "ghaar-cache/old:latest", size: "2GB", createdAt: NOW - 1000, expiresAt: NOW - 1 },
   ],
   disk: { toolcache: 2048, pkg: 0 },
 };
@@ -81,16 +81,16 @@ describe("pure helpers", () => {
 
   test("renderLogLines hides banner and filters", () => {
     const lines = [
-      { seq: 1, ts: NOW, runner: "ghr-a", line: "banner junk" },
-      { seq: 2, ts: NOW, runner: "ghr-a", line: "Listening for Jobs" },
-      { seq: 3, ts: NOW, runner: "ghr-b", line: "Listening for Jobs" },
-      { seq: 4, ts: NOW, runner: "ghr-b", line: "✖ failed <x>" },
+      { seq: 1, ts: NOW, runner: "ghaar-a", line: "banner junk" },
+      { seq: 2, ts: NOW, runner: "ghaar-a", line: "Listening for Jobs" },
+      { seq: 3, ts: NOW, runner: "ghaar-b", line: "Listening for Jobs" },
+      { seq: 4, ts: NOW, runner: "ghaar-b", line: "✖ failed <x>" },
     ];
     const all = renderLogLines(lines, null);
     expect(all).not.toContain("banner junk");
     expect(all).toContain("&lt;x&gt;");
     expect(all).toContain("log-fail");
-    expect(renderLogLines(lines, "ghr-a")).not.toContain("failed");
+    expect(renderLogLines(lines, "ghaar-a")).not.toContain("failed");
     expect(renderLogLines([], null)).toContain("no log output");
   });
 
@@ -128,18 +128,18 @@ describe("pure helpers", () => {
         lastError: "boom",
         watcher: { running: true, lastPollAt: null, lastError: "rate", rate: { remaining: 10, limit: 5000 } },
         runners: [
-          { name: "ghr-a", kind: "active", profile: "universal", target: "o/r", jobName: "build", assignedAt: NOW - 1000, startedAt: NOW - 9000 },
-          { name: "ghr-b", kind: "standby", profile: "universal", target: null, jobName: null, assignedAt: null, startedAt: NOW - 9000 },
+          { name: "ghaar-a", kind: "active", profile: "universal", target: "o/r", jobName: "build", assignedAt: NOW - 1000, startedAt: NOW - 9000 },
+          { name: "ghaar-b", kind: "standby", profile: "universal", target: null, jobName: null, assignedAt: null, startedAt: NOW - 9000 },
         ],
       }),
       [],
-      "ghr-a",
+      "ghaar-a",
       NOW,
     );
     expect(b).toContain(">resume<");
     expect(b).toContain("watcher: rate");
     expect(b).toContain("boom");
-    expect(b).toContain("log · ghr-a");
+    expect(b).toContain("log · ghaar-a");
     expect(b).toContain('class="click sel"');
     expect(b).toContain("last poll never");
   });
@@ -169,16 +169,16 @@ describe("pure helpers", () => {
     expect(form).toContain('value="http://h:8080"');
     const on = renderGitHubApp({
       configured: true,
-      slug: "ghr-x",
-      htmlUrl: "https://gh/apps/ghr-x",
-      installUrl: "https://gh/apps/ghr-x/installations/new",
+      slug: "ghaar-x",
+      htmlUrl: "https://gh/apps/ghaar-x",
+      installUrl: "https://gh/apps/ghaar-x/installations/new",
       error: "boom",
       installations: [
         { id: 1, account: "acme", type: "Organization", selection: "all" },
         { id: 2, account: "me", type: "User", selection: "selected" },
       ],
     });
-    expect(on).toContain('href="https://gh/apps/ghr-x/installations/new"');
+    expect(on).toContain('href="https://gh/apps/ghaar-x/installations/new"');
     expect(on).toContain("all repos");
     expect(on).toContain("selected repos");
     expect(on).toContain(">org<");
@@ -385,13 +385,13 @@ describe("App", () => {
     await H.app.boot();
     expect(H.es[0].url).toBe("/api/logs/stream");
     const es = H.es[0];
-    es.onmessage({ data: JSON.stringify({ seq: 1, ts: NOW, runner: "ghr-a", line: "[ghr] hello" }) });
+    es.onmessage({ data: JSON.stringify({ seq: 1, ts: NOW, runner: "ghaar-a", line: "[ghaar] hello" }) });
     expect(H.q("[data-logs]").textContent).toContain("hello");
     H.app.logs.length = 0;
-    for (let i = 0; i < 3000; i++) H.app.logs.push({ seq: i, ts: NOW, runner: "r", line: "[ghr] x" });
-    es.onmessage({ data: JSON.stringify({ seq: 9, ts: NOW, runner: "r", line: "[ghr] y" }) });
+    for (let i = 0; i < 3000; i++) H.app.logs.push({ seq: i, ts: NOW, runner: "r", line: "[ghaar] x" });
+    es.onmessage({ data: JSON.stringify({ seq: 9, ts: NOW, runner: "r", line: "[ghaar] y" }) });
     expect(H.app.logs.length).toBe(3000);
-    expect(H.app.logs.at(-1)!.line).toBe("[ghr] y");
+    expect(H.app.logs.at(-1)!.line).toBe("[ghaar] y");
     // non-stick: pretend scrolled up
     const el = H.q("[data-logs]") as any;
     Object.defineProperty(el, "scrollHeight", { value: 1000, configurable: true });
@@ -463,10 +463,10 @@ describe("App", () => {
       .on("POST /api/actions/kill-all", { ok: true })
       .on("POST /api/actions/spawn", () => ({ status: 409, body: { error: "at capacity" } }))
       .on("POST /api/auth/logout", { ok: true })
-      .on("GET /api/status", status({ runners: [{ name: "ghr-a", kind: "standby", profile: "universal", startedAt: NOW }] }));
+      .on("GET /api/status", status({ runners: [{ name: "ghaar-a", kind: "standby", profile: "universal", startedAt: NOW }] }));
     await H.app.boot();
-    await H.click('[data-action="filter"][data-runner="ghr-a"]');
-    expect(H.app.filter).toBe("ghr-a");
+    await H.click('[data-action="filter"][data-runner="ghaar-a"]');
+    expect(H.app.filter).toBe("ghaar-a");
     await H.click('[data-action="filter"][data-runner=""]');
     expect(H.app.filter).toBeNull();
     await H.click('[data-action="drain"]');
@@ -589,7 +589,7 @@ describe("App", () => {
 
     await H.click('[data-tab="cache"]');
     await H.click('[data-action="cache-clear-image"]');
-    expect(H.last("/api/cache/clear")!.body).toEqual({ image: "ghr-cache/universal:latest" });
+    expect(H.last("/api/cache/clear")!.body).toEqual({ image: "ghaar-cache/universal:latest" });
     await H.click('[data-action="cache-clear-disk"]');
     expect(H.last("/api/cache/clear")!.body).toEqual({ disk: true });
     H.confirmAnswer = false;
@@ -614,7 +614,7 @@ describe("App", () => {
   test("github app: post-install hash opens targets with a flash; sync; disconnect", async () => {
     H = new Harness("#targets:synced:2");
     const connected = {
-      configured: true, slug: "ghr-x", htmlUrl: "https://gh/apps/ghr-x", installUrl: "https://gh/apps/ghr-x/installations/new", error: null,
+      configured: true, slug: "ghaar-x", htmlUrl: "https://gh/apps/ghaar-x", installUrl: "https://gh/apps/ghaar-x/installations/new", error: null,
       installations: [{ id: 1, account: "acme", type: "Organization", selection: "all" }],
     };
     H.authed().on("GET /api/github-app", connected).on("POST /api/github-app/sync", { added: ["acme", "me/x"], installations: [] }).on("DELETE /api/github-app", { ok: true });
@@ -693,7 +693,7 @@ describe("autoStart", () => {
     expect(autoStart({})).toBeNull();
     const d = new Window().document;
     d.body.innerHTML = '<div id="app"></div>';
-    expect(autoStart({ document: d, __GHR_TEST__: true })).toBeNull();
+    expect(autoStart({ document: d, __GHAAR_TEST__: true })).toBeNull();
     const fn = function (this: unknown) {
       return 1;
     };

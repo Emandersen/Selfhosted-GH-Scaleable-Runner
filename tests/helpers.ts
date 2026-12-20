@@ -63,7 +63,7 @@ export class FakeExec implements Exec {
   }
 }
 
-export function tempDir(prefix = "ghr-test-"): string {
+export function tempDir(prefix = "ghaar-test-"): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 

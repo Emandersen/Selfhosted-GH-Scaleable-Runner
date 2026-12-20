@@ -48,7 +48,7 @@ export class Docker {
   }
 
   async reapSiblings(parent: string): Promise<string[]> {
-    const names = await this.ps([`label=ghr.parent=${parent}`]);
+    const names = await this.ps([`label=ghaar.parent=${parent}`]);
     await this.rm(names);
     return names;
   }

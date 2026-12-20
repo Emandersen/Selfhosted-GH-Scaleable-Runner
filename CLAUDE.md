@@ -9,4 +9,4 @@
 - Bun's `fs.chmod` drops the sticky bit (0o1000); the orchestrator shells out to `chmod 1777`.
 - UI tests use a standalone happy-dom `Window` (not GlobalRegistrator) so other test files keep real `fetch`.
 - Bash hooks: test via `bash <script>` with stub `docker`/`sudo` on PATH (`tests/hooks.test.ts`). Don't rely on `#!/bin/bash` existing (NixOS).
-- Orchestrator container name must not start with `ghr-` (hygiene and kill-all reap `name=^ghr-`).
+- Orchestrator container name must not start with `ghaar-` (hygiene and kill-all reap `name=^ghaar-`).

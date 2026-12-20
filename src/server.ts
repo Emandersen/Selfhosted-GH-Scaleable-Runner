@@ -45,7 +45,7 @@ export class HttpError extends Error {
   }
 }
 
-const COOKIE = "ghr_session";
+const COOKIE = "ghaar_session";
 const CACHE_DISK_DIRS = ["toolcache", "pkg"];
 
 export function parseCookies(header: string | null): Record<string, string> {
@@ -244,7 +244,7 @@ export function createHandler(d: ServerDeps) {
       void d.app
         .sync()
         .then(() => orch.reconcile())
-        .catch((e: Error) => d.logs.publish("orchestrator", `[ghr] error: GitHub App sync after ${event} failed: ${e.message}`));
+        .catch((e: Error) => d.logs.publish("orchestrator", `[ghaar] error: GitHub App sync after ${event} failed: ${e.message}`));
       return json({ syncing: true });
     }
     if (event !== "workflow_job") return json({ ignored: true });
@@ -450,7 +450,7 @@ export function createHandler(d: ServerDeps) {
       store.setRaw("githubAppState", ":0");
       const cfg = await d.app.convert(String(url.searchParams.get("code")));
       if (cfg.webhookSecret) store.updateSettings({ webhookSecret: cfg.webhookSecret });
-      d.logs.publish("orchestrator", `[ghr] GitHub App ${cfg.slug} created`);
+      d.logs.publish("orchestrator", `[ghaar] GitHub App ${cfg.slug} created`);
       return redirect(d.app.installUrl(cfg));
     }
     if (path === "/api/github-app/setup" && method === "GET") {
@@ -526,7 +526,7 @@ export function createHandler(d: ServerDeps) {
     // ---- cache ----
     if (path === "/api/cache" && method === "GET") {
       const ttlDays = store.getSettings().cacheTtlDays;
-      const images = (await d.docker.listImages("ghr-cache/*")).map((i) => ({
+      const images = (await d.docker.listImages("ghaar-cache/*")).map((i) => ({
         ...i,
         expiresAt: i.createdAt + ttlDays * 86_400_000,
       }));
@@ -535,10 +535,10 @@ export function createHandler(d: ServerDeps) {
     if (path === "/api/cache/clear" && method === "POST") {
       const b = await body<{ image?: string; all?: boolean; disk?: boolean }>(req);
       if (b.image) {
-        if (!b.image.startsWith("ghr-cache/")) throw new HttpError(400, "only ghr-cache images can be cleared");
+        if (!b.image.startsWith("ghaar-cache/")) throw new HttpError(400, "only ghaar-cache images can be cleared");
         await d.docker.rmi(b.image);
       }
-      if (b.all) for (const i of await d.docker.listImages("ghr-cache/*")) await d.docker.rmi(i.ref);
+      if (b.all) for (const i of await d.docker.listImages("ghaar-cache/*")) await d.docker.rmi(i.ref);
       if (b.all || b.disk) {
         for (const dir of CACHE_DISK_DIRS) {
           const p = join(d.cfg.dataDir, ".cache", dir);

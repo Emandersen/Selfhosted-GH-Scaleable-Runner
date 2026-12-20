@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildUi, startApp } from "../src/main.ts";
+import { buildUi, migrateDbFile, startApp } from "../src/main.ts";
 import { FakeExec, FakeFetch, jsonRes, seedRunnerDist, tempDir, testConfig, until } from "./helpers.ts";
 
 function env(extra: Record<string, string> = {}) {
@@ -27,7 +27,7 @@ describe("main", () => {
     try {
       expect(app.store.hasPassword()).toBe(true);
       expect(await app.store.checkPassword("supersecret")).toBe(true);
-      expect(out.some((l) => /^\d{4}-.*Z orchestrator \[ghr\] web UI listening on :\d+$/.test(l))).toBe(true);
+      expect(out.some((l) => /^\d{4}-.*Z orchestrator \[ghaar\] web UI listening on :\d+$/.test(l))).toBe(true);
       expect(app.orch.counts().standby).toBe(1);
       expect(app.watcher.running).toBe(true);
       expect(await app.alert({ title: "t", message: "m" })).toEqual([]);
@@ -86,5 +86,21 @@ describe("main", () => {
       app.orch.stop();
       app.server.stop(true);
     }
+  });
+});
+
+describe("legacy rename (#8)", () => {
+  test("migrateDbFile moves ghr.sqlite (+WAL/SHM) to ghaar.sqlite once, never over existing data", () => {
+    const d = tempDir();
+    expect(migrateDbFile(d)).toBe(false); // nothing to migrate
+    writeFileSync(join(d, "ghr.sqlite"), "db");
+    writeFileSync(join(d, "ghr.sqlite-wal"), "wal");
+    expect(migrateDbFile(d)).toBe(true);
+    expect(readFileSync(join(d, "ghaar.sqlite"), "utf8")).toBe("db");
+    expect(readFileSync(join(d, "ghaar.sqlite-wal"), "utf8")).toBe("wal");
+    expect(existsSync(join(d, "ghr.sqlite"))).toBe(false);
+    writeFileSync(join(d, "ghr.sqlite"), "old");
+    expect(migrateDbFile(d)).toBe(false); // ghaar.sqlite exists: leave both alone
+    expect(readFileSync(join(d, "ghaar.sqlite"), "utf8")).toBe("db");
   });
 });

@@ -67,11 +67,11 @@ describe("GitHub", () => {
   test("generateJitConfig for org and repo", async () => {
     const f = new FakeFetch().on("POST", /generate-jitconfig$/, () => jsonRes({ encoded_jit_config: "JIT" }));
     const gh = new GitHub(f.fn, "https://api");
-    expect(await gh.generateJitConfig(org, "t", "ghr-1", ["a"])).toBe("JIT");
-    expect(await gh.generateJitConfig(repo, "t", "ghr-1", ["a"])).toBe("JIT");
+    expect(await gh.generateJitConfig(org, "t", "ghaar-1", ["a"])).toBe("JIT");
+    expect(await gh.generateJitConfig(repo, "t", "ghaar-1", ["a"])).toBe("JIT");
     expect(f.calls[0]!.url).toBe("https://api/orgs/acme/actions/runners/generate-jitconfig");
     expect(f.calls[1]!.url).toBe("https://api/repos/o/r/actions/runners/generate-jitconfig");
-    expect(JSON.parse(f.calls[0]!.init.body as string)).toEqual({ name: "ghr-1", runner_group_id: 1, labels: ["a"], work_folder: "_work" });
+    expect(JSON.parse(f.calls[0]!.init.body as string)).toEqual({ name: "ghaar-1", runner_group_id: 1, labels: ["a"], work_folder: "_work" });
     expect((f.calls[0]!.init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
   });
 
@@ -126,25 +126,25 @@ describe("latestRunnerAsset", () => {
 
 describe("buildRunArgs", () => {
   const spec = {
-    name: "ghr-abc",
+    name: "ghaar-abc",
     kind: "standby" as const,
     profileId: 3,
     image: "img:1",
     entrypoint: "",
     extraFlags: "--memory 2g",
-    hostTmp: "/tmp/ghr/ghr-abc/tmp",
-    hostRunnerDir: "/srv/data/runners/ghr-abc",
+    hostTmp: "/tmp/ghaar/ghaar-abc/tmp",
+    hostRunnerDir: "/srv/data/runners/ghaar-abc",
     hostDataDir: "/srv/data",
   };
   test("mounts, env, labels and never a JIT env var", () => {
     const a = buildRunArgs(spec);
     const joined = a.join(" ");
-    expect(a.slice(0, 3)).toEqual(["-d", "--name", "ghr-abc"]);
+    expect(a.slice(0, 3)).toEqual(["-d", "--name", "ghaar-abc"]);
     expect(a.slice(-4)).toEqual(["--entrypoint", "/bin/bash", "img:1", "/hooks/runner-entrypoint.sh"]);
     for (const v of [
-      "/tmp/ghr/ghr-abc/tmp:/tmp",
-      "/tmp/ghr/ghr-abc/tmp:/tmp/ghr/ghr-abc/tmp",
-      "/srv/data/runners/ghr-abc:/workspace/actions-runner",
+      "/tmp/ghaar/ghaar-abc/tmp:/tmp",
+      "/tmp/ghaar/ghaar-abc/tmp:/tmp/ghaar/ghaar-abc/tmp",
+      "/srv/data/runners/ghaar-abc:/workspace/actions-runner",
       "/srv/data/.cache/toolcache:/opt/hostedtoolcache",
       "/srv/data/.cache/pkg:/cache/pkg",
       "/var/run/docker.sock:/var/run/docker.sock",
@@ -155,8 +155,8 @@ describe("buildRunArgs", () => {
     // The runner deletes and recreates dirs under _work at job start; a bind mount there fails with EBUSY.
     expect(a.filter((x, i) => a[i - 1] === "-v" && x.split(":")[1]!.startsWith("/workspace/actions-runner/"))).toEqual([]);
     for (const e of [
-      "RUNNER_HOST_TMP=/tmp/ghr/ghr-abc/tmp",
-      "RUNNER_CONTAINER_NAME=ghr-abc",
+      "RUNNER_HOST_TMP=/tmp/ghaar/ghaar-abc/tmp",
+      "RUNNER_CONTAINER_NAME=ghaar-abc",
       "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/hooks/cleanup-tmp.sh",
       "RUNNER_TOOL_CACHE=/opt/hostedtoolcache",
       "COMPOSER_CACHE_DIR=/cache/pkg/composer",
@@ -165,7 +165,7 @@ describe("buildRunArgs", () => {
       "GOMODCACHE=/cache/pkg/go",
     ])
       expect(joined).toContain(`-e ${e}`);
-    expect(joined).toContain("--label ghr.managed=1 --label ghr.kind=standby --label ghr.profile=3");
+    expect(joined).toContain("--label ghaar.managed=1 --label ghaar.kind=standby --label ghaar.profile=3");
     expect(joined).toContain("--memory 2g");
     expect(joined).not.toMatch(/JIT/);
     expect(joined).not.toContain("RUNNER_ENTRYPOINT");
@@ -275,7 +275,7 @@ describe("limitFlags (#13)", () => {
   });
 
   test("buildRunArgs places limit flags before user extra flags (so extra flags can still override)", () => {
-    const a = buildRunArgs({ name: "ghr-x", kind: "active", profileId: 1, image: "img", entrypoint: "", extraFlags: "--cpus 1", limits: { cpus: "4" }, hostTmp: "/t", hostRunnerDir: "/r", hostDataDir: "/d" });
+    const a = buildRunArgs({ name: "ghaar-x", kind: "active", profileId: 1, image: "img", entrypoint: "", extraFlags: "--cpus 1", limits: { cpus: "4" }, hostTmp: "/t", hostRunnerDir: "/r", hostDataDir: "/d" });
     expect(a.indexOf("4")).toBeLessThan(a.lastIndexOf("1"));
     expect(a.join(" ")).toContain("--cpus 4");
   });
@@ -303,7 +303,7 @@ describe("fork detection (#12)", () => {
 
 describe("isolated profile (#12)", () => {
   test("no docker socket, no docker wrapper, no shared host caches", () => {
-    const spec = { name: "ghr-x", kind: "active" as const, profileId: 1, image: "img", entrypoint: "", extraFlags: "", hostTmp: "/t", hostRunnerDir: "/r", hostDataDir: "/d" };
+    const spec = { name: "ghaar-x", kind: "active" as const, profileId: 1, image: "img", entrypoint: "", extraFlags: "", hostTmp: "/t", hostRunnerDir: "/r", hostDataDir: "/d" };
     const open = buildRunArgs(spec).join(" ");
     const iso = buildRunArgs({ ...spec, isolated: true }).join(" ");
     for (const m of ["/var/run/docker.sock", "docker-tmp-wrapper.sh", "/d/.cache/toolcache", "/d/.cache/pkg"]) {

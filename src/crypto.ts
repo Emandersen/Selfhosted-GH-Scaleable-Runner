@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 
 export function deriveKey(secret: string): Buffer {
-  return createHash("sha256").update(`ghr-pat-key:${secret}`).digest();
+  return createHash("sha256").update(`ghaar-pat-key:${secret}`).digest();
 }
 
 export function encrypt(key: Buffer, plain: string): string {

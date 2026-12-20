@@ -12,7 +12,7 @@ describe("config", () => {
   test("defaults", () => {
     const c = loadConfig({});
     expect(c).toMatchObject({
-      port: 8080, dataDir: "/data", hostDataDir: "/data", hostTmpDir: "/tmp/ghr", globalMaxRunners: 4,
+      port: 8080, dataDir: "/data", hostDataDir: "/data", hostTmpDir: "/tmp/ghaar", globalMaxRunners: 4,
       minStandbyRunners: 1, pollInterval: 3, cacheTtlDays: 7, maxJobMinutes: 60, dockerBin: "docker",
       defaultImage: "catthehacker/ubuntu:full-latest", wipeImage: "alpine:3", secretKey: undefined, adminPassword: undefined,
     });
@@ -64,9 +64,9 @@ describe("crypto", () => {
 describe("shared", () => {
   test("classifyLine", () => {
     expect(classifyLine("2024 Running job: build")).toBe("job");
-    expect(classifyLine("[ghr] ▶ job x")).toBe("job");
+    expect(classifyLine("[ghaar] ▶ job x")).toBe("job");
     expect(classifyLine("Job build completed with result: Succeeded")).toBe("ok");
-    expect(classifyLine("[ghr] ✔ succeeded")).toBe("ok");
+    expect(classifyLine("[ghaar] ✔ succeeded")).toBe("ok");
     expect(classifyLine("Job x completed with result: Failed")).toBe("fail");
     expect(classifyLine("✖ timeout")).toBe("fail");
     expect(classifyLine("Error: boom")).toBe("error");
@@ -75,13 +75,13 @@ describe("shared", () => {
   test("hideBanner", () => {
     const lines = [
       { runner: "a", line: "banner" },
-      { runner: "a", line: "[ghr] standby" },
+      { runner: "a", line: "[ghaar] standby" },
       { runner: "a", line: "√ Connected" },
       { runner: "a", line: "Listening for Jobs" },
       { runner: "a", line: "Running job: x" },
       { runner: "b", line: "banner b" },
     ];
-    expect(hideBanner(lines).map((l) => l.line)).toEqual(["[ghr] standby", "Running job: x"]);
+    expect(hideBanner(lines).map((l) => l.line)).toEqual(["[ghaar] standby", "Running job: x"]);
   });
   test("formatDuration / formatBytes", () => {
     expect(formatDuration(5)).toBe("5s");

@@ -103,7 +103,7 @@ export class GitHubApp {
   async convert(code: string): Promise<AppConfig & { webhookSecret: string | null }> {
     const res = await this.fetchFn(`${this.api}/app-manifests/${encodeURIComponent(code)}/conversions`, {
       method: "POST",
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "selfhosted-gh-scaleable-runner" },
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "ghaar" },
     });
     if (!res.ok) throw new Error(`GitHub App creation failed: HTTP ${res.status}`);
     const r = (await res.json()) as {

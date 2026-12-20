@@ -217,7 +217,7 @@ describe("server", () => {
   test("jobs", async () => {
     const c = setup();
     await c.login();
-    const job = c.store.addJob({ target: "o/r", jobName: "b", profile: "universal", runner: "ghr-1", startedAt: 1, finishedAt: 2, durationSec: 1, status: "failed", exitCode: 1, log: "Error x" });
+    const job = c.store.addJob({ target: "o/r", jobName: "b", profile: "universal", runner: "ghaar-1", startedAt: 1, finishedAt: 2, durationSec: 1, status: "failed", exitCode: 1, log: "Error x" });
     const list = await c.j("GET", "/api/jobs");
     expect(list.body).toHaveLength(1);
     expect(list.body[0].log).toBeUndefined();
@@ -244,14 +244,14 @@ describe("server", () => {
   test("cache listing and clearing", async () => {
     const c = setup();
     await c.login();
-    const img = JSON.stringify({ Repository: "ghr-cache/universal", Tag: "latest", Size: "2GB", CreatedAt: "2024-01-01 00:00:00 +0000 UTC" });
+    const img = JSON.stringify({ Repository: "ghaar-cache/universal", Tag: "latest", Size: "2GB", CreatedAt: "2024-01-01 00:00:00 +0000 UTC" });
     c.exec.on((x) => (x[1] === "image" && x[2] === "ls" ? { stdout: img } : x[0] === "du" ? (x[2]!.endsWith("pkg") ? { code: 1 } : { stdout: `1234\t${x[2]}` }) : undefined));
     const r = await c.j("GET", "/api/cache");
-    expect(r.body.images[0]).toMatchObject({ ref: "ghr-cache/universal:latest", size: "2GB", expiresAt: Date.parse("2024-01-01T00:00:00Z") + 7 * 86_400_000 });
+    expect(r.body.images[0]).toMatchObject({ ref: "ghaar-cache/universal:latest", size: "2GB", expiresAt: Date.parse("2024-01-01T00:00:00Z") + 7 * 86_400_000 });
     expect(r.body.disk).toEqual({ toolcache: 1234, pkg: 0 });
     expect((await c.j("POST", "/api/cache/clear", { image: "ubuntu:latest" })).status).toBe(400);
-    await c.j("POST", "/api/cache/clear", { image: "ghr-cache/x:latest" });
-    expect(c.exec.calls).toContainEqual(["docker", "rmi", "-f", "ghr-cache/x:latest"]);
+    await c.j("POST", "/api/cache/clear", { image: "ghaar-cache/x:latest" });
+    expect(c.exec.calls).toContainEqual(["docker", "rmi", "-f", "ghaar-cache/x:latest"]);
     const f = join(c.cfg.dataDir, ".cache", "pkg", "npm", "blob");
     mkdirSync(join(c.cfg.dataDir, ".cache", "pkg", "npm"), { recursive: true });
     writeFileSync(f, "x");
@@ -259,16 +259,16 @@ describe("server", () => {
     expect(existsSync(f)).toBe(false);
     expect(existsSync(join(c.cfg.dataDir, ".cache", "toolcache"))).toBe(true);
     await c.j("POST", "/api/cache/clear", { all: true });
-    expect(c.exec.calls).toContainEqual(["docker", "rmi", "-f", "ghr-cache/universal:latest"]);
+    expect(c.exec.calls).toContainEqual(["docker", "rmi", "-f", "ghaar-cache/universal:latest"]);
     expect((await c.j("POST", "/api/cache/clear", {})).body).toEqual({ ok: true });
   });
 
   test("SSE log stream replays and streams, filters by runner", async () => {
     const c = setup();
     await c.login();
-    c.logs.publish("ghr-a", "old a");
-    c.logs.publish("ghr-b", "old b");
-    const res = await c.call("GET", "/api/logs/stream?runner=ghr-a");
+    c.logs.publish("ghaar-a", "old a");
+    c.logs.publish("ghaar-b", "old b");
+    const res = await c.call("GET", "/api/logs/stream?runner=ghaar-a");
     expect(res.headers.get("content-type")).toBe("text/event-stream");
     expect(c.timeouts).toEqual([0]);
     const reader = res.body!.getReader();
@@ -278,14 +278,14 @@ describe("server", () => {
       while (!text.includes(s)) text += dec.decode((await reader.read()).value);
     };
     await readUntil("old a");
-    c.logs.publish("ghr-b", "new b");
-    c.logs.publish("ghr-a", "new a");
+    c.logs.publish("ghaar-b", "new b");
+    c.logs.publish("ghaar-a", "new a");
     await readUntil("new a");
     expect(text).toContain(": connected");
     expect(text).not.toContain("old b");
     expect(text).not.toContain("new b");
     await reader.cancel();
-    c.logs.publish("ghr-a", "after cancel"); // no throw after unsubscribe
+    c.logs.publish("ghaar-a", "after cancel"); // no throw after unsubscribe
 
     const all = await c.call("GET", "/api/logs/stream");
     const r2 = all.body!.getReader();
@@ -383,13 +383,13 @@ describe("GitHub App routes", () => {
 
     expect((await c.j("GET", "/api/github-app/callback?code=c&state=wrong")).status).toBe(400);
     c.fetch.on("POST", /app-manifests\/c1\/conversions/, () =>
-      jsonRes({ id: 1, slug: "ghr-x", client_id: "Iv1", pem: PEM, html_url: "https://gh/apps/ghr-x", webhook_secret: "whsec", owner: { login: "me", type: "User" } }, 201),
+      jsonRes({ id: 1, slug: "ghaar-x", client_id: "Iv1", pem: PEM, html_url: "https://gh/apps/ghaar-x", webhook_secret: "whsec", owner: { login: "me", type: "User" } }, 201),
     );
     const cb = await c.call("GET", `/api/github-app/callback?code=c1&state=${state}`);
     expect(cb.status).toBe(302);
-    expect(cb.headers.get("location")).toBe("https://gh/apps/ghr-x/installations/new");
+    expect(cb.headers.get("location")).toBe("https://gh/apps/ghaar-x/installations/new");
     expect(c.store.getSettings().webhookSecret).toBe("whsec");
-    expect(c.logs.recent().some((l) => l.line.includes("GitHub App ghr-x created"))).toBe(true);
+    expect(c.logs.recent().some((l) => l.line.includes("GitHub App ghaar-x created"))).toBe(true);
     // state is single-use
     expect((await c.j("GET", `/api/github-app/callback?code=c1&state=${state}`)).status).toBe(400);
 
@@ -403,7 +403,7 @@ describe("GitHub App routes", () => {
     expect(c.store.listTargets().map((t) => t.name)).toEqual(["acme"]);
 
     const st = await c.j("GET", "/api/github-app");
-    expect(st.body).toMatchObject({ configured: true, slug: "ghr-x", installUrl: "https://gh/apps/ghr-x/installations/new", error: null });
+    expect(st.body).toMatchObject({ configured: true, slug: "ghaar-x", installUrl: "https://gh/apps/ghaar-x/installations/new", error: null });
     expect(st.body.installations).toEqual([{ id: 3, account: "acme", type: "Organization", selection: "all" }]);
     expect(JSON.stringify(st.body)).not.toContain("PRIVATE KEY");
 

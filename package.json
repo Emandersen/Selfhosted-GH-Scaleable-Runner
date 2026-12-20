@@ -1,5 +1,5 @@
 {
-  "name": "selfhosted-gh-scaleable-runner",
+  "name": "ghaar",
   "version": "0.1.0",
   "private": true,
   "type": "module",

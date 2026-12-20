@@ -66,19 +66,23 @@ describe("helpers", () => {
 describe("Orchestrator", () => {
   test("init installs hooks, cleans orphans, boots warm standby", async () => {
     const c = setup();
-    mkdirSync(join(c.cfg.hostTmpDir, "ghr-stale", "tmp"), { recursive: true });
+    mkdirSync(join(c.cfg.hostTmpDir, "ghaar-stale", "tmp"), { recursive: true });
     mkdirSync(join(c.cfg.hostTmpDir, "keep-me"), { recursive: true });
-    mkdirSync(join(c.cfg.dataDir, "runners", "ghr-old"), { recursive: true });
-    c.exec.on((x) => (x[1] === "ps" && x.includes("name=^ghr-") ? { stdout: "ghr-orphan\n" } : x[1] === "ps" ? { stdout: "sib\n" } : undefined));
+    mkdirSync(join(c.cfg.hostTmpDir, "ghr-legacy", "tmp"), { recursive: true });
+    mkdirSync(join(c.cfg.dataDir, "runners", "ghaar-old"), { recursive: true });
+    const psOut: Record<string, string> = { "name=^ghaar-": "ghaar-orphan\n", "label=ghaar.parent": "sib\n", "name=^ghr-": "ghr-legacy\nsib\n", "label=ghr.parent": "" };
+    c.exec.on((x) => (x[1] === "ps" ? { stdout: psOut[x.at(-1)!] ?? "" } : undefined));
     await c.orch.init();
     for (const h of ["docker-tmp-wrapper.sh", "cleanup-tmp.sh", "runner-entrypoint.sh"]) {
       expect(statSync(join(c.cfg.dataDir, "hooks", h)).mode & 0o777).toBe(0o755);
     }
     for (const d of ["toolcache", "pkg/npm", "pkg/go"]) expect(existsSync(join(c.cfg.dataDir, ".cache", d))).toBe(true);
-    expect(c.exec.calls).toContainEqual(["docker", "rm", "-f", "ghr-orphan", "sib"]);
-    expect(existsSync(join(c.cfg.hostTmpDir, "ghr-stale"))).toBe(false);
+    // legacy (pre-rename) ghr-* containers are reaped too, deduplicated
+    expect(c.exec.calls).toContainEqual(["docker", "rm", "-f", "ghaar-orphan", "sib", "ghr-legacy"]);
+    expect(existsSync(join(c.cfg.hostTmpDir, "ghr-legacy"))).toBe(false);
+    expect(existsSync(join(c.cfg.hostTmpDir, "ghaar-stale"))).toBe(false);
     expect(existsSync(join(c.cfg.hostTmpDir, "keep-me"))).toBe(true);
-    expect(existsSync(join(c.cfg.dataDir, "runners", "ghr-old"))).toBe(false);
+    expect(existsSync(join(c.cfg.dataDir, "runners", "ghaar-old"))).toBe(false);
     expect(c.orch.counts()).toEqual({ active: 0, standby: 1, total: 1, max: 4 });
     const [r] = [...c.orch.runners.values()];
     expect(r!.ready).toBe(true);
@@ -125,7 +129,7 @@ describe("Orchestrator", () => {
     expect(await c.orch.dispatch(c.target)).toBe(true);
     expect(jitAtRun).toBe("ENCODED-JIT");
     expect(c.orch.counts()).toMatchObject({ active: 1, standby: 0 });
-    expect(runs(c)[0]!.join(" ")).toContain("ghr.kind=active");
+    expect(runs(c)[0]!.join(" ")).toContain("ghaar.kind=active");
   });
 
   test("dispatch refuses when draining, missing creds, at caps", async () => {
@@ -164,7 +168,7 @@ describe("Orchestrator", () => {
     const r = [...c.orch.runners.values()][0]!;
     await c.orch.dispatch(c.target);
     await until(() => c.orch.counts().standby === 1);
-    c.exec.on((x) => (x[1] === "ps" && x.includes(`label=ghr.parent=${r.name}`) ? { stdout: "leaked\n" } : undefined));
+    c.exec.on((x) => (x[1] === "ps" && x.includes(`label=ghaar.parent=${r.name}`) ? { stdout: "leaked\n" } : undefined));
     c.exec.log(r.name, "2024-01-01 Running job: build");
     expect(r.jobName).toBe("build");
     for (let i = 0; i < 510; i++) c.exec.log(r.name, `line ${i}`);
@@ -174,7 +178,7 @@ describe("Orchestrator", () => {
     c.exec.exit(r.name, 0);
     await r.exited;
     expect(c.exec.calls).toContainEqual(["docker", "rm", "-f", "leaked"]);
-    expect(c.exec.calls).toContainEqual(["docker", "commit", r.name, "ghr-cache/universal:latest"]);
+    expect(c.exec.calls).toContainEqual(["docker", "commit", r.name, "ghaar-cache/universal:latest"]);
     expect(c.exec.killed).toContain(r.name);
     expect(existsSync(join(c.cfg.hostTmpDir, r.name))).toBe(false);
     expect(existsSync(join(c.cfg.dataDir, "runners", r.name))).toBe(false);
@@ -192,7 +196,7 @@ describe("Orchestrator", () => {
     await c.orch.init();
     const r = [...c.orch.runners.values()][0]!;
     expect(r.fromCache).toBe(true);
-    expect(runs(c)[0]).toContain("ghr-cache/universal:latest");
+    expect(runs(c)[0]).toContain("ghaar-cache/universal:latest");
     await c.orch.dispatch(c.target);
     c.exec.log(r.name, "Job x completed with result: Failed");
     c.exec.exit(r.name, 0);
@@ -248,7 +252,7 @@ describe("Orchestrator", () => {
     expect(await c.orch.cacheValid("x")).toBe(false);
     const p = c.store.createProfile({ name: "Custom", image: "my/img", entrypoint: "", extraFlags: "", labels: [], autoCommitCache: false, minStandby: 0, maxJobMinutes: 5 });
     expect(await c.orch.resolveImage(p)).toEqual({ image: "my/img", fromCache: false });
-    expect(c.orch.cacheRef(p)).toBe("ghr-cache/custom:latest");
+    expect(c.orch.cacheRef(p)).toBe("ghaar-cache/custom:latest");
   });
 
   test("watchdog kills jobs over MAX_JOB_MINUTES and records timeout", async () => {
@@ -366,7 +370,7 @@ describe("Orchestrator", () => {
     await c.orch.init();
     expect(c.orch.counts().total).toBe(0);
     expect(c.orch.lastError).toContain("no such image");
-    expect(c.logs.recent("orchestrator").at(-1)!.line).toContain("[ghr] error:");
+    expect(c.logs.recent("orchestrator").at(-1)!.line).toContain("[ghaar] error:");
     c.exec.handlers.unshift((x) => (x[0] === "cp" ? { code: 1, stderr: "cp boom" } : undefined));
     await expect(c.orch.manualSpawn(1)).rejects.toThrow("cp boom");
   });
@@ -507,27 +511,27 @@ describe("Orchestrator", () => {
 
   test("wipe falls back to a root container for undeletable files", async () => {
     const c = setup();
-    const dir = join(c.cfg.hostTmpDir, "ghr-locked");
+    const dir = join(c.cfg.hostTmpDir, "ghaar-locked");
     mkdirSync(join(dir, "sub"), { recursive: true });
     writeFileSync(join(dir, "sub", "f"), "x");
     chmodSync(join(dir, "sub"), 0o500);
     c.exec.on((x) => {
-      if (x.includes("/host/ghr-locked:/wipe")) {
+      if (x.includes("/host/ghaar-locked:/wipe")) {
         chmodSync(join(dir, "sub"), 0o700);
         return { code: 0 };
       }
       return undefined;
     });
-    await c.orch.wipe(dir, "/host/ghr-locked");
+    await c.orch.wipe(dir, "/host/ghaar-locked");
     expect(existsSync(dir)).toBe(false);
-    expect(c.exec.find((x) => x.includes("alpine:3"))[0]).toEqual(["docker", "run", "--rm", "-v", "/host/ghr-locked:/wipe", "alpine:3", "sh", "-c", "rm -rf /wipe/* /wipe/.[!.]* /wipe/..?*"]);
+    expect(c.exec.find((x) => x.includes("alpine:3"))[0]).toEqual(["docker", "run", "--rm", "-v", "/host/ghaar-locked:/wipe", "alpine:3", "sh", "-c", "rm -rf /wipe/* /wipe/.[!.]* /wipe/..?*"]);
 
     // still undeletable after fallback -> recorded, not thrown
-    const dir2 = join(c.cfg.hostTmpDir, "ghr-stuck");
+    const dir2 = join(c.cfg.hostTmpDir, "ghaar-stuck");
     mkdirSync(join(dir2, "sub"), { recursive: true });
     writeFileSync(join(dir2, "sub", "f"), "x");
     chmodSync(join(dir2, "sub"), 0o500);
-    await c.orch.wipe(dir2, "/host/ghr-stuck");
+    await c.orch.wipe(dir2, "/host/ghaar-stuck");
     expect(c.orch.lastError).toContain("could not remove");
     chmodSync(join(dir2, "sub"), 0o700);
   });

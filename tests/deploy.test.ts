@@ -11,9 +11,9 @@ describe("docker-compose.yml", () => {
   const compose = Bun.YAML.parse(read("docker-compose.yml")) as any;
   const svc = compose.services.orchestrator;
 
-  test("container name is not reaped by ghr-* hygiene", () => {
+  test("container name is not reaped by ghaar-* hygiene", () => {
     expect(svc.container_name).toBeTruthy();
-    expect(svc.container_name).not.toMatch(/^ghr-/);
+    expect(svc.container_name).not.toMatch(/^ghaar-/);
   });
 
   test("mounts the docker socket, data dir and the tmp dir at an identical path", () => {
@@ -22,7 +22,7 @@ describe("docker-compose.yml", () => {
     const tmp = svc.volumes.find((v: string) => v.startsWith("${HOST_TMP_DIR"));
     const [src, dst] = tmp.split(/:(?=\$)/);
     expect(src).toBe(dst);
-    expect(svc.environment.HOST_TMP_DIR).toBe("${HOST_TMP_DIR:-/tmp/ghr}");
+    expect(svc.environment.HOST_TMP_DIR).toBe("${HOST_TMP_DIR:-/tmp/ghaar}");
     expect(svc.environment.HOST_DATA_DIR).toStartWith("${HOST_DATA_DIR:?");
   });
 
