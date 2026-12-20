@@ -12,7 +12,7 @@ import { parseGitHubJson, type FetchFn, type GitHub } from "./github.ts";
 import type { LogBus, LogLine } from "./logs.ts";
 import type { Orchestrator } from "./orchestrator.ts";
 import { formatBytes } from "./shared.ts";
-import { AUTOSCALE_LABEL, type ForkPolicy, type ResourceLimits, type Settings, type TargetKind } from "./types.ts";
+import { AUTOSCALE_LABEL, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
 
 export interface ServerDeps {
@@ -202,7 +202,26 @@ export function createHandler(d: ServerDeps) {
     };
   }
 
-  function sse(req: Request, server: ServerLike, runner: string | null): Response {
+  /** "Verify setup": a ready-to-paste workflow for the target and how far its first job has got. */
+  function verifyState(t: Target, since: number) {
+    const profile = store.getProfile(t.profileId);
+    const labels = [...new Set([AUTOSCALE_LABEL, ...(profile?.labels ?? []), ...t.labelAliases])];
+    const yaml = [
+      "name: GHAAR check",
+      "on:",
+      "  workflow_dispatch:",
+      "jobs:",
+      "  check:",
+      `    runs-on: [${labels.join(", ")}]`,
+      "    steps:",
+      '      - run: echo "Hello from $RUNNER_NAME"',
+      "",
+    ].join("\n");
+    const runner = orch.status().runners.find((r) => r.kind === "active" && r.target === t.name);
+    const job = store.listJobs(50).find((j) => j.target === t.name && j.finishedAt >= since);
+    const state = job ? (job.status === "succeeded" ? "succeeded" : "failed") : runner ? (runner.jobName ? "running" : "assigned") : "waiting";
+    return { yaml, state, runner: runner?.name ?? null, job: job ? { id: job.id, status: job.status, jobName: job.jobName } : null };
+  }  function sse(req: Request, server: ServerLike, runner: string | null): Response {
     server.timeout(req, 0);
     const enc = new TextEncoder();
     let unsubscribe: (() => void) | undefined;
@@ -390,6 +409,12 @@ export function createHandler(d: ServerDeps) {
       const tok = b.token || (await d.tokens.get(credId).catch(() => null));
       if (!tok) throw new HttpError(400, "provide a token or credentialId");
       return json(await d.gh.testToken(b.kind, String(b.name ?? ""), tok, d.tokens.isApp(credId)));
+    }
+    m = /^\/api\/targets\/(\d+)\/verify$/.exec(path);
+    if (m && method === "GET") {
+      const t = store.listTargets().find((x) => x.id === Number(m![1]));
+      if (!t) throw new HttpError(404, "target not found");
+      return json(verifyState(t, Number(url.searchParams.get("since")) || 0));
     }
     m = /^\/api\/targets\/(\d+)$/.exec(path);
     if (m) {

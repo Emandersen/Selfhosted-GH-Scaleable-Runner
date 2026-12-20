@@ -598,3 +598,33 @@ describe("repo picker routes (#4)", () => {
     expect((await c.j("PUT", "/api/settings", { autoAddNewRepos: false })).body.autoAddNewRepos).toBe(false);
   });
 });
+
+describe("verify setup (#5)", () => {
+  test("workflow uses the target's labels; state goes waiting → assigned → running → succeeded/failed since the given time", async () => {
+    const c = setup();
+    await c.login();
+    const cred = (await c.j("POST", "/api/credentials", { name: "c", token: "ghp_x" })).body;
+    const gpu = (await c.j("POST", "/api/profiles", { name: "gpu", labels: "gpu" })).body;
+    const t = (await c.j("POST", "/api/targets", { kind: "repo", name: "o/r", credentialId: cred.id, profileId: gpu.id, labelAliases: "big" })).body;
+    expect((await c.j("GET", "/api/targets/999/verify")).status).toBe(404);
+    const v = async (since = 0) => (await c.j("GET", `/api/targets/${t.id}/verify?since=${since}`)).body;
+    const first = await v();
+    expect(first.yaml).toContain("runs-on: [self-hosted-autoscale, gpu, big]");
+    expect(first.yaml).toContain("workflow_dispatch");
+    expect(first).toMatchObject({ state: "waiting", runner: null, job: null });
+    const runners: any[] = [{ name: "ghaar-1", kind: "active", target: "o/r", jobName: null }];
+    c.orch.status = () => ({ runners }) as any;
+    expect(await v()).toMatchObject({ state: "assigned", runner: "ghaar-1" });
+    runners[0].jobName = "check";
+    expect((await v()).state).toBe("running");
+    runners.length = 0;
+    const job = c.store.addJob({ target: "o/r", jobName: "check", profile: "gpu", runner: "ghaar-1", startedAt: 1000, finishedAt: 2000, durationSec: 1, status: "succeeded", exitCode: 0, log: "" });
+    expect(await v(1500)).toMatchObject({ state: "succeeded", job: { id: job.id, status: "succeeded", jobName: "check" } });
+    expect((await v(2500)).state).toBe("waiting"); // finished before the verify started
+    c.store.addJob({ target: "o/r", jobName: "check", profile: "gpu", runner: "ghaar-2", startedAt: 3000, finishedAt: 4000, durationSec: 1, status: "failed", exitCode: 1, log: "" });
+    expect((await v(2500)).state).toBe("failed");
+    c.store.deleteTarget(t.id);
+    const orphan = c.store.createTarget({ kind: "repo", name: "x/y", profileId: 999, credentialId: null, maxConcurrency: 1, minWarm: 0, enabled: true });
+    expect((await c.j("GET", `/api/targets/${orphan.id}/verify`)).body.yaml).toContain("runs-on: [self-hosted-autoscale]");
+  });
+});

@@ -13,6 +13,7 @@ import {
   renderGitHubApp,
   renderWebhook,
   renderPicker,
+  renderVerify,
   renderMeta,
   parseHash,
   renderProfiles,
@@ -307,7 +308,7 @@ class Harness {
         const method = init.method!;
         const body = init.body ? JSON.parse(init.body as string) : undefined;
         this.calls.push({ method, path, body });
-        const r = this.routes.get(`${method} ${path}`);
+        const r = this.routes.get(`${method} ${path}`) ?? this.routes.get(`${method} ${path.split("?")[0]}`);
         const out = r ? await r(body) : { status: 404, body: {} };
         return new Response(JSON.stringify(out.body), { status: out.status ?? 200 });
       }) as any,
@@ -716,6 +717,32 @@ describe("App", () => {
     expect(H.app.flash).toBe("no GitHub App is connected");
     expect(renderPicker([], [])).toContain("can't access any repositories");
     expect(renderPicker(null, [])).toBe("");
+  });  test("verify panel: opens per target, polls while on the targets tab, shows each step, closes", async () => {
+    let state: any = { yaml: "runs-on: [self-hosted-autoscale]", state: "waiting", runner: null, job: null };
+    H.authed().on("GET /api/targets/1/verify", () => ({ body: state }));
+    await H.app.boot();
+    await H.click('[data-tab="targets"]');
+    await H.click('[data-action="target-verify"][data-id="1"]');
+    expect(H.calls.some((x) => x.path.startsWith("/api/targets/1/verify?since="))).toBe(true);
+    expect(H.q("[data-verify]").textContent).toContain("verify o/r");
+    expect(H.q("[data-verify]").innerHTML).toContain('<span class="warn">…</span> waiting for a queued job');
+    state = { ...state, state: "assigned", runner: "ghaar-9" };
+    H.intervals[0]!();
+    await settle();
+    expect(H.q("[data-verify]").innerHTML).toContain("runner assigned <span class=\"dim\">ghaar-9</span>");
+    state = { ...state, state: "succeeded", job: { id: 5, status: "succeeded", jobName: "check" } };
+    H.intervals[0]!();
+    await settle();
+    expect(H.q("[data-verify]").innerHTML).toContain('<span class="ok">✔</span> job succeeded');
+    H.on("GET /api/targets/1/verify", () => ({ status: 500, body: { error: "x" } }));
+    H.intervals[0]!(); // transient error swallowed, panel kept
+    await settle();
+    expect(H.q("[data-verify]")).toBeTruthy();
+    await H.click('[data-action="verify-close"]');
+    expect(H.q("[data-verify]")).toBeNull();
+    expect(renderVerify("t", null)).toContain("loading");
+    expect(renderVerify("t", { yaml: "", state: "failed", runner: null, job: { id: 7 } })).toContain("job failed — see history #7");
+    expect(renderVerify("t", { yaml: "", state: "failed", runner: null, job: null })).toContain("✖ job failed</li>");
   });  test("unknown action and unknown form are ignored", async () => {
     H.authed();
     await H.app.boot();

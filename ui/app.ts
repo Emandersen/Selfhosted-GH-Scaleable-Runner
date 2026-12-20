@@ -220,7 +220,30 @@ export function renderWebhook(a: Json, now: number): string {
       <div class="wide row"><button class="btn pri">save to github</button><button type="button" data-action="webhook-test" class="btn">resend last delivery</button></div>
     </form>
     ${table(["event", "status", "when"], rows, "no deliveries yet")}`;
-}export function renderTargets(targets: Json[], profiles: Json[], creds: Json[], editing: Json | null, testResult: string, app: Json | null = null, picker: Json[] | null = null): string {
+}const VERIFY_STEPS: [string, string][] = [
+  ["waiting", "waiting for a queued job"],
+  ["assigned", "runner assigned"],
+  ["running", "job running"],
+  ["succeeded", "job succeeded"],
+];
+
+/** "Verify setup" panel: workflow to paste and a live checklist of the first job. */
+export function renderVerify(name: string, v: Json | null): string {
+  if (!v) return `<p class="note">loading…</p>`;
+  const reached = v.state === "failed" ? 3 : VERIFY_STEPS.findIndex(([s]) => s === v.state);
+  const steps = VERIFY_STEPS.map(([s, label], i) => {
+    if (v.state === "failed" && s === "succeeded") return `<li class="err">✖ job failed${v.job ? ` — see history #${v.job.id}` : ""}</li>`;
+    const mark = i < reached || (i === reached && s === "succeeded") ? '<span class="ok">✔</span>' : i === reached ? '<span class="warn">…</span>' : '<span class="dim">○</span>';
+    return `<li>${mark} ${label}${s === "assigned" && v.runner ? ` <span class="dim">${h(v.runner)}</span>` : ""}</li>`;
+  }).join("");
+  return `<div class="form" data-verify>
+      <div class="wide hi">verify ${h(name)}</div>
+      <div class="wide"><span class="dim">1. add this file to the repo as <code>.github/workflows/ghaar-check.yml</code>, 2. run it from the Actions tab (workflow_dispatch).</span>
+        <pre class="logs" style="height:auto">${h(v.yaml)}</pre></div>
+      <ul class="wide" style="list-style:none;padding:0;margin:0">${steps}</ul>
+      <div class="wide row"><button type="button" data-action="verify-close" class="btn">close</button></div>
+    </div>`;
+}export function renderTargets(targets: Json[], profiles: Json[], creds: Json[], editing: Json | null, testResult: string, app: Json | null = null, picker: Json[] | null = null, verify: Json | null = null): string {
   const t = editing ?? {};
   const profName = (id: number) => profiles.find((p) => p.id === id)?.name ?? "?";
   const credName = (id: number | null) => creds.find((c) => c.id === id)?.name ?? null;
@@ -229,7 +252,7 @@ export function renderWebhook(a: Json, now: number): string {
       (x) => `<tr><td class="hi">${h(x.name)} <span class="tag">${x.kind}</span>${x.forkPolicy && x.forkPolicy !== "block" ? ` <span class="tag warn">forks: ${x.forkPolicy}</span>` : ""}${x.acceptUnlabelled ? ' <span class="tag">any labels</span>' : ""}${x.labelAliases?.length ? ` <span class="tag">+${h(x.labelAliases.join(", "))}</span>` : ""}${x.disabledReason ? `<div class="warn">${h(x.disabledReason)}</div>` : ""}${x.error ? `<div class="err">${h(x.error)}</div>` : ""}</td>
       <td>${h(profName(x.profileId))}</td><td>${credName(x.credentialId) ? h(credName(x.credentialId)!) : DASH}</td><td class="r">${x.active ?? 0}/${x.maxConcurrency}</td><td class="r">${x.minWarm}</td>
       <td>${x.enabled ? '<span class="ok">enabled</span>' : '<span class="dim">disabled</span>'}</td>
-      <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="target-toggle" data-id="${x.id}" class="btn">${x.enabled ? "disable" : "enable"}</button><button data-action="target-edit" data-id="${x.id}" class="btn">edit</button><button data-action="target-delete" data-id="${x.id}" class="btn bad">delete</button></span></td></tr>`,
+      <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="target-verify" data-id="${x.id}" class="btn">verify</button><button data-action="target-toggle" data-id="${x.id}" class="btn">${x.enabled ? "disable" : "enable"}</button><button data-action="target-edit" data-id="${x.id}" class="btn">edit</button><button data-action="target-delete" data-id="${x.id}" class="btn bad">delete</button></span></td></tr>`,
     )
     .join("");
   const form = `<form data-form="target" data-id="${t.id ?? ""}" class="form">
@@ -255,7 +278,8 @@ export function renderWebhook(a: Json, now: number): string {
   const credRows = creds
     .map((c) => `<tr><td class="hi">${h(c.name)}</td><td>${c.kind === "app" ? "github app" : "pat"}</td><td class="r"><button data-action="cred-delete" data-id="${c.id}" class="btn bad">delete</button></td></tr>`)
     .join("");
-  return `<h2>github app</h2>${renderGitHubApp(app)}${renderPicker(picker, profiles)}
+  const verifying = verify && targets.find((x) => x.id === verify.targetId);
+  return `<h2>github app</h2>${renderGitHubApp(app)}${renderPicker(picker, profiles)}${verifying ? renderVerify(verifying.name, verify.data) : ""}
     <h2>targets</h2>${table(["target", "profile", "credential", ">active", ">warm", "status", ""], rows, "no targets yet — connect github above, or add one manually")}
     <h2>${t.id ? "edit" : "add manually"}</h2>${form}
     <h2>saved credentials</h2>${table(["name", "kind", ""], credRows, "none")}`;
@@ -346,6 +370,8 @@ export class App {
   jobDetail: Json | null = null;
   testResult = "";
   authed = false;
+  /** Open "verify setup" panel: target, start time, last server state. */
+  verify: { targetId: number; since: number; data: Json | null } | null = null;
   private es: EventSource | null = null;
   private poll: ReturnType<typeof setInterval> | null = null;
   private data: Json = {};
@@ -427,7 +453,18 @@ export class App {
     if (stick) el.scrollTop = el.scrollHeight;
   }
 
+  async refreshVerify(): Promise<void> {
+    const v = this.verify!;
+    try {
+      v.data = await this.api("GET", `/api/targets/${v.targetId}/verify?since=${v.since}`);
+    } catch {
+      /* transient; next poll retries */
+    }
+    this.render();
+  }
+
   async refreshStatus(): Promise<void> {
+    if (this.verify && this.tab === "targets") return this.refreshVerify();
     if (this.tab !== "dashboard") return;
     try {
       this.status = await this.api("GET", "/api/status");
@@ -465,7 +502,7 @@ export class App {
     const views: Record<Tab, () => string> = {
       dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) : ""),
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
-      targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null),
+      targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
       settings: () => (this.data.settings ? renderSettings(this.data.settings) : ""),
@@ -522,6 +559,12 @@ export class App {
         return this.run(() => this.api("DELETE", `/api/profiles/${id}`, {}), "Profile deleted.");
       case "target-edit":
         this.editingTarget = this.data.targets.find((t: Json) => t.id === id);
+        return this.render();
+      case "target-verify":
+        this.verify = { targetId: id, since: Date.now(), data: null };
+        return this.refreshVerify();
+      case "verify-close":
+        this.verify = null;
         return this.render();
       case "target-cancel":
         this.editingTarget = null;
