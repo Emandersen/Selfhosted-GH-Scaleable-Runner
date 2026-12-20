@@ -6,7 +6,7 @@ import { Docker } from "../src/docker.ts";
 import { GitHub } from "../src/github.ts";
 import { LogBus } from "../src/logs.ts";
 import { Orchestrator } from "../src/orchestrator.ts";
-import { createHandler, hostCapacity, parseCookies, parseProfileInput, parseSize } from "../src/server.ts";
+import { createHandler, hostCapacity, parseCookies, parseProfileInput, parseSize, redact } from "../src/server.ts";
 import { Watcher } from "../src/watcher.ts";
 import { FakeExec, FakeFetch, jsonRes, pat, seedRunnerDist, testConfig, testStore, until } from "./helpers.ts";
 import { GitHubApp, Tokens } from "../src/github-app.ts";
@@ -721,5 +721,52 @@ describe("secrets never leave the server (#9)", () => {
     const v = ((await c.j("GET", "/api/settings/schema")).body as any[]).find((d) => d.env === "WEBHOOK_SECRET");
     expect(v.value).toBe("(set)");
     expect(JSON.stringify((await c.j("GET", "/api/settings/schema")).body)).not.toContain("hunter2");
+  });
+});
+
+describe("audit log (#23)", () => {
+  test("records mutating calls and login attempts with redacted bodies; never GETs, webhooks or anonymous calls", async () => {
+    const c = setup();
+    await c.store.setPassword("password123");
+    await c.j("POST", "/api/auth/login", { password: "wrong" }, { "x-forwarded-for": "203.0.113.9, 10.0.0.1" });
+    await c.j("POST", "/api/auth/login", { password: "password123" });
+    await c.j("POST", "/api/credentials", { name: "c", token: "ghp_SECRET" });
+    await c.j("PUT", "/api/settings", { webhookSecret: "hunter2", pollInterval: 5 });
+    await c.j("GET", "/api/status");
+    await c.j("POST", "/api/webhooks/github", "{}", { "x-github-event": "ping" });
+    const a = (await c.j("GET", "/api/audit")).body as any[];
+    expect(a.map((e) => [e.action, e.status])).toEqual([
+      ["PUT /api/settings", 200],
+      ["POST /api/credentials", 201],
+      ["login", 200],
+      ["login", 401],
+    ]);
+    expect(a.at(-1).ip).toBe("203.0.113.9");
+    expect(a.at(-1).actor).toBe("admin");
+    const all = JSON.stringify(a);
+    for (const s of ["ghp_SECRET", "hunter2", "password123", "wrong"]) expect(all).not.toContain(s);
+    expect(a[0].detail).toBe('{"webhookSecret":"[redacted]","pollInterval":5}');
+    // anonymous mutating calls are rejected and not recorded
+    c.setCookie("");
+    await c.j("POST", "/api/actions/drain", {});
+    await c.login();
+    expect(((await c.j("GET", "/api/audit?limit=1")).body as any[])[0].action).toBe("login");
+  });
+
+  test("redact: nested secrets, arrays, non-JSON, truncation; requestIP fallback; history is capped", async () => {
+    expect(redact('{"a":{"apiKey":"x","list":[{"password":"p"}]},"n":1}')).toBe('{"a":{"apiKey":"[redacted]","list":[{"password":"[redacted]"}]},"n":1}');
+    expect(redact('{"token":""}')).toBe('{"token":""}');
+    expect(redact("nope")).toBe("");
+    expect(redact(JSON.stringify({ x: "y".repeat(2000) })).length).toBe(500);
+    const c = setup();
+    await c.store.setPassword("password123");
+    const res = await c.handle(
+      new Request("http://localhost/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: '{"password":"x"}' }),
+      { timeout() {}, requestIP: () => ({ address: "192.0.2.7" }) },
+    );
+    expect(res.status).toBe(401);
+    expect(c.store.listAudit()[0]!.ip).toBe("192.0.2.7");
+    for (let i = 0; i < 5002; i++) c.store.addAudit({ actor: "a", action: "x", status: 200, ip: "", detail: "" });
+    expect(c.store.listAudit(10000).length).toBe(5000);
   });
 });

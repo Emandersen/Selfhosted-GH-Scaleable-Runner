@@ -334,6 +334,13 @@ export function renderDoctor(checks: Json[] | null): string {
 }
 
 /** Settings page, generated from the settings schema: editable fields, then env-only values. */
+/** Audit log (Settings): who changed what, newest first. */
+export function renderAudit(entries: Json[] | null): string {
+  const rows = (entries ?? [])
+    .map((e) => `<tr><td class="dim">${new Date(e.at).toLocaleString()}</td><td class="hi">${h(e.action)}</td><td class="${e.status < 400 ? "ok" : "err"}">${e.status}</td><td>${h(e.actor)}</td><td class="dim">${h(e.ip)}</td><td class="dim">${h(e.detail)}</td></tr>`)
+    .join("");
+  return `<h2>audit log</h2><p class="row"><button data-action="audit" class="btn">${entries ? "refresh" : "show"}</button>${entries ? ' <a class="btn" href="/api/audit?limit=5000" download="ghaar-audit.json">export json</a>' : ""}</p>${entries ? table(["when", "action", "status", "actor", "ip", "details"], rows, "nothing recorded yet") : ""}`;
+}
 export function renderSettings(schema: Json[]): string {
   const src = (d: Json) => `<span class="tag" title="where this value comes from">${h(d.source)}</span>`;
   const input = (d: Json) => {
@@ -560,7 +567,7 @@ export class App {
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
-      settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderDoctor(this.data.doctor ?? null) : ""),
+      settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
     };
     const active = document.activeElement as HTMLInputElement | null;
     // Avoid clobbering a form the operator is typing into during status polls.
@@ -673,6 +680,10 @@ export class App {
       case "setup-dismiss":
         await this.api("POST", "/api/setup/dismiss", {});
         return this.show("dashboard");
+      case "audit":
+        return this.run(async () => {
+          this.data.audit = await this.api("GET", "/api/audit");
+        }, "");
       case "doctor":
         return this.run(async () => {
           this.data.doctor = await this.api("GET", "/api/doctor");

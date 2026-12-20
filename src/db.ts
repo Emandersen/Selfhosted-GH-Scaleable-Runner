@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS targets (
   id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, name TEXT NOT NULL UNIQUE, profile_id INTEGER NOT NULL,
   credential_id INTEGER, max_concurrency INTEGER NOT NULL DEFAULT 2, min_warm INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, status INTEGER NOT NULL,
+  ip TEXT NOT NULL, detail TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, job_name TEXT NOT NULL, profile TEXT NOT NULL,
   runner TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, duration_sec INTEGER NOT NULL,
@@ -94,6 +97,20 @@ export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | 
 
 export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 export const JOB_HISTORY_LIMIT = 500;
+export const AUDIT_LIMIT = 5000;
+
+export interface AuditEntry {
+  id: number;
+  at: number;
+  /** "admin" until multi-user lands (#24). */
+  actor: string;
+  /** e.g. "PUT /api/targets/3" or "login" */
+  action: string;
+  status: number;
+  ip: string;
+  /** Request body with secrets redacted, truncated. */
+  detail: string;
+}
 
 export class Store {
   readonly db: Database;
@@ -341,6 +358,18 @@ export class Store {
 
   deleteTarget(id: number): void {
     this.db.query("DELETE FROM targets WHERE id = ?").run(id);
+  }
+
+  // ---- audit ----
+  addAudit(e: Omit<AuditEntry, "id" | "at">): void {
+    this.db
+      .query("INSERT INTO audit (at, actor, action, status, ip, detail) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(this.now(), e.actor, e.action, e.status, e.ip, e.detail);
+    this.db.query("DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?").run(AUDIT_LIMIT);
+  }
+
+  listAudit(limit = 200): AuditEntry[] {
+    return this.db.query("SELECT * FROM audit ORDER BY id DESC LIMIT ?").all(limit) as AuditEntry[];
   }
 
   // ---- jobs ----

@@ -40,6 +40,7 @@ export interface ServerDeps {
 /** The subset of Bun's Server the handler uses. */
 export interface ServerLike {
   timeout(req: Request, seconds: number): void;
+  requestIP?(req: Request): { address: string } | null;
 }
 
 export class HttpError extends Error {
@@ -62,6 +63,23 @@ export function parseCookies(header: string | null): Record<string, string> {
     if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
   }
   return out;
+}
+
+/** Request body for the audit log: secrets replaced, truncated. Non-JSON bodies are dropped. */
+export function redact(raw: string): string {
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    return "";
+  }
+  const walk = (x: unknown): unknown =>
+    Array.isArray(x)
+      ? x.map(walk)
+      : x && typeof x === "object"
+        ? Object.fromEntries(Object.entries(x).map(([k, val]) => [k, /token|secret|password|pem|key/i.test(k) && val ? "[redacted]" : walk(val)]))
+        : x;
+  return JSON.stringify(walk(v)).slice(0, 500);
 }
 
 function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -465,6 +483,7 @@ export function createHandler(d: ServerDeps) {
       return json(job);
     }
 
+    if (path === "/api/audit" && method === "GET") return json(store.listAudit(intField(url.searchParams.get("limit"), "limit", 1, 200)));
     if (path === "/api/doctor" && method === "GET") {
       return json(await runDoctor({ cfg: d.cfg, exec: d.exec, fetch: d.fetch, detected: d.detected }));
     }
@@ -654,12 +673,24 @@ export function createHandler(d: ServerDeps) {
     if (url.pathname === "/app.js") return new Response(d.appJs, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-cache" } });
     if (url.pathname === "/healthz") return json({ ok: true });
     if (!url.pathname.startsWith("/api/")) return new Response("not found", { status: 404 });
+    // Audit every mutating call by a signed-in user, and every login/setup attempt (incl. failures).
+    const isAuth = url.pathname === "/api/auth/login" || url.pathname === "/api/auth/setup";
+    const audited = req.method !== "GET" && url.pathname !== "/api/webhooks/github" && (isAuth || store.validSession(parseCookies(req.headers.get("cookie"))[COOKIE]));
+    const raw = audited ? await req.clone().text() : "";
+    let res: Response;
     try {
-      return await api(req, server, url);
+      res = await api(req, server, url);
     } catch (e) {
-      if (e instanceof HttpError) return json({ error: e.message }, e.status);
-      const msg = (e as Error).message;
-      return json({ error: msg }, msg.includes("UNIQUE constraint") ? 409 : 500);
+      if (e instanceof HttpError) res = json({ error: e.message }, e.status);
+      else {
+        const msg = (e as Error).message;
+        res = json({ error: msg }, msg.includes("UNIQUE constraint") ? 409 : 500);
+      }
     }
+    if (audited) {
+      const ip = req.headers.get("x-forwarded-for")?.split(",")[0]!.trim() ?? server.requestIP?.(req)?.address ?? "";
+      store.addAudit({ actor: "admin", action: isAuth ? url.pathname.slice("/api/auth/".length) : `${req.method} ${url.pathname}`, status: res.status, ip, detail: redact(raw) });
+    }
+    return res;
   };
 }

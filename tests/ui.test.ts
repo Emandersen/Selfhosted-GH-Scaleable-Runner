@@ -16,6 +16,7 @@ import {
   renderVerify,
   renderSetup,
   renderDoctor,
+  renderAudit,
   setupIncomplete,
   renderMeta,
   parseHash,
@@ -843,6 +844,20 @@ describe("App", () => {
     expect(html).toContain("enable NTP");
     expect(H.q('[data-action="doctor"]').textContent).toBe("run again");
     expect(renderDoctor([{ name: "x", status: "other", detail: "d" }])).toContain("<td> x</td>");
+  });  test("settings: audit log shows entries and offers a JSON export (#23)", async () => {
+    H.authed().on("GET /api/audit", [
+      { id: 2, at: NOW, actor: "admin", action: "PUT /api/settings", status: 200, ip: "10.0.0.2", detail: '{"pollInterval":5}' },
+      { id: 1, at: NOW, actor: "admin", action: "login", status: 401, ip: "10.0.0.9", detail: "" },
+    ]);
+    await H.app.boot();
+    await H.click('[data-tab="settings"]');
+    expect(H.q('[data-action="audit"]').textContent).toBe("show");
+    await H.click('[data-action="audit"]');
+    const html = H.q("main")!.innerHTML;
+    expect(html).toContain("PUT /api/settings");
+    expect(html).toContain('class="err">401');
+    expect(html).toContain('href="/api/audit?limit=5000"');
+    expect(renderAudit([])).toContain("nothing recorded yet");
   });  test("unknown action and unknown form are ignored", async () => {
     H.authed();
     await H.app.boot();
