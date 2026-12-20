@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { sendAlert } from "../src/alerts.ts";
@@ -137,5 +138,12 @@ describe("alerts", () => {
       "ntfy: down",
     ]);
     expect(await sendAlert({ discordWebhook: "", ntfyUrl: "" }, f.fn, { title: "T", message: "M" })).toEqual([]);
+  });
+});
+
+describe("key derivation is stable across releases", () => {
+  test("deriveKey output is pinned (changing it makes every stored PAT and app key undecryptable)", () => {
+    expect(deriveKey("test").toString("hex")).toBe(createHash("sha256").update("ghr-pat-key:test").digest("hex"));
+    expect(deriveKey("test").toString("hex")).toBe("9390674a9aebe8af27aae111e58f8116298388ccee04a35dc22d9d37eff140bc");
   });
 });

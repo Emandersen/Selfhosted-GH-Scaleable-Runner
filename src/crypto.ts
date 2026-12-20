@@ -2,8 +2,13 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, 
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+/** Legacy name kept on purpose; see deriveKey. */
+export const KDF_CONTEXT = "ghr-pat-key:";
+
 export function deriveKey(secret: string): Buffer {
-  return createHash("sha256").update(`ghaar-pat-key:${secret}`).digest();
+  // The context string is part of the key: never change it (an earlier rename did, and every stored
+  // PAT and GitHub App key became undecryptable). Pinned by a regression test.
+  return createHash("sha256").update(`${KDF_CONTEXT}${secret}`).digest();
 }
 
 export function encrypt(key: Buffer, plain: string): string {
