@@ -45,7 +45,7 @@ describe("ghaar CLI (#48)", () => {
     expect(c.requests[0]!.headers.get("authorization")).toBe(`Bearer ${c.token}`);
     // runners, queue wait, maintenance and errors are shown when present
     const st = c.orch.status();
-    c.orch.status = () => ({ ...st, draining: true, lastError: "boom", runners: [{ name: "ghaar-a", kind: "active", profile: "universal", target: "o/r", jobName: "build", startedAt: 0, assignedAt: 0, ready: true, fromCache: false }, { name: "ghaar-b", kind: "standby", profile: "gpu", target: null, jobName: null, startedAt: 0, assignedAt: null, ready: true, fromCache: false }] });
+    c.orch.status = () => ({ ...st, draining: true, lastError: "boom", runners: [{ name: "ghaar-a", kind: "active", node: "local", profile: "universal", target: "o/r", jobName: "build", startedAt: 0, assignedAt: 0, ready: true, fromCache: false }, { name: "ghaar-b", kind: "standby", node: "local", profile: "gpu", target: null, jobName: null, startedAt: 0, assignedAt: null, ready: true, fromCache: false }] });
     c.out.length = 0;
     await c.cli("status");
     expect(c.out).toEqual(["DRAINING · 0 active · 0 standby / 4 · last poll never · webhooks off", "  ghaar-a  active   universal  o/r › build", "  ghaar-b  standby  gpu", "error: boom"]);

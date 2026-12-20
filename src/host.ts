@@ -1,0 +1,335 @@
+/**
+ * Everything that has to happen on the machine a runner container lives on: its directories, its copy of the
+ * actions runner, the JIT handoff file, docker run/logs/wait/rm, the commit cache and cleanup (#15).
+ * The controller's own machine is a LocalHost; a remote agent runs a LocalHost and the controller talks to it
+ * through a RemoteHost (src/nodes.ts) that implements the same interface.
+ */
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { cpus, totalmem } from "node:os";
+import { join } from "node:path";
+import type { Docker } from "./docker.ts";
+import type { Exec } from "./exec.ts";
+import { latestRunnerAsset, type FetchFn } from "./github.ts";
+import { buildRunArgs } from "./runner-spec.ts";
+import type { ResourceLimits } from "./types.ts";
+
+/** What the controller asks a host to start. Paths are the host's business. */
+export interface ContainerSpec {
+  name: string;
+  kind: "standby" | "active";
+  profileId: number;
+  /** Base image (profile image or the default). */
+  image: string;
+  /** Use the committed cache image `cacheRef` when it is younger than `cacheTtlDays`. */
+  useCache: boolean;
+  cacheRef: string;
+  cacheTtlDays: number;
+  entrypoint: string;
+  extraFlags: string;
+  limits?: ResourceLimits;
+  isolated?: boolean;
+  /** JIT config for an active runner (written to the .jit handoff file before the container starts). */
+  jit?: string;
+}
+
+export interface HostInventory {
+  arch: string;
+  cpus: number;
+  memBytes: number;
+  diskFreeBytes: number;
+  runnerVersion: string | null;
+}
+
+export interface LineStream {
+  kill(): void;
+}
+
+export interface RunnerHost {
+  /** "local", or the node's name. */
+  readonly id: string;
+  /** Runner architecture label: x64 or arm64. */
+  readonly arch: string;
+  /** Prepares directories and the runner copy, then starts the container. Cleans up after itself on failure. */
+  start(spec: ContainerSpec): Promise<{ fromCache: boolean }>;
+  /** Hands a JIT config to a waiting standby runner. */
+  writeJit(name: string, jit: string): Promise<void>;
+  logs(name: string, onLine: (line: string) => void): LineStream;
+  /** Resolves with the container's exit code. */
+  wait(name: string): Promise<number>;
+  oomKilled(name: string): Promise<boolean>;
+  reapSiblings(name: string): Promise<void>;
+  /** Commits the container as `ref` unless a fresh one exists. */
+  commitCache(name: string, ref: string, ttlDays: number): Promise<boolean>;
+  rm(names: string[]): Promise<void>;
+  /** Removes the runner's directories. */
+  cleanup(name: string): Promise<void>;
+  pull(image: string): Promise<void>;
+  /** Removes leftovers of earlier runs (containers, directories). */
+  hygiene(): Promise<void>;
+}
+
+const RUNNER_VERSION_FILE = ".ghaar-runner-version";
+/** Everything GHAAR may have started, including legacy (pre-rename) ghr-* names and labels. */
+const HYGIENE_FILTERS = ["name=^ghaar-", "label=ghaar.parent", "name=^ghr-", "label=ghr.parent"];
+const HOOKS = ["docker-tmp-wrapper.sh", "cleanup-tmp.sh", "runner-entrypoint.sh"];
+export const CACHE_DIRS = ["toolcache", "pkg/composer", "pkg/npm", "pkg/pip", "pkg/go"];
+
+export interface LocalHostConfig {
+  /** Data dir as seen by this process / by the docker host (bind mounts). */
+  dataDir: string;
+  hostDataDir: string;
+  /** Tmp root; mounted at the identical path inside this process. */
+  hostTmpDir: string;
+  hooksSourceDir: string;
+  dockerBin: string;
+  wipeImage: string;
+}
+
+export interface LocalHostDeps {
+  cfg: LocalHostConfig;
+  docker: Docker;
+  exec: Exec;
+  fetch: FetchFn;
+  /** Progress and problems ("[ghaar] …" lines). */
+  log: (line: string) => void;
+  error: (msg: string) => void;
+  now?: () => number;
+  /** Node arch for runner downloads and labels; defaults to this process's. */
+  arch?: string;
+}
+
+/** Runner architecture label for a Node.js arch. */
+export function runnerArch(nodeArch: string): string {
+  return nodeArch === "arm64" ? "arm64" : "x64";
+}
+
+export class LocalHost implements RunnerHost {
+  readonly id: string = "local";
+  readonly arch: string;
+  /** In-flight runner dist swap; starts wait for it. */
+  private updating: Promise<void> | null = null;
+  private commitLocks = new Set<string>();
+  private now: () => number;
+
+  constructor(private d: LocalHostDeps) {
+    this.arch = d.arch ?? runnerArch(process.arch);
+    this.now = d.now ?? Date.now;
+  }
+
+  // ---------- paths ----------
+  get runnerDistDir(): string {
+    return join(this.d.cfg.dataDir, ".cache", "actions-runner");
+  }
+  private localTmpRoot(name: string): string {
+    return join(this.d.cfg.hostTmpDir, name);
+  }
+  private localRunnerDir(name: string): string {
+    return join(this.d.cfg.dataDir, "runners", name);
+  }
+  private hostRunnerDir(name: string): string {
+    return join(this.d.cfg.hostDataDir, "runners", name);
+  }
+  private jitPath(name: string): string {
+    return join(this.localTmpRoot(name), "tmp", ".jit");
+  }
+
+  // ---------- lifecycle ----------
+  /** Hooks, cache dirs, leftovers from earlier runs, and the actions runner. */
+  async init(): Promise<void> {
+    this.installHooks();
+    for (const dir of CACHE_DIRS) mkdirSync(join(this.d.cfg.dataDir, ".cache", dir), { recursive: true });
+    mkdirSync(this.d.cfg.hostTmpDir, { recursive: true });
+    await this.hygiene();
+    await this.ensureRunnerDist();
+  }
+
+  installHooks(): void {
+    const dest = join(this.d.cfg.dataDir, "hooks");
+    mkdirSync(dest, { recursive: true });
+    for (const h of HOOKS) {
+      copyFileSync(join(this.d.cfg.hooksSourceDir, h), join(dest, h));
+      chmodSync(join(dest, h), 0o755);
+    }
+  }
+
+  async hygiene(): Promise<void> {
+    // Also reaps containers from installs that predate the GHAAR rename (ghr-* / ghr.parent).
+    const names = new Set<string>();
+    for (const filter of HYGIENE_FILTERS) for (const n of await this.d.docker.ps([filter])) names.add(n);
+    await this.d.docker.rm([...names]);
+    await this.wipeChildren(this.d.cfg.hostTmpDir, this.d.cfg.hostTmpDir, (n) => n.startsWith("ghaar-") || n.startsWith("ghr-"));
+    const runners = join(this.d.cfg.dataDir, "runners");
+    await this.wipeChildren(runners, join(this.d.cfg.hostDataDir, "runners"), () => true);
+  }
+
+  private async wipeChildren(localDir: string, hostDir: string, filter: (n: string) => boolean): Promise<void> {
+    if (!existsSync(localDir)) return;
+    for (const n of readdirSync(localDir).filter(filter)) await this.wipe(join(localDir, n), join(hostDir, n));
+  }
+
+  /** Removes a directory; falls back to a root container when job files are root-owned. */
+  async wipe(localPath: string, hostPath: string): Promise<void> {
+    try {
+      rmSync(localPath, { recursive: true, force: true });
+    } catch {
+      await this.d.exec.run([this.d.cfg.dockerBin, "run", "--rm", "-v", `${hostPath}:/wipe`, this.d.cfg.wipeImage, "sh", "-c", "rm -rf /wipe/* /wipe/.[!.]* /wipe/..?*"]);
+      try {
+        rmSync(localPath, { recursive: true, force: true });
+      } catch (e) {
+        this.d.error(`could not remove ${localPath}: ${(e as Error).message}`);
+      }
+    }
+  }
+
+  async ensureRunnerDist(): Promise<void> {
+    if (existsSync(join(this.runnerDistDir, "run.sh"))) return;
+    await this.installRunner(await latestRunnerAsset(this.d.fetch, this.arch));
+  }
+
+  /** Installed actions-runner version, or null for installs that predate version tracking. */
+  runnerVersion(): string | null {
+    const f = join(this.runnerDistDir, RUNNER_VERSION_FILE);
+    return existsSync(f) ? readFileSync(f, "utf8").trim() : null;
+  }
+
+  /**
+   * Keeps the runner current (GitHub rejects runners that fall too far behind). Downloads next to the live
+   * dist and swaps directories; starts wait for the swap so a copy never sees a half-installed runner.
+   */
+  async updateRunner(): Promise<string | null> {
+    const asset = await latestRunnerAsset(this.d.fetch, this.arch);
+    if (asset.version === this.runnerVersion()) return null;
+    this.updating = this.installRunner(asset);
+    try {
+      await this.updating;
+    } finally {
+      this.updating = null;
+    }
+    return asset.version;
+  }
+
+  private async installRunner(asset: { version: string; url: string }): Promise<void> {
+    const dir = this.runnerDistDir;
+    const next = `${dir}.new`;
+    this.d.log(`[ghaar] downloading actions runner ${asset.version}`);
+    const res = await this.d.fetch(asset.url);
+    if (!res.ok) throw new Error(`runner download failed: HTTP ${res.status}`);
+    rmSync(next, { recursive: true, force: true });
+    mkdirSync(next, { recursive: true });
+    const tarball = join(this.d.cfg.dataDir, ".cache", "actions-runner.tar.gz");
+    await Bun.write(tarball, res);
+    const r = await this.d.exec.run(["tar", "-xzf", tarball, "-C", next]);
+    rmSync(tarball, { force: true });
+    if (r.code !== 0) throw new Error(`runner extract failed: ${r.stderr}`);
+    writeFileSync(join(next, RUNNER_VERSION_FILE), asset.version);
+    rmSync(`${dir}.old`, { recursive: true, force: true });
+    if (existsSync(dir)) renameSync(dir, `${dir}.old`);
+    renameSync(next, dir);
+    rmSync(`${dir}.old`, { recursive: true, force: true });
+  }
+
+  inventory(): HostInventory {
+    let diskFreeBytes = 0;
+    try {
+      const s = statfsSync(this.d.cfg.dataDir);
+      diskFreeBytes = s.bavail * s.bsize;
+    } catch {
+      // unknown
+    }
+    return { arch: this.arch, cpus: cpus().length, memBytes: totalmem(), diskFreeBytes, runnerVersion: this.runnerVersion() };
+  }
+
+  // ---------- caching ----------
+  async cacheValid(ref: string, ttlDays: number): Promise<boolean> {
+    if (ttlDays <= 0) return false;
+    const created = await this.d.docker.imageCreated(ref);
+    return created !== null && this.now() - created < ttlDays * 86_400_000;
+  }
+
+  async commitCache(name: string, ref: string, ttlDays: number): Promise<boolean> {
+    if (this.commitLocks.has(ref)) return false;
+    this.commitLocks.add(ref);
+    try {
+      if (await this.cacheValid(ref, ttlDays)) return false;
+      await this.d.docker.commit(name, ref);
+      return true;
+    } finally {
+      this.commitLocks.delete(ref);
+    }
+  }
+
+  // ---------- runners ----------
+  async start(s: ContainerSpec): Promise<{ fromCache: boolean }> {
+    try {
+      const tmp = join(this.localTmpRoot(s.name), "tmp");
+      mkdirSync(tmp, { recursive: true });
+      chmodSync(tmp, 0o1777);
+      // fs.chmod drops the sticky bit under Bun; chmod(1) keeps it.
+      await this.d.exec.run(["chmod", "1777", tmp]);
+      const runnerDir = this.localRunnerDir(s.name);
+      mkdirSync(runnerDir, { recursive: true });
+      await this.updating;
+      const cp = await this.d.exec.run(["cp", "-a", "--reflink=auto", `${this.runnerDistDir}/.`, runnerDir]);
+      if (cp.code !== 0) throw new Error(`copying actions-runner failed: ${cp.stderr}`);
+      if (s.jit) await this.writeJit(s.name, s.jit);
+      const fromCache = s.useCache && (await this.cacheValid(s.cacheRef, s.cacheTtlDays));
+      await this.d.docker.run(
+        buildRunArgs({
+          name: s.name,
+          kind: s.kind,
+          profileId: s.profileId,
+          image: fromCache ? s.cacheRef : s.image,
+          entrypoint: s.entrypoint,
+          extraFlags: s.extraFlags,
+          limits: s.limits,
+          isolated: s.isolated,
+          hostTmp: join(this.d.cfg.hostTmpDir, s.name, "tmp"),
+          hostRunnerDir: this.hostRunnerDir(s.name),
+          hostDataDir: this.d.cfg.hostDataDir,
+        }),
+      );
+      return { fromCache };
+    } catch (e) {
+      await this.d.docker.rm([s.name]);
+      await this.cleanup(s.name);
+      throw e;
+    }
+  }
+
+  async writeJit(name: string, jit: string): Promise<void> {
+    const file = this.jitPath(name);
+    const tmpFile = `${file}.part`;
+    writeFileSync(tmpFile, jit, { mode: 0o600 });
+    chmodSync(tmpFile, 0o600);
+    renameSync(tmpFile, file);
+  }
+
+  logs(name: string, onLine: (line: string) => void): LineStream {
+    return this.d.docker.logs(name, onLine);
+  }
+
+  wait(name: string): Promise<number> {
+    return this.d.docker.wait(name);
+  }
+
+  oomKilled(name: string): Promise<boolean> {
+    return this.d.docker.oomKilled(name);
+  }
+
+  async reapSiblings(name: string): Promise<void> {
+    await this.d.docker.reapSiblings(name);
+  }
+
+  rm(names: string[]): Promise<void> {
+    return this.d.docker.rm(names);
+  }
+
+  async cleanup(name: string): Promise<void> {
+    await this.wipe(this.localTmpRoot(name), join(this.d.cfg.hostTmpDir, name));
+    await this.wipe(this.localRunnerDir(name), this.hostRunnerDir(name));
+  }
+
+  pull(image: string): Promise<void> {
+    return this.d.docker.pull(image);
+  }
+}
