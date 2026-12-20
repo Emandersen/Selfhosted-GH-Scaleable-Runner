@@ -37,6 +37,22 @@ export function percentile(values: number[], p: number): number | null {
   return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))]!;
 }
 
+/** Shields-style flat SVG badge: grey label, coloured value. */
+export function badgeSvg(label: string, value: string, color: string): string {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  // ~7px per character at 11px Verdana, plus padding.
+  const lw = label.length * 7 + 10;
+  const vw = value.length * 7 + 10;
+  const w = lw + vw;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="20" role="img" aria-label="${esc(label)}: ${esc(value)}"><title>${esc(label)}: ${esc(value)}</title><rect width="${lw}" height="20" fill="#555"/><rect x="${lw}" width="${vw}" height="20" fill="${color}"/><g fill="#fff" text-anchor="middle" font-family="Verdana,DejaVu Sans,sans-serif" font-size="11"><text x="${lw / 2}" y="14">${esc(label)}</text><text x="${lw + vw / 2}" y="14">${esc(value)}</text></g></svg>`;
+}
+
+/** Badge text and colour for the current runner state. */
+export function badgeState(s: { draining: boolean; active: number; max: number }): { value: string; color: string } {
+  if (s.draining) return { value: "draining", color: "#9f9f9f" };
+  return { value: `${s.active}/${s.max} busy`, color: s.active >= s.max ? "#fe7d37" : "#4c1" };
+}
+
 export class Metrics {
   readonly queueWait = new Histogram();
   readonly jobDuration = new Histogram();

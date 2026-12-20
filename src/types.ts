@@ -92,6 +92,8 @@ export interface Settings {
   webhookSecret: string;
   /** GitHub App sync adds newly accessible repos as targets automatically (otherwise the user picks). */
   autoAddNewRepos: boolean;
+  /** /badge.svg is public (otherwise it needs a session or ?token=METRICS_TOKEN). */
+  publicBadge: boolean;
 }
 
 export interface QueuedJob {

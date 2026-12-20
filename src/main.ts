@@ -62,6 +62,7 @@ export async function startApp(opts: AppOptions) {
     ntfyUrl: opts.env.NTFY_URL ?? "",
     webhookSecret: opts.env.WEBHOOK_SECRET ?? "",
     autoAddNewRepos: opts.env.AUTO_ADD_NEW_REPOS === "true",
+    publicBadge: opts.env.PUBLIC_BADGE === "true",
     minStandbyRunners: cfg.minStandbyRunners,
     maxJobMinutes: cfg.maxJobMinutes,
   });

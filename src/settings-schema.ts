@@ -27,6 +27,7 @@ export const SETTINGS: SettingDef[] = [
   { key: "discordWebhook", env: "DISCORD_WEBHOOK", type: "string", editable: true, placeholder: "https://discord.com/api/webhooks/…" },
   { key: "ntfyUrl", env: "NTFY_URL", type: "string", editable: true, placeholder: "https://ntfy.sh/my-topic" },
   { key: "autoAddNewRepos", env: "AUTO_ADD_NEW_REPOS", type: "bool", editable: true, hint: "serve repos newly granted to the GitHub App automatically" },
+  { key: "publicBadge", env: "PUBLIC_BADGE", type: "bool", editable: true, hint: "serve /badge.svg (busy/total runners) without signing in" },
 
   { key: "minStandbyRunners", env: "MIN_STANDBY_RUNNERS", type: "int", min: 0, editable: false, hint: "warm runners for the universal profile (initial value; then edit the profile)" },
   { key: "maxJobMinutes", env: "MAX_JOB_MINUTES", type: "int", min: 1, editable: false, hint: "default watchdog timeout (per profile afterwards)" },

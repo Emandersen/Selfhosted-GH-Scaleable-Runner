@@ -21,7 +21,7 @@ describe("Store", () => {
 
   test("settings defaults, update, validation", () => {
     const s = testStore();
-    expect(s.getSettings()).toEqual({ globalMaxRunners: 4, pollInterval: 3, cacheTtlDays: 7, discordWebhook: "", ntfyUrl: "", webhookSecret: "", autoAddNewRepos: false });
+    expect(s.getSettings()).toEqual({ globalMaxRunners: 4, pollInterval: 3, cacheTtlDays: 7, discordWebhook: "", ntfyUrl: "", webhookSecret: "", autoAddNewRepos: false, publicBadge: false });
     expect(s.updateSettings({ globalMaxRunners: 8.7, ntfyUrl: "https://n", cacheTtlDays: 0, bogus: 1, pollInterval: undefined } as any)).toMatchObject({
       globalMaxRunners: 8, ntfyUrl: "https://n", cacheTtlDays: 0, pollInterval: 3,
     });

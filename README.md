@@ -184,6 +184,7 @@ While deliveries keep arriving, polling relaxes to a 30-second safety net. If no
   It removes all `ghaar-*`, `ghaar.managed=1` and `ghaar.parent=*` containers and wipes `$HOST_TMP_DIR/ghaar-*`.
 - On boot, the orchestrator cleans up orphaned containers and directories from a previous run, then starts the standby pool.
 - Logs: `docker compose logs -f`, or the live log view on the dashboard.
+- **Status badge**: `/badge.svg` shows e.g. `GHAAR | 2/4 busy` (orange when full, grey while draining). Off by default; turn on `PUBLIC_BADGE` in Settings, or use `/badge.svg?token=$METRICS_TOKEN`: `![runners](https://ci.example.com/badge.svg)`.
 
 ## Known limitations
 

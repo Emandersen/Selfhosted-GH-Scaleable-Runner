@@ -816,3 +816,28 @@ describe("/metrics (#22)", () => {
     expect(got.createdAt).toBe(Date.parse("2026-01-01T00:00:00Z"));
   });
 });
+
+describe("/badge.svg (#47)", () => {
+  test("badge svg reflects capacity and is disabled by default", async () => {
+    const c = setup();
+    expect((await c.call("GET", "/badge.svg")).status).toBe(404);
+    c.cfg.metricsToken = "scrape-me";
+    expect((await c.call("GET", "/badge.svg?token=nope")).status).toBe(404);
+    const tok = await c.call("GET", "/badge.svg?token=scrape-me");
+    expect(tok.headers.get("content-type")).toBe("image/svg+xml");
+    expect(await tok.text()).toContain(">0/4 busy</text>");
+    c.cfg.metricsToken = undefined;
+    expect((await c.call("GET", "/badge.svg?token=")).status).toBe(404);
+    c.store.updateSettings({ publicBadge: true });
+    const st = c.orch.status();
+    c.orch.status = () => ({ ...st, capacity: { ...st.capacity, active: 4, max: 4 } });
+    const full = await (await c.call("GET", "/badge.svg")).text();
+    expect(full).toContain(">4/4 busy</text>");
+    expect(full).toContain("#fe7d37");
+    c.orch.status = () => ({ ...st, draining: true });
+    expect(await (await c.call("GET", "/badge.svg")).text()).toContain(">draining</text>");
+    c.store.updateSettings({ publicBadge: false });
+    await c.login();
+    expect((await c.call("GET", "/badge.svg")).status).toBe(200);
+  });
+});

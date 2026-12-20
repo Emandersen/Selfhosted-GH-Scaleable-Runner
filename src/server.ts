@@ -14,7 +14,7 @@ import { parseGitHubJson, type FetchFn, type GitHub } from "./github.ts";
 import type { LogBus, LogLine } from "./logs.ts";
 import type { Orchestrator } from "./orchestrator.ts";
 import { formatBytes } from "./shared.ts";
-import { Metrics } from "./metrics.ts";
+import { badgeState, badgeSvg, Metrics } from "./metrics.ts";
 import { SETTINGS } from "./settings-schema.ts";
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
@@ -700,6 +700,14 @@ export function createHandler(d: ServerDeps) {
         github: { requests: d.gh.stats.requests, notModified: d.gh.stats.notModified, rateRemaining: d.gh.rate.remaining },
       });
       return new Response(body, { headers: { "Content-Type": "text/plain; version=0.0.4" } });
+    }
+    if (url.pathname === "/badge.svg") {
+      const token = url.searchParams.get("token");
+      const allowed = store.getSettings().publicBadge || (!!d.cfg.metricsToken && token === d.cfg.metricsToken) || store.validSession(parseCookies(req.headers.get("cookie"))[COOKIE]);
+      if (!allowed) return new Response("not found", { status: 404 });
+      const st = orch.status();
+      const { value, color } = badgeState({ draining: st.draining, active: st.capacity.active, max: st.capacity.max });
+      return new Response(badgeSvg("GHAAR", value, color), { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "no-cache, max-age=0" } });
     }
     if (!url.pathname.startsWith("/api/")) return new Response("not found", { status: 404 });
     // Audit every mutating call by a signed-in user, and every login/setup attempt (incl. failures).

@@ -124,7 +124,7 @@ export class Store {
   constructor(
     path: string,
     private key: Buffer,
-    private defaults: Omit<Settings, "autoAddNewRepos"> & { autoAddNewRepos?: boolean; minStandbyRunners: number; maxJobMinutes: number },
+    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge"> & { autoAddNewRepos?: boolean; publicBadge?: boolean; minStandbyRunners: number; maxJobMinutes: number },
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
@@ -178,6 +178,7 @@ export class Store {
       ntfyUrl: str("ntfyUrl", d.ntfyUrl),
       webhookSecret: str("webhookSecret", d.webhookSecret),
       autoAddNewRepos: (this.getRaw("autoAddNewRepos") ?? String(d.autoAddNewRepos ?? false)) === "true",
+      publicBadge: (this.getRaw("publicBadge") ?? String(d.publicBadge ?? false)) === "true",
     };
   }
 

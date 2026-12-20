@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Metrics, percentile } from "../src/metrics.ts";
+import { badgeState, badgeSvg, Metrics, percentile } from "../src/metrics.ts";
 
 describe("metrics (#22)", () => {
   test("percentile: nearest rank, empty → null", () => {
@@ -46,5 +46,18 @@ describe("metrics (#22)", () => {
     ])
       expect(text).toContain(`${line}\n`);
     expect(m.render({ runners: { active: 0, standby: 0 }, capacityMax: 1, jobsByStatus: {}, github: { requests: 0, notModified: 0, rateRemaining: null } })).not.toContain("rate_remaining");
+  });
+});
+
+describe("badge (#47)", () => {
+  test("escapes text, sizes to content, colours by state", () => {
+    const svg = badgeSvg("a<b", "x&y", "#123");
+    expect(svg).toContain("a&lt;b");
+    expect(svg).toContain("x&amp;y");
+    expect(svg).toContain('fill="#123"');
+    expect(svg).toContain('width="62"');
+    expect(badgeState({ draining: false, active: 1, max: 4 })).toEqual({ value: "1/4 busy", color: "#4c1" });
+    expect(badgeState({ draining: false, active: 4, max: 4 }).color).toBe("#fe7d37");
+    expect(badgeState({ draining: true, active: 0, max: 4 }).value).toBe("draining");
   });
 });
