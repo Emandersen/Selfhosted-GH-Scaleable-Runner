@@ -1,0 +1,43 @@
+name: GHAAR compatibility
+# Manually triggered: exercises container jobs, services and docker usage on GHAAR runners.
+on:
+  workflow_dispatch:
+
+jobs:
+  container-job:
+    runs-on: [self-hosted-autoscale]
+    container: node:22-alpine
+    steps:
+      - uses: actions/checkout@v5
+      - run: node --version && test -f package.json && echo "workspace mounted OK"
+      - run: echo hi > "$RUNNER_TEMP/x" && cat "$RUNNER_TEMP/x"
+
+  services:
+    runs-on: [self-hosted-autoscale]
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 10
+    steps:
+      - run: |
+          for i in $(seq 1 20); do
+            (exec 3<>/dev/tcp/127.0.0.1/6379 && printf 'PING\r\n' >&3 && head -c 7 <&3) && exit 0
+            sleep 1
+          done
+          exit 1
+
+  docker-tmp:
+    runs-on: [self-hosted-autoscale]
+    steps:
+      - run: |
+          echo from-runner > /tmp/shared.txt
+          docker run --rm -v /tmp:/host-tmp alpine:3 cat /host-tmp/shared.txt | grep from-runner
+          docker run --rm -v "$PWD:/ws" alpine:3 ls /ws
+
+  docker-action:
+    runs-on: [self-hosted-autoscale]
+    steps:
+      - uses: docker://alpine:3
+        with:
+          args: echo docker action OK
