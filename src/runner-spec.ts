@@ -56,6 +56,8 @@ export function buildRunArgs(s: RunnerSpec): string[] {
     GOMODCACHE: "/cache/pkg/go",
   };
   if (s.entrypoint) env.RUNNER_ENTRYPOINT = s.entrypoint;
+  const siblingLimits = limitFlags(s.limits);
+  if (siblingLimits.length && !s.isolated) env.GHAAR_SIBLING_LIMITS = siblingLimits.join(" ");
   const volumes = [
     `${s.hostTmp}:/tmp`,
     `${s.hostTmp}:${s.hostTmp}`,

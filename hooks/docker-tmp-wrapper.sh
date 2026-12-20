@@ -61,6 +61,16 @@ while [ $i -lt ${#args[@]} ]; do
     if [ -n "$sub" ] && [ -n "${RUNNER_CONTAINER_NAME:-}" ]; then
       out+=(--label "ghaar.parent=$RUNNER_CONTAINER_NAME")
     fi
+    if [ -n "$sub" ] && [ -n "${GHAAR_SIBLING_LIMITS:-}" ]; then
+      # The profile's resource limits apply to siblings too, unless the command sets that flag itself.
+      read -ra lim <<<"$GHAAR_SIBLING_LIMITS"
+      for ((j = 0; j + 1 < ${#lim[@]}; j += 2)); do
+        f="${lim[$j]}"
+        set_already=""
+        for x in "${args[@]}"; do [ "$x" = "$f" ] || [[ "$x" == "$f="* ]] && set_already=1; done
+        [ -z "$set_already" ] && out+=("$f" "${lim[$((j + 1))]}")
+      done
+    fi
     i=$((i + 1))
     continue
   fi

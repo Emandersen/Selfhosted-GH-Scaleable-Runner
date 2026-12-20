@@ -239,6 +239,12 @@ describe("docker-tmp-wrapper.sh", () => {
       "run", "-it", "--rm", "-d", "--init", "--privileged", "-v", "/host/t:/x", "img", "-v", "/tmp:/y",
     ]);
     expect(await run(["run", "-dit", "--name=n", "-v", "/tmp:/x", "img"])).toEqual(["run", "-dit", "--name=n", "-v", "/host/t:/x", "img"]);
+  });  test("GHAAR_SIBLING_LIMITS are injected into run/create, not other commands, and never override explicit flags (#52)", async () => {
+    const lim = { GHAAR_SIBLING_LIMITS: "--cpus 2 --memory 8g --memory-swap 8g" };
+    expect(await run(["run", "--rm", "img"], lim)).toEqual(["run", "--cpus", "2", "--memory", "8g", "--memory-swap", "8g", "--rm", "img"]);
+    expect(await run(["create", "--memory=1g", "--cpus", "4", "img"], lim)).toEqual(["create", "--memory-swap", "8g", "--memory=1g", "--cpus", "4", "img"]);
+    expect(await run(["ps", "-a"], lim)).toEqual(["ps", "-a"]);
+    expect(await run(["run", "img"], { GHAAR_SIBLING_LIMITS: "" })).toEqual(["run", "img"]);
   });  test("named volumes, non-matching and prefix-lookalike paths are untouched", async () => {
     expect(await run(["create", "-v", "vol:/x", "-v", "/tmpfoo:/y", "-v", "/srv:/z", "--rm", "img"])).toEqual([
       "create", "-v", "vol:/x", "-v", "/tmpfoo:/y", "-v", "/srv:/z", "--rm", "img",

@@ -345,3 +345,12 @@ describe("infra-failure re-run helpers (#18)", () => {
     expect(f.calls.at(-1)!.url).toBe("https://api/repos/o/r/actions/jobs/20/rerun");
   });
 });
+
+describe("sibling limits env (#52)", () => {
+  const spec = { name: "ghaar-x", kind: "active" as const, profileId: 1, image: "img", entrypoint: "", extraFlags: "", hostTmp: "/t", hostRunnerDir: "/r", hostDataDir: "/d" };
+  test("buildRunArgs passes GHAAR_SIBLING_LIMITS from profile limits (not for isolated profiles or no limits)", () => {
+    expect(buildRunArgs({ ...spec, limits: { cpus: "2", memory: "4g" } })).toContain("GHAAR_SIBLING_LIMITS=--cpus 2 --memory 4g --memory-swap 4g");
+    expect(buildRunArgs(spec).some((a) => a.startsWith("GHAAR_SIBLING_LIMITS"))).toBe(false);
+    expect(buildRunArgs({ ...spec, limits: { cpus: "2" }, isolated: true }).some((a) => a.startsWith("GHAAR_SIBLING_LIMITS"))).toBe(false);
+  });
+});
