@@ -339,9 +339,9 @@ describe("server", () => {
     const offered: any[] = [];
     c.watcher.jobQueued = (job) => (offered.push(job), job.repo === "acme/app" ? Promise.resolve() : null);
     // raw text: a JS number literal would already be rounded before reaching JSON
-    const good = '{"action":"queued","workflow_job":{"id":9007199254740993,"run_id":5,"name":"build","labels":["self-hosted-autoscale"]},"repository":{"full_name":"acme/app"}}';
+    const good = '{"action":"queued","workflow_job":{"id":9007199254740993,"run_id":5,"name":"build","labels":["self-hosted-autoscale"],"head_branch":"main"},"repository":{"full_name":"acme/app"}}';
     expect((await send(good, sign(good))).body).toEqual({ dispatching: true });
-    expect(offered).toEqual([{ id: "9007199254740993", runId: 5, name: "build", repo: "acme/app", labels: ["self-hosted-autoscale"] }]);
+    expect(offered).toEqual([{ id: "9007199254740993", runId: 5, name: "build", repo: "acme/app", labels: ["self-hosted-autoscale"], branch: "main" }]);
     const other = good.replace("acme/app", "else/x");
     expect((await send(other, sign(other))).body).toEqual({ dispatching: false });
     const noRepo = JSON.stringify({ action: "queued", workflow_job: { id: 1, run_id: 1, name: "x", labels: ["self-hosted-autoscale"] } });
@@ -573,6 +573,20 @@ describe("label aliases on targets (#7)", () => {
     expect(t.body).toMatchObject({ labelAliases: ["gpu", "ubuntu-latest"], acceptUnlabelled: false });
     expect((await c.j("PUT", `/api/targets/${t.body.id}`, { kind: "repo", name: "o/r", credentialId: cred.id, labelAliases: ["x"], acceptUnlabelled: true })).body).toMatchObject({ labelAliases: ["x"], acceptUnlabelled: true });
     expect((await c.j("PUT", `/api/targets/${t.body.id}`, { kind: "repo", name: "o/r", credentialId: cred.id, labelAliases: "bad label" })).status).toBe(400);
+  });
+});
+
+describe("priority branches on targets (#19)", () => {
+  test("default to main/master/release/*, parsed from a list, validated", async () => {
+    const c = setup();
+    await c.login();
+    const cred = (await c.j("POST", "/api/credentials", { name: "c", token: "ghp_x" })).body;
+    const t = await c.j("POST", "/api/targets", { kind: "repo", name: "o/r", credentialId: cred.id });
+    expect(t.body.priorityBranches).toEqual(["main", "master", "release/*"]);
+    const put = (priorityBranches: unknown) => c.j("PUT", `/api/targets/${t.body.id}`, { kind: "repo", name: "o/r", credentialId: cred.id, priorityBranches });
+    expect((await put("main, hotfix/*")).body.priorityBranches).toEqual(["main", "hotfix/*"]);
+    expect((await put("")).body.priorityBranches).toEqual([]);
+    expect((await put("bad branch")).status).toBe(400);
   });
 });
 

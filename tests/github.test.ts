@@ -4,7 +4,7 @@ import { buildRunArgs, limitFlags } from "../src/runner-spec.ts";
 import type { Target } from "../src/types.ts";
 import { FakeFetch, jsonRes } from "./helpers.ts";
 
-const repo: Target = { id: 1, kind: "repo", name: "o/r", profileId: 1, credentialId: 1, maxConcurrency: 2, minWarm: 0, enabled: true, disabledReason: null, forkPolicy: "block", forkProfileId: null, labelAliases: [], acceptUnlabelled: false };
+const repo: Target = { id: 1, kind: "repo", name: "o/r", profileId: 1, credentialId: 1, maxConcurrency: 2, minWarm: 0, enabled: true, disabledReason: null, forkPolicy: "block", forkProfileId: null, labelAliases: [], acceptUnlabelled: false, priorityBranches: ["main", "master", "release/*"] };
 const org: Target = { ...repo, id: 2, kind: "org", name: "acme" };
 const rate = { "x-ratelimit-remaining": "4999", "x-ratelimit-limit": "5000", "x-ratelimit-reset": "1700000000" };
 
@@ -31,7 +31,7 @@ describe("GitHub", () => {
 
   test("listQueuedJobs for a repo returns queued jobs only", async () => {
     const f = new FakeFetch()
-      .on("GET", /\/repos\/o\/r\/actions\/runs\?status=queued/, () => jsonRes({ workflow_runs: [{ id: 10 }] }))
+      .on("GET", /\/repos\/o\/r\/actions\/runs\?status=queued/, () => jsonRes({ workflow_runs: [{ id: 10, event: "push", head_branch: "main" }] }))
       .on("GET", /\/runs\/10\/jobs/, () =>
         jsonRes({
           jobs: [
@@ -43,8 +43,8 @@ describe("GitHub", () => {
       );
     const jobs = await new GitHub(f.fn, "https://api").listQueuedJobs(repo, "t");
     expect(jobs).toEqual([
-      { id: 1, runId: 10, name: "build", repo: "o/r", labels: ["self-hosted-autoscale"], fork: false, createdAt: Date.parse("2026-01-01T00:00:00Z") },
-      { id: 2, runId: 10, name: "other", repo: "o/r", labels: ["ubuntu-latest"], fork: false },
+      { id: 1, runId: 10, name: "build", repo: "o/r", labels: ["self-hosted-autoscale"], fork: false, branch: "main", event: "push", createdAt: Date.parse("2026-01-01T00:00:00Z") },
+      { id: 2, runId: 10, name: "other", repo: "o/r", labels: ["ubuntu-latest"], fork: false, branch: "main", event: "push" },
     ]); // label matching is per target now (watcher.wants)
   });
 

@@ -15,6 +15,29 @@ export function wants(target: Target, profile: Profile, labels: string[]): boole
   return profileMatches(profile, labels, target.labelAliases);
 }
 
+/** Whether a branch matches a glob where `*` matches anything (including `/`). */
+export function branchMatches(pattern: string, branch: string): boolean {
+  const re = pattern.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+  return new RegExp(`^${re}$`).test(branch);
+}
+
+/** 1 for jobs on the target's priority branches (never PR jobs), else 0. */
+export function jobPriority(target: Target, job: QueuedJob): number {
+  if (job.event?.startsWith("pull_request") || job.branch === undefined) return 0;
+  return target.priorityBranches.some((p) => branchMatches(p, job.branch!)) ? 1 : 0;
+}
+
+interface Candidate {
+  target: Target;
+  profile: Profile;
+  job: QueuedJob;
+}
+
+/** Dispatch order across all targets: priority first, then oldest first (unknown age last). */
+export function byPriorityThenAge(a: Candidate, b: Candidate): number {
+  return jobPriority(b.target, b.job) - jobPriority(a.target, a.job) || (a.job.createdAt ?? Infinity) - (b.job.createdAt ?? Infinity) || a.job.id - b.job.id;
+}
+
 const DISPATCH_TTL_MS = 10 * 60 * 1000;
 const MAX_DISPATCH_ATTEMPTS = 3;
 /** While webhooks arrive, polling is only a safety net. */
@@ -57,6 +80,8 @@ export class Watcher {
   private now: () => number;
   private webhookAt: number | null = null;
   private webhookCount = 0;
+  /** High-priority jobs the last poll could not place; webhook jobs of lower priority wait behind them. */
+  private backlog = new Set<number>();
 
   constructor(private d: WatcherDeps) {
     this.now = d.now ?? Date.now;
@@ -121,7 +146,8 @@ export class Watcher {
   private async pollAll(only?: (t: Target) => boolean): Promise<void> {
     if (this.d.orch.draining || this.d.orch.stopping) return;
     const targets = this.d.store.listTargets().filter((t) => t.enabled && (!only || only(t)));
-    await Promise.all(targets.map((t) => this.pollTarget(t)));
+    const found = await Promise.all(targets.map((t) => this.fetchTarget(t)));
+    this.backlog = await this.offer(found.flat());
     const cutoff = this.now() - DISPATCH_TTL_MS;
     for (const [id, at] of this.dispatched) {
       if (at < cutoff) {
@@ -133,31 +159,47 @@ export class Watcher {
   }
 
   async pollTarget(target: Target): Promise<void> {
+    await this.offer(await this.fetchTarget(target));
+  }
+
+  /** Queued jobs for a target, as dispatch candidates (empty on error, which is recorded). */
+  private async fetchTarget(target: Target): Promise<Candidate[]> {
     let token: string | null;
     try {
       token = await this.d.tokens.get(target.credentialId);
     } catch (e) {
-      return this.fail(target, e as Error);
+      await this.fail(target, e as Error);
+      return [];
     }
     const profile = this.d.store.getProfile(target.profileId);
     if (!token || !profile) {
       this.targetErrors.set(target.id, "missing credential or profile");
-      return;
+      return [];
     }
     try {
       const jobs = await this.d.gh.listQueuedJobs(target, token);
       this.targetErrors.delete(target.id);
       this.authAlerted.delete(target.id);
-      await this.offer(target, profile, jobs);
+      return jobs.map((job) => ({ target, profile, job }));
     } catch (e) {
       await this.fail(target, e as Error);
+      return [];
     }
   }
 
-  /** Dispatches queued jobs for a target (deduplicated, label-matched) until capacity is refused. */
-  private async offer(target: Target, base: Profile, jobs: QueuedJob[]): Promise<void> {
-    for (const job of jobs) {
+  /**
+   * Dispatches queued jobs (deduplicated, label-matched) in priority-then-age order. Once a target refuses
+   * (its own or the global cap), its remaining jobs wait for the next poll.
+   */
+  private async offer(candidates: Candidate[]): Promise<Set<number>> {
+    const full = new Set<number>();
+    const backlog = new Set<number>();
+    for (const { target, profile: base, job } of [...candidates].sort(byPriorityThenAge)) {
       if (this.dispatched.has(job.id)) continue;
+      if (full.has(target.id)) {
+        if (jobPriority(target, job)) backlog.add(job.id);
+        continue;
+      }
       const profile = job.fork ? this.forkProfile(target, base) : base;
       if (!profile) {
         // Remember it so the block is logged once, not on every poll.
@@ -169,11 +211,14 @@ export class Watcher {
       this.dispatched.set(job.id, this.now());
       if (!(await this.d.orch.dispatch(target, job.id, profile.id, job.createdAt))) {
         this.dispatched.delete(job.id);
-        break;
+        full.add(target.id);
+        if (jobPriority(target, job)) backlog.add(job.id);
+        continue;
       }
       this.attempts.set(job.id, (this.attempts.get(job.id) ?? 0) + 1);
       this.d.logs.publish("orchestrator", `[ghaar] dispatched ${job.repo} › ${job.name}`);
     }
+    return backlog;
   }
 
   /** Profile to run a fork PR job on, or null when the target blocks fork PRs (the default). */
@@ -196,11 +241,15 @@ export class Watcher {
     const profile = target && this.d.store.getProfile(target.profileId);
     // Label check before the fork lookup so unrelated jobs cost no API call.
     if (!target || !profile || !wants(target, profile, job.labels)) return null;
+    if (!jobPriority(target, job) && [...this.backlog].some((id) => !this.dispatched.has(id))) {
+      this.d.logs.publish("orchestrator", `[ghaar] ${job.repo} › ${job.name} waits behind higher-priority jobs`);
+      return null;
+    }
     return (async () => {
       // workflow_job payloads don't say whether the run is a fork PR; one lookup decides.
       const token = await this.d.tokens.get(target.credentialId);
       const fork = token ? await this.d.gh.runIsFork(token, job.repo, job.runId) : false;
-      await this.offer(target, profile, [{ ...job, fork }]);
+      for (const id of await this.offer([{ target, profile, job: { ...job, fork } }])) this.backlog.add(id);
     })().catch((e: Error) => this.fail(target, e));
   }  private async fail(target: Target, e: Error): Promise<void> {
     this.targetErrors.set(target.id, e.message);

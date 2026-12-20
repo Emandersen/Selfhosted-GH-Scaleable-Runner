@@ -51,6 +51,8 @@ export interface Target {
   labelAliases: string[];
   /** Also run jobs that don't request self-hosted-autoscale, if all their labels are offered. */
   acceptUnlabelled: boolean;
+  /** Branch globs (`*` = anything) whose non-PR jobs go first when capacity is tight. */
+  priorityBranches: string[];
 }
 
 /** block: never run fork PR jobs (default) · allow: run like any job · profile: run on forkProfileId */
@@ -102,6 +104,12 @@ export interface QueuedJob {
   fork?: boolean;
   /** When GitHub queued the job (ms), for queue-wait metrics. */
   createdAt?: number;
+  /** Branch the run is for (head branch for PRs). */
+  branch?: string;
+  /** Event that triggered the run (REST listing only; webhook payloads omit it). */
+  event?: string;
 }
+
+export const DEFAULT_PRIORITY_BRANCHES = ["main", "master", "release/*"];
 
 export const AUTOSCALE_LABEL = "self-hosted-autoscale";

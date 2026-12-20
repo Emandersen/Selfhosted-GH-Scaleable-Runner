@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { SETTINGS, storedValue } from "./settings-schema.ts";
 import { decrypt, encrypt, randomId } from "./crypto.ts";
 import type { AppConfig } from "./github-app.ts";
-import type { Credential, ForkPolicy, JobRecord, JobStatus, Profile, ResourceLimits, Settings, Target, TargetKind } from "./types.ts";
+import { DEFAULT_PRIORITY_BRANCHES, type Credential, type ForkPolicy, type JobRecord, type JobStatus, type Profile, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -39,6 +39,7 @@ const COLUMN_MIGRATIONS: [string, string, string][] = [
   ["targets", "fork_profile_id", "INTEGER"],
   ["targets", "label_aliases", "TEXT NOT NULL DEFAULT '[]'"], // label aliases (#7)
   ["targets", "accept_unlabelled", "INTEGER NOT NULL DEFAULT 0"],
+  ["targets", "priority_branches", `TEXT NOT NULL DEFAULT '["main","master","release/*"]'`], // priority lanes (#19)
 ];
 
 function toProfile(r: Row): Profile {
@@ -73,6 +74,7 @@ function toTarget(r: Row): Target {
     forkProfileId: r.fork_profile_id ?? null,
     labelAliases: JSON.parse(r.label_aliases),
     acceptUnlabelled: !!r.accept_unlabelled,
+    priorityBranches: JSON.parse(r.priority_branches),
   };
 }
 
@@ -93,7 +95,7 @@ function toJob(r: Row): JobRecord {
 }
 
 export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits" | "isolated"> & { limits?: ResourceLimits; isolated?: boolean };
-export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled"> & Partial<Pick<Target, "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled">>;
+export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches"> & Partial<Pick<Target, "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches">>;
 
 export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 export const JOB_HISTORY_LIMIT = 500;
@@ -336,18 +338,18 @@ export class Store {
   createTarget(t: TargetInput): Target {
     const r = this.db
       .query(
-        "INSERT INTO targets (kind, name, profile_id, credential_id, max_concurrency, min_warm, enabled, fork_policy, fork_profile_id, label_aliases, accept_unlabelled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO targets (kind, name, profile_id, credential_id, max_concurrency, min_warm, enabled, fork_policy, fork_profile_id, label_aliases, accept_unlabelled, priority_branches) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0) as Row;
+      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0, JSON.stringify(t.priorityBranches ?? DEFAULT_PRIORITY_BRANCHES)) as Row;
     return toTarget(r);
   }
 
   updateTarget(id: number, t: TargetInput): Target | null {
     const r = this.db
       .query(
-        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ?, disabled_reason = NULL, fork_policy = ?, fork_profile_id = ?, label_aliases = ?, accept_unlabelled = ? WHERE id = ? RETURNING *",
+        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ?, disabled_reason = NULL, fork_policy = ?, fork_profile_id = ?, label_aliases = ?, accept_unlabelled = ?, priority_branches = ? WHERE id = ? RETURNING *",
       )
-      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0, id) as Row | null;
+      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0, JSON.stringify(t.priorityBranches ?? DEFAULT_PRIORITY_BRANCHES), id) as Row | null;
     return r ? toTarget(r) : null;
   }
 

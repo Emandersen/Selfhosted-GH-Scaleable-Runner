@@ -3,7 +3,7 @@ import { GitHub, GitHubAuthError } from "../src/github.ts";
 import { LogBus } from "../src/logs.ts";
 import type { Orchestrator } from "../src/orchestrator.ts";
 import type { QueuedJob, Target } from "../src/types.ts";
-import { nextDelay, wants, Watcher } from "../src/watcher.ts";
+import { branchMatches, jobPriority, nextDelay, wants, Watcher } from "../src/watcher.ts";
 import { patTokens, testStore, until } from "./helpers.ts";
 
 describe("nextDelay", () => {
@@ -59,6 +59,73 @@ function setup() {
 }
 
 const job = (id: number, labels = ["self-hosted-autoscale"]): QueuedJob => ({ id, runId: 1, name: `j${id}`, repo: "o/r", labels });
+
+describe("priority lanes (#19)", () => {
+  test("branch globs and job priority", () => {
+    expect(branchMatches("main", "main")).toBe(true);
+    expect(branchMatches("main", "main2")).toBe(false);
+    expect(branchMatches("release/*", "release/1.2")).toBe(true);
+    expect(branchMatches("release/*", "release")).toBe(false);
+    expect(branchMatches("v1.*", "v1x2")).toBe(false); // "." is literal
+    expect(branchMatches("*", "feature/x")).toBe(true);
+    const t = { priorityBranches: ["main", "release/*"] } as Target;
+    expect(jobPriority(t, { ...job(1), branch: "main", event: "push" })).toBe(1);
+    expect(jobPriority(t, { ...job(1), branch: "main" })).toBe(1); // webhook: event unknown
+    expect(jobPriority(t, { ...job(1), branch: "main", event: "pull_request" })).toBe(0);
+    expect(jobPriority(t, { ...job(1), branch: "main", event: "pull_request_target" })).toBe(0);
+    expect(jobPriority(t, { ...job(1), branch: "feature" })).toBe(0);
+    expect(jobPriority(t, job(1))).toBe(0);
+  });
+
+  test("dispatch order follows priority then age under saturation", async () => {
+    const c = setup();
+    const other = c.store.createTarget({ kind: "repo", name: "o/other", profileId: 1, credentialId: c.target.credentialId, maxConcurrency: 5, minWarm: 0, enabled: true, priorityBranches: [] });
+    let slots = 3;
+    (c.orch as any).dispatch = async (_t: Target, id: number) => (slots > 0 ? (slots--, c.jobIds.push(id), true) : false);
+    c.setJobs([
+      { ...job(1), branch: "feat", event: "pull_request", createdAt: 100 },
+      { ...job(2), branch: "main", event: "push", createdAt: 300 },
+      { ...job(3), branch: "feat", event: "push", createdAt: 50 },
+      { ...job(4), branch: "release/2", event: "push", createdAt: 200 },
+      { ...job(5), repo: other.name, branch: "main", event: "push", createdAt: 10 }, // other target has no priority branches
+      { ...job(6), branch: "main", event: "pull_request", createdAt: 1 },
+    ]);
+    await c.w.tick();
+    expect(c.jobIds).toEqual([4, 2, 6]); // priority jobs oldest first, then the oldest normal job
+    // capacity frees: the next oldest normal jobs follow
+    slots = 10;
+    await c.w.tick();
+    expect(c.jobIds.slice(3)).toEqual([5, 3, 1]);
+  });
+
+  test("a refused target stops taking jobs this round; other targets still get theirs", async () => {
+    const c = setup();
+    const other = c.store.createTarget({ kind: "repo", name: "o/other", profileId: 1, credentialId: c.target.credentialId, maxConcurrency: 5, minWarm: 0, enabled: true });
+    const calls: [string, number][] = [];
+    (c.orch as any).dispatch = async (t: Target, id: number) => (calls.push([t.name, id]), t.name === other.name);
+    c.setJobs([{ ...job(1), branch: "main", createdAt: 1 }, { ...job(2), branch: "main", createdAt: 2 }, { ...job(3), repo: other.name, createdAt: 3 }]);
+    await c.w.tick();
+    expect(calls).toEqual([["o/r", 1], ["o/other", 3]]);
+  });
+
+  test("webhook jobs of lower priority wait behind a high-priority backlog", async () => {
+    const c = setup();
+    c.setAccept(false);
+    c.setJobs([{ ...job(1), branch: "main", event: "push", createdAt: 1 }]);
+    await c.w.tick();
+    expect(c.jobIds).toEqual([1]);
+    expect(c.w.jobQueued({ ...job(2), branch: "feature" })).toBeNull();
+    expect(c.logs.recent().at(-1)!.line).toContain("waits behind higher-priority jobs");
+    // a high-priority webhook job is still tried, and joins the backlog when refused
+    await c.w.jobQueued({ ...job(3), branch: "main" });
+    expect(c.jobIds).toEqual([1, 3]);
+    // backlog dispatched → low-priority webhook jobs go straight through again
+    c.setAccept(true);
+    c.setJobs([{ ...job(1), branch: "main", event: "push", createdAt: 1 }, { ...job(3), branch: "main", createdAt: 2 }]);
+    await c.w.tick();
+    expect(c.w.jobQueued({ ...job(2), branch: "feature" })).not.toBeNull();
+  });
+});
 
 describe("Watcher", () => {
   test("dispatches each matching job once", async () => {

@@ -255,6 +255,9 @@ describe("pure helpers", () => {
     expect(la).toContain("+gpu");
     expect(la).toContain('name="labelAliases" value="a, b"');
     expect(la).toContain('name="acceptUnlabelled" checked');
+    expect(renderTargets([], profiles, [], { priorityBranches: ["main", "hotfix/*"] }, "")).toContain('name="priorityBranches" value="main, hotfix/*"');
+    expect(renderTargets([], profiles, [], {}, "")).toContain('name="priorityBranches" value="main, master, release/*"');
+    expect(la).toContain('name="priorityBranches" value="main, master, release/*"');
     expect(renderTargets([], profiles, [], { labelAliases: ["x", "y"] }, "")).toContain('value="x, y"');
     expect(fp).toContain('<option value="profile" selected>');
     expect(fp).toContain('<option value="7" selected>iso (isolated)</option>');

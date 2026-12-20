@@ -45,6 +45,7 @@ export function parseGitHubJson(text: string): unknown {
 interface WorkflowRun {
   id: number;
   event?: string;
+  head_branch?: string | null;
   head_repository?: { full_name: string } | null;
 }
 
@@ -54,6 +55,11 @@ interface WorkflowRun {
  */
 export function isForkRun(run: WorkflowRun, repo: string): boolean {
   return run.event === "pull_request" && !!run.head_repository && run.head_repository.full_name !== repo;
+}
+
+/** Branch and event of a run, for priority lanes. */
+function runInfo(run: WorkflowRun): { branch?: string; event?: string } {
+  return { ...(run.head_branch ? { branch: run.head_branch } : {}), ...(run.event ? { event: run.event } : {}) };
 }
 
 export class GitHub {
@@ -152,6 +158,7 @@ export class GitHub {
         const jobs = await Promise.all(
           runs.workflow_runs.map(async (run) => ({
             fork: isForkRun(run, repo),
+            run,
             jobs: (
               await this.request<{ jobs: { id: number; run_id: number; name: string; status: string; labels: string[]; created_at?: string }[] }>(
                 token,
@@ -163,7 +170,7 @@ export class GitHub {
         return jobs.flatMap((r) =>
           r.jobs
             .filter((job) => job.status === "queued")
-            .map((job) => ({ id: job.id, runId: job.run_id, name: job.name, repo, labels: job.labels, fork: r.fork, ...(job.created_at ? { createdAt: Date.parse(job.created_at) } : {}) })),
+            .map((job) => ({ id: job.id, runId: job.run_id, name: job.name, repo, labels: job.labels, fork: r.fork, ...runInfo(r.run), ...(job.created_at ? { createdAt: Date.parse(job.created_at) } : {}) })),
         );
       }),
     );

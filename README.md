@@ -141,7 +141,9 @@ Set these in `.env`. Starred values are only defaults: you can change them later
 | `DISCORD_WEBHOOK`* / `NTFY_URL`* | — | Alert destinations |
 | `WEBHOOK_SECRET`* | — | Enables `POST /api/webhooks/github` |
 
-Per-target options (in the UI): profile, concurrency cap (limited by `GLOBAL_MAX_RUNNERS`), `MIN_WARM_RUNNERS`, and enable/disable.
+Per-target options (in the UI): profile, concurrency cap (limited by `GLOBAL_MAX_RUNNERS`), `MIN_WARM_RUNNERS`, label aliases, fork-PR policy, priority branches, and enable/disable.
+
+**Priority lanes.** When runners are scarce, queued jobs across all targets are dispatched by priority, then age: non-PR jobs on a target's priority branches (default `main, master, release/*`; `*` matches anything) go first, everything else oldest first. Active jobs are never preempted.
 Per-profile options: image, extra labels, `RUNNER_ENTRYPOINT`, extra `docker run` flags, `MIN_STANDBY_RUNNERS`, `MAX_JOB_MINUTES`, and `AUTO_COMMIT_CACHE`.
 
 ### Webhooks (optional: instant pickup, less polling)

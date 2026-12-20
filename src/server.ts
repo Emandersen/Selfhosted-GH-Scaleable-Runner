@@ -16,7 +16,7 @@ import type { Orchestrator } from "./orchestrator.ts";
 import { formatBytes } from "./shared.ts";
 import { Metrics } from "./metrics.ts";
 import { SETTINGS } from "./settings-schema.ts";
-import { AUTOSCALE_LABEL, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
+import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
 
 export interface ServerDeps {
@@ -102,6 +102,11 @@ async function body<T>(req: Request): Promise<T> {
 
 function sessionCookie(token: string, maxAge: number, secure: boolean): string {
   return `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
+}
+
+/** A comma-separated string or array → trimmed, de-duplicated, non-empty entries. */
+function list(v: unknown): string[] {
+  return [...new Set((Array.isArray(v) ? v : String(v ?? "").split(",")).map((l) => String(l).trim()).filter(Boolean))];
 }
 
 function intField(v: unknown, name: string, min: number, fallback?: number): number {
@@ -211,8 +216,10 @@ export function createHandler(d: ServerDeps) {
       forkProfileId = intField(b.forkProfileId, "forkProfileId", 1);
       if (!store.getProfile(forkProfileId)) throw new HttpError(400, "unknown fork profile");
     }
-    const labelAliases = [...new Set((Array.isArray(b.labelAliases) ? b.labelAliases : String(b.labelAliases ?? "").split(",")).map((l) => String(l).trim()).filter(Boolean))];
+    const labelAliases = list(b.labelAliases);
     if (labelAliases.some((l) => !/^[\w.-]+$/.test(l))) throw new HttpError(400, "labels may only contain letters, digits, . _ and -");
+    const priorityBranches = b.priorityBranches === undefined ? DEFAULT_PRIORITY_BRANCHES : list(b.priorityBranches);
+    if (priorityBranches.some((p) => !/^[\w./*-]+$/.test(p))) throw new HttpError(400, "branch patterns may only contain letters, digits, . _ / - and *");
     const maxConcurrency = Math.min(intField(b.maxConcurrency, "maxConcurrency", 1, 2), globalMax);
     return {
       kind,
@@ -226,6 +233,7 @@ export function createHandler(d: ServerDeps) {
       forkProfileId,
       labelAliases,
       acceptUnlabelled: b.acceptUnlabelled === true,
+      priorityBranches,
     };
   }
 
@@ -316,12 +324,12 @@ export function createHandler(d: ServerDeps) {
     if (event !== "workflow_job") return json({ ignored: true });
     const ev = parseGitHubJson(raw) as {
       action: string;
-      workflow_job?: { id: number; run_id: number; name: string; labels: string[]; created_at?: string };
+      workflow_job?: { id: number; run_id: number; name: string; labels: string[]; created_at?: string; head_branch?: string | null };
       repository?: { full_name: string };
     };
     const wj = ev.workflow_job;
     if (ev.action !== "queued" || !wj || !ev.repository) return json({ ignored: true });
-    const job = { id: wj.id, runId: wj.run_id, name: wj.name, repo: ev.repository.full_name, labels: wj.labels, ...(wj.created_at ? { createdAt: Date.parse(wj.created_at) } : {}) };
+    const job = { id: wj.id, runId: wj.run_id, name: wj.name, repo: ev.repository.full_name, labels: wj.labels, ...(wj.head_branch ? { branch: wj.head_branch } : {}), ...(wj.created_at ? { createdAt: Date.parse(wj.created_at) } : {}) };
     // Respond right away (GitHub times out after 10s); dispatch continues in the background.
     return json({ dispatching: d.watcher.jobQueued(job) !== null });
   }
