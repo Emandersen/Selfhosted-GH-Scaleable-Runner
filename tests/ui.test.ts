@@ -11,6 +11,7 @@ import {
   renderJobs,
   renderUsage,
   renderFlaky,
+  renderConfigIO,
   renderLogLines,
   renderGitHubApp,
   renderWebhook,
@@ -363,7 +364,8 @@ class Harness {
     const deps: AppDeps = {
       fetch: (async (path: string, init: RequestInit) => {
         const method = init.method!;
-        const body = init.body ? JSON.parse(init.body as string) : undefined;
+        const raw = init.body as string | undefined;
+        const body = raw === undefined ? undefined : (init.headers as Record<string, string>)["Content-Type"] === "text/plain" ? raw : JSON.parse(raw);
         this.calls.push({ method, path, body });
         const r = this.routes.get(`${method} ${path}`) ?? this.routes.get(`${method} ${path.split("?")[0]}`);
         const out = r ? await r(body) : { status: 404, body: {} };
@@ -877,7 +879,28 @@ describe("App", () => {
     expect(html).toContain("enable NTP");
     expect(H.q('[data-action="doctor"]').textContent).toBe("run again");
     expect(renderDoctor([{ name: "x", status: "other", detail: "d" }])).toContain("<td> x</td>");
-  });  test("settings: audit log shows entries and offers a JSON export (#23)", async () => {
+  });  test("settings: config as code dry run and import (#49)", async () => {
+    H.authed()
+      .on("POST /api/config/import", (body: string) => (body === "bad" ? { status: 400, body: { error: "not valid YAML/JSON" } } : { body: { dryRun: false, changes: [] } }))
+      .on("POST /api/config/import?dryRun=1", { dryRun: true, changes: [{ kind: "target", name: "o/<r>", action: "create" }, { kind: "setting", name: "pollInterval", action: "update" }] });
+    await H.app.boot();
+    await H.click('[data-tab="settings"]');
+    expect(H.q('a[href="/api/config/export"]')).not.toBeNull();
+    (H.q("[data-config-yaml]") as unknown as HTMLTextAreaElement).value = "version: 1";
+    await H.click('[data-action="config-dry"]');
+    expect(H.calls.find((c) => c.path.startsWith("/api/config/import"))).toEqual({ method: "POST", path: "/api/config/import?dryRun=1", body: "version: 1" });
+    expect(H.q("[data-config-result]").textContent).toBe("would change: create target o/<r> · update setting pollInterval");
+    expect((H.q("[data-config-yaml]") as unknown as HTMLTextAreaElement).value).toBe("version: 1"); // kept across renders
+    await H.submit('[data-form="config-import"]');
+    expect(H.q("[data-config-result]").textContent).toBe("no changes");
+    (H.q("[data-config-yaml]") as unknown as HTMLTextAreaElement).value = "bad";
+    await H.submit('[data-form="config-import"]');
+    expect(H.app.flash).toBe("not valid YAML/JSON");
+    expect(renderConfigIO({ dryRun: false, changes: [{ kind: "profile", name: "gpu", action: "update" }] })).toContain('class="ok">applied: update profile');
+    expect(renderConfigIO(null)).not.toContain("data-config-result");
+  });
+
+  test("settings: audit log shows entries and offers a JSON export (#23)", async () => {
     H.authed().on("GET /api/audit", [
       { id: 2, at: NOW, actor: "admin", action: "PUT /api/settings", status: 200, ip: "10.0.0.2", detail: '{"pollInterval":5}' },
       { id: 1, at: NOW, actor: "admin", action: "login", status: 401, ip: "10.0.0.9", detail: "" },

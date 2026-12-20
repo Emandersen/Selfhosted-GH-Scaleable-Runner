@@ -186,6 +186,7 @@ While deliveries keep arriving, polling relaxes to a 30-second safety net. If no
 - On boot, the orchestrator cleans up orphaned containers and directories from a previous run, then starts the standby pool.
 - Logs: `docker compose logs -f`, or the live log view on the dashboard.
 - **Flaky jobs** (Jobs tab): jobs that both failed and passed on the same commit in the last 90 days, from `workflow_job` webhooks (needs the webhook; polling alone can't see outcomes).
+- **Config as code** (Settings): export profiles, targets and editable settings as YAML (`/api/config/export`), keep it in git, and import it on another install (`POST /api/config/import`, `?dryRun=1` for a diff). Credentials are referenced by name and secrets are never exported; an import is all-or-nothing and never deletes.
 - **Usage report** (Jobs tab): runner-minutes per target over the last 30 days and what GitHub-hosted runners would have cost at `HOSTED_PRICE_PER_MINUTE` (default $0.008, Linux 2-core; jobs billed per started minute). CSV: `/api/usage.csv?days=30`.
 - **Status badge**: `/badge.svg` shows e.g. `GHAAR | 2/4 busy` (orange when full, grey while draining). Off by default; turn on `PUBLIC_BADGE` in Settings, or use `/badge.svg?token=$METRICS_TOKEN`: `![runners](https://ci.example.com/badge.svg)`.
 

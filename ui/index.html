@@ -42,8 +42,8 @@
     .btn.bad { color: var(--err); }
     .btn.bad:hover { border-color: var(--err); }
     .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-    input, select { background: var(--bg); color: var(--hi); border: 1px solid var(--line2); border-radius: 2px; padding: 3px 6px; font: inherit; width: 100%; }
-    input:focus, select:focus { outline: none; border-color: var(--accent); }
+    input, select, textarea { background: var(--bg); color: var(--hi); border: 1px solid var(--line2); border-radius: 2px; padding: 3px 6px; font: inherit; width: 100%; }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
     input[type=checkbox] { width: auto; accent-color: var(--accent); }
     /* Secrets: text inputs masked by CSS. Browsers never autofill saved passwords into these. */
     input.secret { -webkit-text-security: disc; }

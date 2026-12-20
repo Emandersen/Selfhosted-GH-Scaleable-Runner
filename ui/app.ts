@@ -367,6 +367,23 @@ export function renderAudit(entries: Json[] | null): string {
     .join("");
   return `<h2>audit log</h2><p class="row"><button data-action="audit" class="btn">${entries ? "refresh" : "show"}</button>${entries ? ' <a class="btn" href="/api/audit?limit=5000" download="ghaar-audit.json">export json</a>' : ""}</p>${entries ? table(["when", "action", "status", "actor", "ip", "details"], rows, "nothing recorded yet") : ""}`;
 }
+/** Export/import profiles, targets and settings as YAML (#49). */
+export function renderConfigIO(result: Json | null, text = ""): string {
+  const changes = (result?.changes ?? []) as Json[];
+  const summary = !result
+    ? ""
+    : changes.length
+      ? `<div data-config-result class="${result.dryRun ? "warn" : "ok"}">${result.dryRun ? "would change" : "applied"}: ${changes.map((c) => `${c.action} ${c.kind} <span class="hi">${h(c.name)}</span>`).join(" · ")}</div>`
+      : `<div data-config-result class="ok">no changes</div>`;
+  return `<h2>config as code</h2>
+  <p class="dim">Profiles, targets and settings as YAML, to keep in git. Secrets are never exported: credentials are referenced by name and must exist before importing. Import never deletes.</p>
+  <p class="row"><a class="btn" href="/api/config/export" download="ghaar-config.yaml">export yaml</a></p>
+  <form data-form="config-import" class="form">
+    <textarea data-config-yaml class="wide" rows="8" spellcheck="false" placeholder="paste an exported ghaar-config.yaml">${h(text)}</textarea>
+    <div class="wide row"><button type="button" data-action="config-dry" class="btn">dry run</button><button class="btn pri">import</button></div>
+  </form>${summary}`;
+}
+
 export function renderSettings(schema: Json[]): string {
   const src = (d: Json) => `<span class="tag" title="where this value comes from">${h(d.source)}</span>`;
   const input = (d: Json) => {
@@ -444,6 +461,7 @@ export class App {
   editingTarget: Json | null = null;
   jobDetail: Json | null = null;
   testResult = "";
+  configText = "";
   authed = false;
   /** Open "verify setup" panel: target, start time, last server state. */
   verify: { targetId: number; since: number; data: Json | null } | null = null;
@@ -462,8 +480,9 @@ export class App {
   async api(method: string, path: string, payload?: unknown): Promise<Json> {
     const res = await this.d.fetch(path, {
       method,
-      headers: payload !== undefined ? { "Content-Type": "application/json" } : {},
-      body: payload !== undefined ? JSON.stringify(payload) : undefined,
+      // A string payload is sent as-is (e.g. a YAML config file).
+      headers: payload === undefined ? {} : { "Content-Type": typeof payload === "string" ? "text/plain" : "application/json" },
+      body: payload === undefined ? undefined : typeof payload === "string" ? payload : JSON.stringify(payload),
       credentials: "same-origin",
     });
     const data = await res.json();
@@ -593,7 +612,7 @@ export class App {
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderFlaky(this.data.flaky ?? null) + renderUsage(this.data.usage ?? null),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
-      settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
+      settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderConfigIO(this.data.configResult ?? null, this.configText) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
     };
     const active = document.activeElement as HTMLInputElement | null;
     // Avoid clobbering a form the operator is typing into during status polls.
@@ -722,12 +741,24 @@ export class App {
       case "app-disconnect":
         if (!this.d.confirm("Disconnect the GitHub App? Targets using it stop working until reconnected. (Delete the app itself on GitHub.)")) return;
         return this.run(() => this.api("DELETE", "/api/github-app", {}), "GitHub App disconnected.");
+      case "config-dry":
+        return this.importConfig(true);
       case "test-alert":
         return this.run(async () => {
           const r = await this.api("POST", "/api/settings/test-alert", {});
           if (!r.ok) throw new Error(`Alert errors: ${r.errors.join("; ")}`);
         }, "Test alert sent.");
     }
+  }
+
+  /** Config as code (#49): dry run shows the diff; apply imports it. The textarea keeps its text across renders. */
+  async importConfig(dryRun: boolean): Promise<void> {
+    const ta = this.root.querySelector("[data-config-yaml]") as HTMLTextAreaElement | null;
+    this.configText = ta?.value ?? "";
+    (document.activeElement as HTMLElement | null)?.blur();
+    return this.run(async () => {
+      this.data.configResult = await this.api("POST", `/api/config/import${dryRun ? "?dryRun=1" : ""}`, this.configText);
+    }, "");
   }
 
   async onSubmit(e: Event): Promise<void> {
@@ -794,6 +825,8 @@ export class App {
       case "webhook-url":
         (document.activeElement as HTMLElement | null)?.blur();
         return this.run(() => this.api("POST", "/api/github-app/webhook", { publicUrl: f.publicUrl }), "Webhook URL saved on GitHub.");
+      case "config-import":
+        return this.importConfig(false);
       case "settings":
         (document.activeElement as HTMLElement | null)?.blur();
         for (const d of (this.data.settings ?? []) as Json[]) if (d.type === "secret" && f[d.key] === "") delete f[d.key];

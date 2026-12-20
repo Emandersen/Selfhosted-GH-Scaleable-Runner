@@ -885,3 +885,101 @@ describe("/api/usage (#43)", () => {
     expect(await csv.text()).toContain(",o/r,universal,1,2,1\n");
   });
 });
+
+describe("config export/import (#49)", () => {
+  async function seeded() {
+    const c = setup();
+    await c.login();
+    const cred = (await c.j("POST", "/api/credentials", { name: "main-pat", token: "ghp_SECRET" })).body;
+    const gpu = (await c.j("POST", "/api/profiles", { name: "gpu", image: "img:1", labels: "gpu", limits: { cpus: "1" }, minStandby: 1 })).body;
+    await c.j("POST", "/api/profiles", { name: "iso", isolated: true });
+    await c.j("POST", "/api/targets", { kind: "repo", name: "o/r", credentialId: cred.id, profileId: gpu.id, labelAliases: "big", priorityBranches: "main", dailyMinutes: 60, forkPolicy: "profile", forkProfileId: c.store.listProfiles().find((p) => p.name === "iso")!.id });
+    await c.j("POST", "/api/targets", { kind: "org", name: "acme", credentialId: cred.id });
+    c.store.updateSettings({ webhookSecret: "whsec-SECRET", globalMaxRunners: 6, maintenanceWindows: "Sun 03:00-04:00" });
+    return c;
+  }
+  const imp = (c: Awaited<ReturnType<typeof seeded>>, body: string, dry = false) => c.j("POST", `/api/config/import${dry ? "?dryRun=1" : ""}`, body);
+
+  test("secrets never exported", async () => {
+    const c = await seeded();
+    const res = await c.call("GET", "/api/config/export");
+    expect(res.headers.get("content-type")).toContain("application/yaml");
+    const yaml = await res.text();
+    expect(yaml).toStartWith("# GHAAR config");
+    expect(yaml).not.toContain("SECRET");
+    expect(yaml).not.toContain("webhookSecret");
+    expect(yaml).toContain("credential: main-pat");
+    const doc = (await c.j("GET", "/api/config/export?format=json")).body;
+    expect(Object.keys(doc.settings)).not.toContain("webhookSecret");
+    expect(doc.targets[0]).toMatchObject({ name: "acme", profile: "universal", forkProfile: null });
+    expect(doc.targets[1]).toMatchObject({ name: "o/r", profile: "gpu", forkProfile: "iso", priorityBranches: ["main"], dailyMinutes: 60 });
+  });
+
+  test("export/import roundtrip", async () => {
+    const a = await seeded();
+    const yaml = await (await a.call("GET", "/api/config/export")).text();
+    // same install: nothing to change
+    expect((await imp(a, yaml)).body).toEqual({ dryRun: false, changes: [] });
+    // fresh install with the credential added by hand
+    const b = setup();
+    await b.login();
+    await b.j("POST", "/api/credentials", { name: "main-pat", token: "ghp_other" });
+    const r = await imp(b, yaml);
+    expect(r.status).toBe(200);
+    expect(r.body.changes).toContainEqual({ kind: "profile", name: "gpu", action: "create" });
+    expect(r.body.changes).toContainEqual({ kind: "target", name: "o/r", action: "create" });
+    expect(r.body.changes).toContainEqual({ kind: "setting", name: "globalMaxRunners", action: "update" });
+    expect((await b.j("GET", "/api/config/export?format=json")).body).toEqual((await a.j("GET", "/api/config/export?format=json")).body);
+    expect(b.store.getSettings().webhookSecret).toBe(""); // secrets untouched
+  });
+
+  test("dry-run diff", async () => {
+    const c = await seeded();
+    const doc = (await c.j("GET", "/api/config/export?format=json")).body;
+    doc.settings.globalMaxRunners = 8;
+    doc.profiles.find((p: any) => p.name === "gpu").image = "img:2";
+    doc.profiles.push({ name: "new" });
+    doc.targets.find((t: any) => t.name === "acme").maxConcurrency = 3;
+    doc.targets.push({ kind: "repo", name: "o/new", credential: "main-pat", profile: "new" });
+    const before = JSON.stringify((await c.j("GET", "/api/config/export?format=json")).body);
+    const dry = await imp(c, JSON.stringify(doc), true);
+    expect(dry.body).toEqual({
+      dryRun: true,
+      changes: [
+        { kind: "setting", name: "globalMaxRunners", action: "update" },
+        { kind: "profile", name: "gpu", action: "update" },
+        { kind: "profile", name: "new", action: "create" },
+        { kind: "target", name: "acme", action: "update" },
+        { kind: "target", name: "o/new", action: "create" },
+      ],
+    });
+    expect(JSON.stringify((await c.j("GET", "/api/config/export?format=json")).body)).toBe(before); // nothing applied
+    expect((await imp(c, JSON.stringify(doc))).body.changes).toHaveLength(5);
+    expect(c.store.getSettings().globalMaxRunners).toBe(8);
+  });
+
+  test("invalid files are rejected whole", async () => {
+    const c = await seeded();
+    const before = JSON.stringify((await c.j("GET", "/api/config/export?format=json")).body);
+    const bad = async (body: string, msg: string) => {
+      const r = await imp(c, body);
+      expect(r.status).toBe(400);
+      expect(r.body.error).toContain(msg);
+    };
+    await bad("a: [", "not valid YAML/JSON");
+    await bad("- 1", "must be a YAML/JSON object");
+    await bad("version: 2", "unsupported config version 2");
+    await bad("version: 1\nsettings: [1]", "settings must be an object");
+    await bad("version: 1\nsettings: { webhookSecret: x }", "unknown or secret settings: webhookSecret");
+    await bad("version: 1\nprofiles: [1]", "profiles must be a list of objects");
+    await bad("version: 1\nprofiles: { a: 1 }", "profiles must be a list of objects");
+    await bad("version: 1\nsettings: { globalMaxRunners: 9 }\ntargets: [{ kind: repo, name: o/x, credential: nope }]", 'credential "nope" does not exist here');
+    await bad("version: 1\ntargets: [{ kind: repo, name: o/x, credential: main-pat, profile: ghost }]", 'target o/x: unknown profile "ghost"');
+    await bad("version: 1\ntargets: [{ kind: repo, name: o/x, credential: main-pat, forkPolicy: profile, forkProfile: ghost }]", 'unknown profile "ghost"');
+    await bad("version: 1\nprofiles: [{ name: '' }]", "name is required");
+    expect(JSON.stringify((await c.j("GET", "/api/config/export?format=json")).body)).toBe(before);
+    expect(c.store.getSettings().globalMaxRunners).toBe(6); // rolled back with the failing target
+    // minimal valid file: no settings, profiles or targets
+    expect((await imp(c, "version: 1")).body).toEqual({ dryRun: false, changes: [] });
+  });
+});

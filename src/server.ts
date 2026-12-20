@@ -14,6 +14,7 @@ import { parseGitHubJson, type FetchFn, type GitHub } from "./github.ts";
 import type { LogBus, LogLine } from "./logs.ts";
 import type { Orchestrator } from "./orchestrator.ts";
 import { formatBytes } from "./shared.ts";
+import { ConfigError, exportConfig, importConfig } from "./config-file.ts";
 import type { Maintenance } from "./maintenance.ts";
 import { badgeState, badgeSvg, Metrics } from "./metrics.ts";
 import { summarize, usageCsv } from "./usage.ts";
@@ -526,6 +527,30 @@ export function createHandler(d: ServerDeps) {
       const price = Number(store.getSettings().hostedPricePerMinute);
       if (path === "/api/usage") return json(summarize(rows, price, days));
       return new Response(usageCsv(rows, price), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="ghaar-usage-${days}d.csv"` } });
+    }
+    if (path === "/api/config/export" && method === "GET") {
+      const doc = exportConfig(store);
+      if (url.searchParams.get("format") === "json") return json(doc);
+      const yaml = `# GHAAR config (${new Date().toISOString()}). Secrets are not included; credentials are referenced by name.\n${Bun.YAML.stringify(doc, null, 2)}`;
+      return new Response(yaml, { headers: { "Content-Type": "application/yaml; charset=utf-8", "Content-Disposition": 'attachment; filename="ghaar-config.yaml"' } });
+    }
+    if (path === "/api/config/import" && method === "POST") {
+      const dryRun = url.searchParams.get("dryRun") === "1";
+      let doc: unknown;
+      try {
+        doc = Bun.YAML.parse(await req.text());
+      } catch (e) {
+        throw new HttpError(400, `not valid YAML/JSON: ${(e as Error).message}`);
+      }
+      // Settings first: a new globalMaxRunners in the same file bounds its targets.
+      try {
+        const changes = importConfig(store, doc, { profile: (b) => parseProfileInput(b), target: (b) => parseTargetInput(b, store.getSettings().globalMaxRunners) }, dryRun);
+        if (!dryRun && changes.length) void orch.reconcile();
+        return json({ dryRun, changes });
+      } catch (e) {
+        if (e instanceof ConfigError) throw new HttpError(400, e.message);
+        throw e;
+      }
     }
     if (path === "/api/flaky" && method === "GET") return json(store.listFlaky());
     if (path === "/api/audit" && method === "GET") return json(store.listAudit(intField(url.searchParams.get("limit"), "limit", 1, 200)));
