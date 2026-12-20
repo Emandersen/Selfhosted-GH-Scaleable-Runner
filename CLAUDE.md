@@ -1,5 +1,6 @@
 # CLAUDE.md
 
+- E2E: `bun run e2e` (Playwright; needs Node.js; uses system Chrome on NixOS). Specs in e2e/, fixture e2e/server.ts.
 - Run tests: `bun test` (enforces 100% lines + functions; `tests/**` excluded). Typecheck: `bun x tsc --noEmit`.
 - Every src/ui file must be imported by some test or it silently drops out of the coverage table.
 - Bun coverage gotchas:
