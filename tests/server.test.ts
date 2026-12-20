@@ -394,6 +394,7 @@ describe("GitHub App routes", () => {
     // state is single-use
     expect((await c.j("GET", `/api/github-app/callback?code=c1&state=${state}`)).status).toBe(400);
 
+    c.store.updateSettings({ autoAddNewRepos: true });
     let installs: unknown = [{ id: 3, account: { login: "acme", type: "Organization" }, repository_selection: "all" }];
     c.fetch.on("GET", /\/app$/, () => jsonRes({ events: ["workflow_job"] }));
     c.fetch.on("GET", /\/app\/hook\/config$/, () => jsonRes({ url: "http://192.168.1.5:8080/api/webhooks/github" }));
@@ -453,6 +454,7 @@ describe("GitHub App webhooks", () => {
 
   test("installation events re-sync targets immediately; sync failures are logged", async () => {
     const c = setup();
+    c.store.updateSettings({ autoAddNewRepos: true });
     c.store.updateSettings({ webhookSecret: "whsec" });
     c.store.setGitHubApp({ id: 1, slug: "s", clientId: "c", pem: PEM, htmlUrl: "https://gh/apps/s" });
     c.fetch.on("GET", /\/app\/installations/, () => jsonRes([{ id: 3, account: { login: "acme", type: "Organization" }, repository_selection: "all" }]));
@@ -568,5 +570,31 @@ describe("label aliases on targets (#7)", () => {
     expect(t.body).toMatchObject({ labelAliases: ["gpu", "ubuntu-latest"], acceptUnlabelled: false });
     expect((await c.j("PUT", `/api/targets/${t.body.id}`, { kind: "repo", name: "o/r", credentialId: cred.id, labelAliases: ["x"], acceptUnlabelled: true })).body).toMatchObject({ labelAliases: ["x"], acceptUnlabelled: true });
     expect((await c.j("PUT", `/api/targets/${t.body.id}`, { kind: "repo", name: "o/r", credentialId: cred.id, labelAliases: "bad label" })).status).toBe(400);
+  });
+});
+
+describe("repo picker routes (#4)", () => {
+  test("available/select validate input; setup redirect opens the picker unless auto-add is on", async () => {
+    const c = setup();
+    await c.login();
+    expect((await c.j("GET", "/api/github-app/available")).status).toBe(400);
+    c.app.available = async () => [];
+    let got: unknown[] = [];
+    c.app.select = async (picks, profileId) => ((got = [picks, profileId]), ["o/r"]);
+    c.app.sync = async () => ({ installations: [], added: [], disabled: [], reenabled: [] });
+    expect((await c.j("GET", "/api/github-app/available")).body).toEqual([]);
+    expect((await c.j("POST", "/api/github-app/select", { picks: [{ kind: "repo", name: "o/r" }] })).body).toEqual({ added: ["o/r"] });
+    expect(got).toEqual([[{ kind: "repo", name: "o/r" }], 1]);
+    await c.j("POST", "/api/github-app/select", {});
+    expect(got).toEqual([[], 1]);
+    expect((await c.j("POST", "/api/github-app/select", { picks: [], profileId: 99 })).body.error).toBe("unknown profile");
+    c.app.select = async () => {
+      throw new Error("nope is not accessible to the GitHub App");
+    };
+    expect((await c.j("POST", "/api/github-app/select", { picks: [] })).body.error).toContain("not accessible");
+    expect((await c.call("GET", "/api/github-app/setup")).headers.get("location")).toBe("/#targets:pick");
+    c.store.updateSettings({ autoAddNewRepos: true });
+    expect((await c.call("GET", "/api/github-app/setup")).headers.get("location")).toBe("/#targets:synced:0");
+    expect((await c.j("PUT", "/api/settings", { autoAddNewRepos: false })).body.autoAddNewRepos).toBe(false);
   });
 });

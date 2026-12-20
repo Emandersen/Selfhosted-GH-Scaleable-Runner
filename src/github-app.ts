@@ -29,6 +29,22 @@ export interface HookStatus {
   deliveries: { id: number | string; event: string; status: number; at: number }[];
 }
 
+export interface AvailableEntry {
+  kind: "org" | "repo";
+  name: string;
+  installationId: number;
+  /** Existing target serving this name, if any. */
+  targetId: number | null;
+  enabled: boolean | null;
+}
+
+export interface AvailableInstallation {
+  installationId: number;
+  account: string;
+  type: "User" | "Organization";
+  entries: AvailableEntry[];
+}
+
 export interface SyncResult {
   installations: Installation[];
   added: string[];
@@ -171,6 +187,7 @@ export class GitHubApp {
     const covered = new Set<string>();
     const profileId = this.store.universalProfile().id;
     const maxConcurrency = Math.min(2, this.store.getSettings().globalMaxRunners);
+    const autoAdd = this.store.getSettings().autoAddNewRepos;
     for (const inst of installations) {
       const credentialId = this.store.upsertAppCredential(`GitHub App · ${inst.account}`, inst.id);
       const names =
@@ -180,10 +197,10 @@ export class GitHubApp {
       for (const n of names) {
         covered.add(n.name);
         const existing = this.store.listTargets().find((t) => t.name === n.name);
-        if (!existing) {
+        if (!existing && autoAdd) {
           this.store.createTarget({ ...n, profileId, credentialId, maxConcurrency, minWarm: 0, enabled: true });
           added.push(n.name);
-        } else if (!this.store.hasCredential(existing.credentialId)) {
+        } else if (existing && !this.store.hasCredential(existing.credentialId)) {
           this.store.updateTarget(existing.id, { ...existing, credentialId });
         }
       }
@@ -205,7 +222,43 @@ export class GitHubApp {
     return { installations, added, disabled, reenabled };
   }
 
-  /** GitHub page where the app's events/permissions are edited. */
+  /** Everything the installations can reach, marked with the target that already serves it (repo picker). */
+  async available(): Promise<AvailableInstallation[]> {
+    const cfg = this.config();
+    if (!cfg) throw new Error("no GitHub App is connected");
+    const targets = this.store.listTargets();
+    const entry = (kind: "org" | "repo", name: string, installationId: number): AvailableEntry => {
+      const t = targets.find((x) => x.name === name);
+      return { kind, name, installationId, targetId: t?.id ?? null, enabled: t ? t.enabled : null };
+    };
+    return Promise.all(
+      (await this.listInstallations(cfg)).map(async (inst) => {
+        const repos = await this.installationRepos((await this.installationToken(inst.id))!);
+        return {
+          installationId: inst.id,
+          account: inst.account,
+          type: inst.type,
+          entries: [...(inst.type === "Organization" ? [entry("org", inst.account, inst.id)] : []), ...repos.map((r) => entry("repo", r, inst.id))],
+        };
+      }),
+    );
+  }
+
+  /** Adds the picked repos/orgs as targets. Only names GitHub actually lists for an installation are accepted. */
+  async select(picks: { kind: "org" | "repo"; name: string }[], profileId: number): Promise<string[]> {
+    const offered = new Map((await this.available()).flatMap((i) => i.entries.map((e) => [`${e.kind}:${e.name}`, { e, account: i.account }] as const)));
+    const maxConcurrency = Math.min(2, this.store.getSettings().globalMaxRunners);
+    const added: string[] = [];
+    for (const p of picks) {
+      const hit = offered.get(`${p.kind}:${p.name}`);
+      if (!hit) throw new Error(`${p.name} is not accessible to the GitHub App`);
+      if (hit.e.targetId !== null || added.includes(p.name)) continue;
+      const credentialId = this.store.upsertAppCredential(`GitHub App · ${hit.account}`, hit.e.installationId);
+      this.store.createTarget({ kind: p.kind, name: p.name, profileId, credentialId, maxConcurrency, minWarm: 0, enabled: true });
+      added.push(p.name);
+    }
+    return added;
+  }  /** GitHub page where the app's events/permissions are edited. */
   settingsUrl(cfg: AppConfig): string {
     const base = cfg.owner?.type === "Organization" ? `/organizations/${cfg.owner.login}/settings/apps` : "/settings/apps";
     return `${this.web}${base}/${cfg.slug}/permissions`;

@@ -100,7 +100,7 @@ export class Store {
   constructor(
     path: string,
     private key: Buffer,
-    private defaults: Settings & { minStandbyRunners: number; maxJobMinutes: number },
+    private defaults: Omit<Settings, "autoAddNewRepos"> & { minStandbyRunners: number; maxJobMinutes: number },
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
@@ -148,13 +148,19 @@ export class Store {
       discordWebhook: str("discordWebhook", d.discordWebhook),
       ntfyUrl: str("ntfyUrl", d.ntfyUrl),
       webhookSecret: str("webhookSecret", d.webhookSecret),
+      autoAddNewRepos: this.getRaw("autoAddNewRepos") === "true",
     };
   }
 
   updateSettings(patch: Partial<Settings>): Settings {
     const numeric = new Set(["globalMaxRunners", "pollInterval", "cacheTtlDays"]);
     for (const [k, v] of Object.entries(patch)) {
-      if (!(k in this.defaults) || v === undefined) continue;
+      if (v === undefined) continue;
+      if (k === "autoAddNewRepos") {
+        this.setRaw(k, String(v === true || v === "true"));
+        continue;
+      }
+      if (!(k in this.defaults)) continue;
       if (numeric.has(k)) {
         const n = Number(v);
         if (!Number.isFinite(n) || n < (k === "cacheTtlDays" ? 0 : 1)) throw new Error(`invalid ${k}`);

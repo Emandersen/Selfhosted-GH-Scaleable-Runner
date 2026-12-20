@@ -87,6 +87,8 @@ export interface Settings {
   discordWebhook: string;
   ntfyUrl: string;
   webhookSecret: string;
+  /** GitHub App sync adds newly accessible repos as targets automatically (otherwise the user picks). */
+  autoAddNewRepos: boolean;
 }
 
 export interface QueuedJob {

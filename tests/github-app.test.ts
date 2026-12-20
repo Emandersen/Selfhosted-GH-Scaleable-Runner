@@ -11,9 +11,10 @@ const PEM = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
 const CFG: AppConfig = { id: 42, slug: "ghaar-x", clientId: "Iv1.x", pem: PEM, htmlUrl: "https://gh/apps/ghaar-x" };
 const NOW = 1_700_000_000_000;
 
-function setup(opts: { configured?: boolean } = {}) {
+function setup(opts: { configured?: boolean; autoAdd?: boolean } = {}) {
   const clock = { now: NOW };
   const store = testStore(() => clock.now);
+  if (opts.autoAdd !== false) store.updateSettings({ autoAddNewRepos: true });
   const f = new FakeFetch();
   const gh = new GitHub(f.fn, "https://api");
   const app = new GitHubApp(store, gh, f.fn, () => clock.now, "https://api", "https://gh");
@@ -247,5 +248,52 @@ describe("sync keeps targets consistent with GitHub access (#14)", () => {
     expect(store.listTargets()[0]!.disabledReason).toBe("why");
     store.updateTarget(t.id, { ...t, enabled: false });
     expect(store.listTargets()[0]!.disabledReason).toBeNull();
+  });
+});
+
+describe("repo picker (#4)", () => {
+  function picker() {
+    const c = setup({ autoAdd: false });
+    c.f.on("GET", /\/app\/installations/, () =>
+      jsonRes([
+        { id: 1, account: { login: "acme", type: "Organization" }, repository_selection: "all" },
+        { id: 2, account: { login: "me", type: "User" }, repository_selection: "selected" },
+      ]),
+    );
+    c.f.on("POST", /installations\/\d+\/access_tokens/, (u) => jsonRes({ token: `ghs_${u.split("/").at(-2)}`, expires_at: new Date(NOW + 3600_000).toISOString() }));
+    c.f.on("GET", /installation\/repositories/, (_u, init) =>
+      jsonRes({ repositories: ((init.headers as Record<string, string>).Authorization === "Bearer ghs_1" ? ["acme/api"] : ["me/a", "me/b"]).map((full_name) => ({ full_name, archived: false })) }),
+    );
+    return c;
+  }
+
+  test("sync without auto-add never creates targets; available() lists orgs (whole-org entry) and repos with their target", async () => {
+    const c = picker();
+    expect((await c.app.sync()).added).toEqual([]);
+    expect(c.store.listTargets()).toEqual([]);
+    const t = c.store.createTarget({ kind: "repo", name: "me/a", profileId: 1, credentialId: null, maxConcurrency: 1, minWarm: 0, enabled: false });
+    expect(await c.app.available()).toEqual([
+      { installationId: 1, account: "acme", type: "Organization", entries: [
+        { kind: "org", name: "acme", installationId: 1, targetId: null, enabled: null },
+        { kind: "repo", name: "acme/api", installationId: 1, targetId: null, enabled: null },
+      ] },
+      { installationId: 2, account: "me", type: "User", entries: [
+        { kind: "repo", name: "me/a", installationId: 2, targetId: t.id, enabled: false },
+        { kind: "repo", name: "me/b", installationId: 2, targetId: null, enabled: null },
+      ] },
+    ]);
+    await expect(setup({ configured: false }).app.available()).rejects.toThrow("no GitHub App is connected");
+  });
+
+  test("select() adds only accessible picks, skips existing/duplicates, uses the installation's credential", async () => {
+    const c = picker();
+    c.store.createTarget({ kind: "repo", name: "me/a", profileId: 1, credentialId: null, maxConcurrency: 1, minWarm: 0, enabled: true });
+    const added = await c.app.select([{ kind: "org", name: "acme" }, { kind: "repo", name: "me/b" }, { kind: "repo", name: "me/b" }, { kind: "repo", name: "me/a" }], 1);
+    expect(added).toEqual(["acme", "me/b"]);
+    const acme = c.store.listTargets().find((t) => t.name === "acme")!;
+    expect(acme).toMatchObject({ kind: "org", enabled: true, profileId: 1 });
+    expect(c.store.getCredentialSource(acme.credentialId)).toEqual({ installationId: 1 });
+    await expect(c.app.select([{ kind: "repo", name: "evil/x" }], 1)).rejects.toThrow("evil/x is not accessible to the GitHub App");
+    await expect(c.app.select([{ kind: "repo", name: "acme" }], 1)).rejects.toThrow("not accessible"); // kind must match too
   });
 });

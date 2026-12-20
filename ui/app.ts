@@ -169,6 +169,7 @@ export function renderGitHubApp(a: Json | null, now = Date.now()): string {
   return `<div class="row">
       <span>github app <a href="${h(a.htmlUrl)}" target="_blank" rel="noopener">${h(a.slug)}</a></span>
       <a class="btn pri" href="${h(a.installUrl)}">install / change repo access ↗</a>
+      <button data-action="app-pick" class="btn">choose repositories</button>
       <button data-action="app-sync" class="btn">sync targets</button>
       <button data-action="app-disconnect" class="btn bad">disconnect</button>
     </div>
@@ -177,7 +178,27 @@ export function renderGitHubApp(a: Json | null, now = Date.now()): string {
     ${renderWebhook(a, now)}`;
 }
 
-/** Webhook health + public URL form for the connected GitHub App. */
+/** Repo picker: everything the GitHub App can reach, with checkboxes for what GHAAR should serve. */
+export function renderPicker(avail: Json[] | null, profiles: Json[]): string {
+  if (!avail) return "";
+  const rows = avail
+    .flatMap((i: Json) =>
+      (i.entries as Json[]).map((e) => {
+        const added = e.targetId !== null;
+        const value = `${e.kind}:${e.name}`;
+        return `<tr><td><input type="checkbox" name="pick" value="${h(value)}" ${added ? "disabled" : "checked"}></td>
+          <td class="hi">${e.kind === "org" ? `${h(e.name)} <span class="tag">whole org</span>` : h(e.name)}</td><td class="dim">${h(i.account)}</td>
+          <td>${added ? `<span class="${e.enabled ? "ok" : "dim"}">${e.enabled ? "served" : "disabled"}</span>` : '<span class="dim">not served</span>'}</td></tr>`;
+      }),
+    )
+    .join("");
+  return `<form data-form="pick" class="form">
+      <div class="wide hi">choose what GHAAR should serve</div>
+      <div class="wide">${table(["", "repository / org", "installation", "status"], rows, "the app can't access any repositories yet — use “install / change repo access”")}</div>
+      ${field("runner profile", `<select name="profileId">${profiles.map((p) => `<option value="${p.id}">${h(p.name)}${p.isUniversal ? " (universal)" : ""}</option>`).join("")}</select>`)}
+      <div class="wide row"><button class="btn pri">add selected</button><button type="button" data-action="picker-close" class="btn">close</button></div>
+    </form>`;
+}/** Webhook health + public URL form for the connected GitHub App. */
 export function renderWebhook(a: Json, now: number): string {
   const w = a.webhook;
   if (!w) return "";
@@ -199,7 +220,7 @@ export function renderWebhook(a: Json, now: number): string {
       <div class="wide row"><button class="btn pri">save to github</button><button type="button" data-action="webhook-test" class="btn">resend last delivery</button></div>
     </form>
     ${table(["event", "status", "when"], rows, "no deliveries yet")}`;
-}export function renderTargets(targets: Json[], profiles: Json[], creds: Json[], editing: Json | null, testResult: string, app: Json | null = null): string {
+}export function renderTargets(targets: Json[], profiles: Json[], creds: Json[], editing: Json | null, testResult: string, app: Json | null = null, picker: Json[] | null = null): string {
   const t = editing ?? {};
   const profName = (id: number) => profiles.find((p) => p.id === id)?.name ?? "?";
   const credName = (id: number | null) => creds.find((c) => c.id === id)?.name ?? null;
@@ -234,7 +255,7 @@ export function renderWebhook(a: Json, now: number): string {
   const credRows = creds
     .map((c) => `<tr><td class="hi">${h(c.name)}</td><td>${c.kind === "app" ? "github app" : "pat"}</td><td class="r"><button data-action="cred-delete" data-id="${c.id}" class="btn bad">delete</button></td></tr>`)
     .join("");
-  return `<h2>github app</h2>${renderGitHubApp(app)}
+  return `<h2>github app</h2>${renderGitHubApp(app)}${renderPicker(picker, profiles)}
     <h2>targets</h2>${table(["target", "profile", "credential", ">active", ">warm", "status", ""], rows, "no targets yet — connect github above, or add one manually")}
     <h2>${t.id ? "edit" : "add manually"}</h2>${form}
     <h2>saved credentials</h2>${table(["name", "kind", ""], credRows, "none")}`;
@@ -284,6 +305,7 @@ export function renderSettings(s: Json): string {
     ${field("github webhook secret", `<input name="webhookSecret" type="password" autocomplete="new-password" value="${h(s.webhookSecret)}">`, "enables POST /api/webhooks/github")}
     ${field("discord webhook url", `<input name="discordWebhook" value="${h(s.discordWebhook)}">`)}
     ${field("ntfy url", `<input name="ntfyUrl" value="${h(s.ntfyUrl)}" placeholder="https://ntfy.sh/my-topic">`)}
+    <label class="check"><input type="checkbox" name="autoAddNewRepos" ${s.autoAddNewRepos ? "checked" : ""}> automatically serve repos newly granted to the GitHub App</label>
     <div class="wide row"><button class="btn pri">save</button><button type="button" data-action="test-alert" class="btn">send test alert</button></div>
   </form>`;
 }
@@ -298,12 +320,19 @@ export function formData(form: HTMLFormElement): Record<string, string | boolean
 }
 
 /** Parses the post-install redirect hash into a tab + flash message. */
-export function parseHash(hash: string): { tab: Tab; flash: string } | null {
+export function parseHash(hash: string): { tab: Tab; flash: string; pick: boolean } | null {
   const [tab, kind, ...rest] = hash.replace(/^#/, "").split(":");
   if (!TABS.some(([id]) => id === tab)) return null;
   const msg = decodeURIComponent(rest.join(":"));
-  const flash = kind === "synced" ? `github app connected — ${msg} new target(s) added` : kind === "error" ? `github app: ${msg}` : "";
-  return { tab: tab as Tab, flash };
+  const flash =
+    kind === "synced"
+      ? `github app connected — ${msg} new target(s) added`
+      : kind === "pick"
+        ? "github app connected — choose which repositories GHAAR should serve"
+        : kind === "error"
+          ? `github app: ${msg}`
+          : "";
+  return { tab: tab as Tab, flash, pick: kind === "pick" };
 }
 
 export class App {
@@ -360,6 +389,17 @@ export class App {
     this.connectLogs();
     this.poll = this.d.setInterval(() => void this.refreshStatus(), 2000);
     await this.show(this.tab);
+    if (fromHash?.pick) await this.openPicker();
+  }
+
+  /** Loads what the GitHub App can reach and shows the repo picker. */
+  async openPicker(): Promise<void> {
+    try {
+      this.data.picker = await this.api("GET", "/api/github-app/available");
+    } catch (e) {
+      this.flash = (e as Error).message;
+    }
+    this.render();
   }
 
   teardown(): void {
@@ -425,7 +465,7 @@ export class App {
     const views: Record<Tab, () => string> = {
       dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) : ""),
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
-      targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app),
+      targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
       settings: () => (this.data.settings ? renderSettings(this.data.settings) : ""),
@@ -532,6 +572,11 @@ export class App {
         }, "");
       case "webhook-test":
         return this.run(() => this.api("POST", "/api/github-app/webhook/test", {}), "Asked GitHub to resend the last delivery — refresh in a few seconds.");
+      case "app-pick":
+        return this.openPicker();
+      case "picker-close":
+        this.data.picker = null;
+        return this.render();
       case "app-disconnect":
         if (!this.d.confirm("Disconnect the GitHub App? Targets using it stop working until reconnected. (Delete the app itself on GitHub.)")) return;
         return this.run(() => this.api("DELETE", "/api/github-app", {}), "GitHub App disconnected.");
@@ -590,6 +635,17 @@ export class App {
           this.render();
         }
         return;
+      }
+      case "pick": {
+        const picks = Array.from(form.querySelectorAll<HTMLInputElement>('input[name="pick"]:checked')).map((el) => {
+          const [kind, ...name] = el.value.split(":");
+          return { kind, name: name.join(":") };
+        });
+        this.data.picker = null;
+        return this.run(async () => {
+          const r = await this.api("POST", "/api/github-app/select", { picks, profileId: Number(f.profileId) });
+          this.flash = `added ${r.added.length} target(s)`;
+        }, "");
       }
       case "webhook-url":
         (document.activeElement as HTMLElement | null)?.blur();

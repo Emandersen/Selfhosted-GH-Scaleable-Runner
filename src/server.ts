@@ -461,9 +461,29 @@ export function createHandler(d: ServerDeps) {
       try {
         const r = await d.app.sync();
         void orch.reconcile();
-        return redirect(`/#targets:synced:${r.added.length}`);
+        // Without auto-add the user picks repos next; with it, report what was added.
+        return redirect(store.getSettings().autoAddNewRepos ? `/#targets:synced:${r.added.length}` : "/#targets:pick");
       } catch (e) {
         return redirect(`/#targets:error:${encodeURIComponent((e as Error).message)}`);
+      }
+    }
+    if (path === "/api/github-app/available" && method === "GET") {
+      try {
+        return json(await d.app.available());
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    }
+    if (path === "/api/github-app/select" && method === "POST") {
+      const b = await body<{ picks?: { kind: "org" | "repo"; name: string }[]; profileId?: number }>(req);
+      const profileId = intField(b.profileId, "profileId", 1, store.universalProfile().id);
+      if (!store.getProfile(profileId)) throw new HttpError(400, "unknown profile");
+      try {
+        const added = await d.app.select(Array.isArray(b.picks) ? b.picks : [], profileId);
+        void orch.reconcile();
+        return json({ added });
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
       }
     }
     if (path === "/api/github-app/sync" && method === "POST") {

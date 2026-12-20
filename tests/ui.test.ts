@@ -12,6 +12,7 @@ import {
   renderLogLines,
   renderGitHubApp,
   renderWebhook,
+  renderPicker,
   renderMeta,
   parseHash,
   renderProfiles,
@@ -259,14 +260,16 @@ describe("pure helpers", () => {
     expect(c).toContain("left");
     expect(c).toContain(".cache/toolcache");
     expect(renderSettings(settings)).toContain('name="globalMaxRunners"');
+    expect(renderSettings({ ...settings, autoAddNewRepos: true })).toContain('name="autoAddNewRepos" checked');
   });
 
   test("parseHash", () => {
     expect(parseHash("")).toBeNull();
     expect(parseHash("#nope")).toBeNull();
-    expect(parseHash("#jobs")).toEqual({ tab: "jobs", flash: "" });
-    expect(parseHash("#targets:synced:3")).toEqual({ tab: "targets", flash: "github app connected — 3 new target(s) added" });
-    expect(parseHash("#targets:error:GitHub%20500%3A%20x")).toEqual({ tab: "targets", flash: "github app: GitHub 500: x" });
+    expect(parseHash("#jobs")).toEqual({ tab: "jobs", flash: "", pick: false });
+    expect(parseHash("#targets:pick")).toEqual({ tab: "targets", flash: "github app connected — choose which repositories GHAAR should serve", pick: true });
+    expect(parseHash("#targets:synced:3")).toEqual({ tab: "targets", flash: "github app connected — 3 new target(s) added", pick: false });
+    expect(parseHash("#targets:error:GitHub%20500%3A%20x")).toEqual({ tab: "targets", flash: "github app: GitHub 500: x", pick: false });
   });
 
   test("formData reads checkboxes and values, skips unnamed", () => {
@@ -679,6 +682,40 @@ describe("App", () => {
     await H.click('[data-action="webhook-test"]');
     expect(H.last("/api/github-app/webhook/test")).toBeTruthy();
     expect(H.app.flash).toContain("resend the last delivery");
+  });  test("repo picker: opens after install (#targets:pick), adds checked rows with the chosen profile, close", async () => {
+    H = new Harness("#targets:pick");
+    const avail = [
+      { installationId: 2, account: "me", type: "User", entries: [
+        { kind: "repo", name: "me/a", installationId: 2, targetId: 1, enabled: true },
+        { kind: "repo", name: "me/b", installationId: 2, targetId: null, enabled: null },
+        { kind: "repo", name: "me/c", installationId: 2, targetId: 3, enabled: false },
+      ] },
+      { installationId: 1, account: "acme", type: "Organization", entries: [{ kind: "org", name: "acme", installationId: 1, targetId: null, enabled: null }] },
+    ];
+    H.authed()
+      .on("GET /api/github-app", { configured: true, slug: "s", htmlUrl: "", installUrl: "", settingsUrl: "", error: null, installations: [], webhook: null })
+      .on("GET /api/github-app/available", avail)
+      .on("POST /api/github-app/select", (b: any) => ({ body: { added: b.picks.map((p: any) => p.name) } }));
+    await H.app.boot();
+    expect(H.q("[data-flash]").textContent).toContain("choose which repositories");
+    expect(H.q('input[value="repo:me/a"]').hasAttribute("disabled")).toBe(true);
+    expect(H.root.innerHTML).toContain("whole org");
+    expect(H.root.innerHTML).toContain(">served<");
+    expect(H.root.innerHTML).toContain(">disabled<");
+    (H.q('input[value="org:acme"]') as HTMLInputElement).checked = false;
+    await H.submit('[data-form="pick"]');
+    expect(H.last("/api/github-app/select")!.body).toEqual({ picks: [{ kind: "repo", name: "me/b" }], profileId: 1 });
+    expect(H.app.flash).toBe("added 1 target(s)");
+    expect(H.q('[data-form="pick"]')).toBeNull();
+    await H.click('[data-action="app-pick"]');
+    expect(H.q('[data-form="pick"]')).toBeTruthy();
+    await H.click('[data-action="picker-close"]');
+    expect(H.q('[data-form="pick"]')).toBeNull();
+    H.on("GET /api/github-app/available", () => ({ status: 400, body: { error: "no GitHub App is connected" } }));
+    await H.click('[data-action="app-pick"]');
+    expect(H.app.flash).toBe("no GitHub App is connected");
+    expect(renderPicker([], [])).toContain("can't access any repositories");
+    expect(renderPicker(null, [])).toBe("");
   });  test("unknown action and unknown form are ignored", async () => {
     H.authed();
     await H.app.boot();
