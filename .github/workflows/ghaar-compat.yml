@@ -34,6 +34,7 @@ jobs:
           echo from-runner > /tmp/shared.txt
           docker run --rm -v /tmp:/host-tmp alpine:3 cat /host-tmp/shared.txt | grep from-runner
           docker run --rm -v "$PWD:/ws" alpine:3 ls /ws
+          echo "sibling memory.max: $(docker run --rm alpine:3 cat /sys/fs/cgroup/memory.max)"
 
   docker-action:
     runs-on: [self-hosted-autoscale]
