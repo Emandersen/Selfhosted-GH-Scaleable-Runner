@@ -964,3 +964,15 @@ describe("browser autofill", () => {
     }
   });
 });
+
+describe("mobile layout (#50)", () => {
+  // Checked at 375px in headless Chrome (no page-level horizontal scroll, buttons >= 32px tall); these rules are what make it work.
+  test("index.html keeps the phone rules", async () => {
+    const css = await Bun.file(new URL("../ui/index.html", import.meta.url)).text();
+    expect(css).toContain('name="viewport" content="width=device-width, initial-scale=1"');
+    expect(css).toContain(".split { grid-template-columns: minmax(0, 1fr); }"); // a plain 1fr lets wide tables/logs push the page past the screen
+    const phone = css.slice(css.indexOf("@media (max-width: 600px)"));
+    expect(phone).toContain(".btn { min-height: 36px;");
+    expect(phone).toContain(".form { grid-template-columns: minmax(0, 1fr); }");
+  });
+});
