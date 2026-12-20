@@ -58,13 +58,13 @@ export function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "profile";
 }
 
-export function runnerLabels(profile: Profile): string[] {
-  return [...new Set(["self-hosted", "linux", "x64", AUTOSCALE_LABEL, ...profile.labels])];
+export function runnerLabels(profile: Profile, aliases: string[] = []): string[] {
+  return [...new Set(["self-hosted", "linux", "x64", AUTOSCALE_LABEL, ...profile.labels, ...aliases])];
 }
 
 /** True when every label the job requests is offered by the profile. */
-export function profileMatches(profile: Profile, jobLabels: string[]): boolean {
-  const offered = new Set(runnerLabels(profile).map((l) => l.toLowerCase()));
+export function profileMatches(profile: Profile, jobLabels: string[], aliases: string[] = []): boolean {
+  const offered = new Set(runnerLabels(profile, aliases).map((l) => l.toLowerCase()));
   return jobLabels.every((l) => offered.has(l.toLowerCase()));
 }
 
@@ -382,7 +382,7 @@ export class Orchestrator {
     if (standby) claim(standby);
     let jit: string;
     try {
-      jit = await this.d.gh.generateJitConfig(target, token, name, runnerLabels(profile));
+      jit = await this.d.gh.generateJitConfig(target, token, name, runnerLabels(profile, target.labelAliases));
     } catch (e) {
       if (standby) {
         standby.kind = "standby";

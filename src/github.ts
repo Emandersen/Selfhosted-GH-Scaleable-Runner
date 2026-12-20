@@ -1,4 +1,4 @@
-import { AUTOSCALE_LABEL, type QueuedJob, type Target } from "./types.ts";
+import type { QueuedJob, Target } from "./types.ts";
 
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -139,7 +139,7 @@ export class GitHub {
     return repos;
   }
 
-  /** Queued jobs on the target that request the autoscale label. */
+  /** Queued jobs on the target (label matching is per target, in the watcher). */
   async listQueuedJobs(target: Target, token: string): Promise<QueuedJob[]> {
     const repos = await this.reposFor(target, token);
     const perRepo = await Promise.all(
@@ -161,7 +161,7 @@ export class GitHub {
         );
         return jobs.flatMap((r) =>
           r.jobs
-            .filter((job) => job.status === "queued" && job.labels.includes(AUTOSCALE_LABEL))
+            .filter((job) => job.status === "queued")
             .map((job) => ({ id: job.id, runId: job.run_id, name: job.name, repo, labels: job.labels, fork: r.fork })),
         );
       }),

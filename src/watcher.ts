@@ -4,7 +4,16 @@ import type { Store } from "./db.ts";
 import { GitHubAuthError, type GitHub, type RateLimit } from "./github.ts";
 import type { LogBus } from "./logs.ts";
 import { profileMatches, type Orchestrator } from "./orchestrator.ts";
-import type { Profile, QueuedJob, Target } from "./types.ts";
+import { AUTOSCALE_LABEL, type Profile, type QueuedJob, type Target } from "./types.ts";
+
+/**
+ * Whether a target should run a job: it must request self-hosted-autoscale (unless the target opted
+ * into unlabelled jobs) and every requested label must be offered by the profile plus target aliases.
+ */
+export function wants(target: Target, profile: Profile, labels: string[]): boolean {
+  if (!target.acceptUnlabelled && !labels.some((l) => l.toLowerCase() === AUTOSCALE_LABEL)) return false;
+  return profileMatches(profile, labels, target.labelAliases);
+}
 
 const DISPATCH_TTL_MS = 10 * 60 * 1000;
 const MAX_DISPATCH_ATTEMPTS = 3;
@@ -156,7 +165,7 @@ export class Watcher {
         this.d.logs.publish("orchestrator", `[ghaar] blocked fork PR job ${job.repo} › ${job.name} (fork policy: ${target.forkPolicy})`);
         continue;
       }
-      if (!profileMatches(profile, job.labels)) continue;
+      if (!wants(target, profile, job.labels)) continue;
       this.dispatched.set(job.id, this.now());
       if (!(await this.d.orch.dispatch(target, job.id, profile.id))) {
         this.dispatched.delete(job.id);
@@ -185,7 +194,8 @@ export class Watcher {
     const targets = this.d.store.listTargets().filter((t) => t.enabled);
     const target = targets.find((t) => t.kind === "repo" && t.name === job.repo) ?? targets.find((t) => t.kind === "org" && t.name === owner);
     const profile = target && this.d.store.getProfile(target.profileId);
-    if (!target || !profile) return null;
+    // Label check before the fork lookup so unrelated jobs cost no API call.
+    if (!target || !profile || !wants(target, profile, job.labels)) return null;
     return (async () => {
       // workflow_job payloads don't say whether the run is a fork PR; one lookup decides.
       const token = await this.d.tokens.get(target.credentialId);

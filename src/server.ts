@@ -184,6 +184,8 @@ export function createHandler(d: ServerDeps) {
       forkProfileId = intField(b.forkProfileId, "forkProfileId", 1);
       if (!store.getProfile(forkProfileId)) throw new HttpError(400, "unknown fork profile");
     }
+    const labelAliases = [...new Set((Array.isArray(b.labelAliases) ? b.labelAliases : String(b.labelAliases ?? "").split(",")).map((l) => String(l).trim()).filter(Boolean))];
+    if (labelAliases.some((l) => !/^[\w.-]+$/.test(l))) throw new HttpError(400, "labels may only contain letters, digits, . _ and -");
     const maxConcurrency = Math.min(intField(b.maxConcurrency, "maxConcurrency", 1, 2), globalMax);
     return {
       kind,
@@ -195,6 +197,8 @@ export function createHandler(d: ServerDeps) {
       enabled: b.enabled !== false,
       forkPolicy,
       forkProfileId,
+      labelAliases,
+      acceptUnlabelled: b.acceptUnlabelled === true,
     };
   }
 
@@ -254,7 +258,7 @@ export function createHandler(d: ServerDeps) {
       repository?: { full_name: string };
     };
     const wj = ev.workflow_job;
-    if (ev.action !== "queued" || !wj?.labels.includes(AUTOSCALE_LABEL) || !ev.repository) return json({ ignored: true });
+    if (ev.action !== "queued" || !wj || !ev.repository) return json({ ignored: true });
     const job = { id: wj.id, runId: wj.run_id, name: wj.name, repo: ev.repository.full_name, labels: wj.labels };
     // Respond right away (GitHub times out after 10s); dispatch continues in the background.
     return json({ dispatching: d.watcher.jobQueued(job) !== null });

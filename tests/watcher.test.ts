@@ -3,7 +3,7 @@ import { GitHub, GitHubAuthError } from "../src/github.ts";
 import { LogBus } from "../src/logs.ts";
 import type { Orchestrator } from "../src/orchestrator.ts";
 import type { QueuedJob, Target } from "../src/types.ts";
-import { nextDelay, Watcher } from "../src/watcher.ts";
+import { nextDelay, wants, Watcher } from "../src/watcher.ts";
 import { patTokens, testStore, until } from "./helpers.ts";
 
 describe("nextDelay", () => {
@@ -198,6 +198,35 @@ describe("Watcher", () => {
     const w = new Watcher({ store: c.store, gh: c.gh, orch: c.orch, logs: c.logs, alert: async () => {}, tokens: { get: async () => null } });
     await w.jobQueued(job(2));
     expect(seen).toEqual([1]);
+  });  test("label aliases + unlabelled jobs are opt-in per target (#7)", async () => {
+    const c = setup();
+    c.setJobs([job(1, ["self-hosted", "linux"]), job(2, ["self-hosted-autoscale", "gpu"]), job(3, ["ubuntu-latest"])]);
+    await c.w.tick();
+    expect(c.jobIds).toEqual([]); // default: only self-hosted-autoscale jobs whose labels are all offered
+    c.store.updateTarget(c.target.id, { ...c.target, acceptUnlabelled: true });
+    c.advance(11 * 60 * 1000);
+    await c.w.tick();
+    expect(c.jobIds).toEqual([1]); // runs-on: [self-hosted, linux] now served
+    c.store.updateTarget(c.target.id, { ...c.target, acceptUnlabelled: true, labelAliases: ["gpu", "ubuntu-latest"] });
+    await c.w.tick();
+    expect(c.jobIds).toEqual([1, 2, 3]);
+    // webhook path applies the same rule before any API call
+    let lookups = 0;
+    c.gh.runIsFork = async () => (lookups++, false);
+    c.store.updateTarget(c.target.id, { ...c.target });
+    expect(c.w.jobQueued(job(4, ["ubuntu-latest"]))).toBeNull();
+    expect(lookups).toBe(0);
+  });
+
+  test("wants(): case-insensitive autoscale label; aliases extend what the profile offers", () => {
+    const c = setup();
+    const p = c.store.universalProfile();
+    const t = { ...c.target };
+    expect(wants(t, p, ["Self-Hosted-Autoscale"])).toBe(true);
+    expect(wants(t, p, ["self-hosted"])).toBe(false);
+    expect(wants({ ...t, acceptUnlabelled: true }, p, ["self-hosted", "x64"])).toBe(true);
+    expect(wants({ ...t, acceptUnlabelled: true }, p, ["windows"])).toBe(false);
+    expect(wants({ ...t, labelAliases: ["gpu"] }, p, ["self-hosted-autoscale", "GPU"])).toBe(true);
   });  test("stops dispatching for a target once capacity is refused", async () => {
     const c = setup();
     c.setAccept(false);

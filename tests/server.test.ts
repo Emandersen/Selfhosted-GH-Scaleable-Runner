@@ -330,7 +330,8 @@ describe("server", () => {
     expect(c.watcher.status().webhook).toMatchObject({ count: 1, healthy: true });
     expect((await send("{}", sign("{}"), "issues")).body).toEqual({ ignored: true });
     expect((await send(payload("completed", ["self-hosted-autoscale"]), sign(payload("completed", ["self-hosted-autoscale"])))).body).toEqual({ ignored: true });
-    expect((await send(payload("queued", ["ubuntu-latest"]), sign(payload("queued", ["ubuntu-latest"])))).body).toEqual({ ignored: true });
+    // label matching is per target (watcher): unmatched repo → nothing to dispatch
+    expect((await send(payload("queued", ["ubuntu-latest"]), sign(payload("queued", ["ubuntu-latest"])))).body).toEqual({ dispatching: false });
     expect((await send(JSON.stringify({ action: "queued" }), sign(JSON.stringify({ action: "queued" })))).body).toEqual({ ignored: true });
     const offered: any[] = [];
     c.watcher.jobQueued = (job) => (offered.push(job), job.repo === "acme/app" ? Promise.resolve() : null);
@@ -555,5 +556,17 @@ describe("fork policy on targets (#12)", () => {
     expect(iso.isolated).toBe(true);
     expect((await c.j("PUT", `/api/targets/${t.body.id}`, { ...base, forkPolicy: "profile", forkProfileId: iso.id })).body).toMatchObject({ forkPolicy: "profile", forkProfileId: iso.id });
     expect((await c.j("PUT", `/api/targets/${t.body.id}`, { ...base, forkPolicy: "allow", forkProfileId: iso.id })).body).toMatchObject({ forkPolicy: "allow", forkProfileId: null });
+  });
+});
+
+describe("label aliases on targets (#7)", () => {
+  test("parsed from a comma list or array, deduped, validated; acceptUnlabelled defaults off", async () => {
+    const c = setup();
+    await c.login();
+    const cred = (await c.j("POST", "/api/credentials", { name: "c", token: "ghp_x" })).body;
+    const t = await c.j("POST", "/api/targets", { kind: "repo", name: "o/r", credentialId: cred.id, labelAliases: "gpu, ubuntu-latest, gpu" });
+    expect(t.body).toMatchObject({ labelAliases: ["gpu", "ubuntu-latest"], acceptUnlabelled: false });
+    expect((await c.j("PUT", `/api/targets/${t.body.id}`, { kind: "repo", name: "o/r", credentialId: cred.id, labelAliases: ["x"], acceptUnlabelled: true })).body).toMatchObject({ labelAliases: ["x"], acceptUnlabelled: true });
+    expect((await c.j("PUT", `/api/targets/${t.body.id}`, { kind: "repo", name: "o/r", credentialId: cred.id, labelAliases: "bad label" })).status).toBe(400);
   });
 });

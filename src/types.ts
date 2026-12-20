@@ -47,6 +47,10 @@ export interface Target {
   forkPolicy: ForkPolicy;
   /** Profile used when forkPolicy is "profile" (should be an isolated one). */
   forkProfileId: number | null;
+  /** Extra labels this target's runners advertise (e.g. "gpu", or "ubuntu-latest" to take hosted-style jobs). */
+  labelAliases: string[];
+  /** Also run jobs that don't request self-hosted-autoscale, if all their labels are offered. */
+  acceptUnlabelled: boolean;
 }
 
 /** block: never run fork PR jobs (default) · allow: run like any job · profile: run on forkProfileId */

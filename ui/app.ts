@@ -205,7 +205,7 @@ export function renderWebhook(a: Json, now: number): string {
   const credName = (id: number | null) => creds.find((c) => c.id === id)?.name ?? null;
   const rows = targets
     .map(
-      (x) => `<tr><td class="hi">${h(x.name)} <span class="tag">${x.kind}</span>${x.forkPolicy && x.forkPolicy !== "block" ? ` <span class="tag warn">forks: ${x.forkPolicy}</span>` : ""}${x.disabledReason ? `<div class="warn">${h(x.disabledReason)}</div>` : ""}${x.error ? `<div class="err">${h(x.error)}</div>` : ""}</td>
+      (x) => `<tr><td class="hi">${h(x.name)} <span class="tag">${x.kind}</span>${x.forkPolicy && x.forkPolicy !== "block" ? ` <span class="tag warn">forks: ${x.forkPolicy}</span>` : ""}${x.acceptUnlabelled ? ' <span class="tag">any labels</span>' : ""}${x.labelAliases?.length ? ` <span class="tag">+${h(x.labelAliases.join(", "))}</span>` : ""}${x.disabledReason ? `<div class="warn">${h(x.disabledReason)}</div>` : ""}${x.error ? `<div class="err">${h(x.error)}</div>` : ""}</td>
       <td>${h(profName(x.profileId))}</td><td>${credName(x.credentialId) ? h(credName(x.credentialId)!) : DASH}</td><td class="r">${x.active ?? 0}/${x.maxConcurrency}</td><td class="r">${x.minWarm}</td>
       <td>${x.enabled ? '<span class="ok">enabled</span>' : '<span class="dim">disabled</span>'}</td>
       <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="target-toggle" data-id="${x.id}" class="btn">${x.enabled ? "disable" : "enable"}</button><button data-action="target-edit" data-id="${x.id}" class="btn">edit</button><button data-action="target-delete" data-id="${x.id}" class="btn bad">delete</button></span></td></tr>`,
@@ -221,6 +221,8 @@ export function renderWebhook(a: Json, now: number): string {
     ${field("credential name", `<input name="credentialName" placeholder="defaults to target name">`)}
     ${field("max concurrency", `<input name="maxConcurrency" type="number" min="1" value="${t.maxConcurrency ?? 2}">`, "bounded by GLOBAL_MAX_RUNNERS")}
     ${field("MIN_WARM_RUNNERS", `<input name="minWarm" type="number" min="0" value="${t.minWarm ?? 0}">`)}
+    ${field("also advertise labels", `<input name="labelAliases" value="${h(Array.isArray(t.labelAliases) ? t.labelAliases.join(", ") : (t.labelAliases ?? ""))}" placeholder="gpu, ubuntu-latest">`, "added to this target's runners; hosted-style labels like ubuntu-latest compete with GitHub-hosted runners")}
+    <label class="check"><input type="checkbox" name="acceptUnlabelled" ${t.acceptUnlabelled ? "checked" : ""}> also run jobs without self-hosted-autoscale (e.g. runs-on: [self-hosted, linux])</label>
     ${field("fork pull requests", `<select name="forkPolicy">${[["block", "block (recommended)"], ["allow", "allow — runs untrusted code with docker access"], ["profile", "run on a separate profile"]].map(([v, l]) => `<option value="${v}" ${(t.forkPolicy ?? "block") === v ? "selected" : ""}>${l}</option>`).join("")}</select>`, "jobs from PRs opened from forks")}
     ${field("fork profile", `<select name="forkProfileId"><option value="">—</option>${profiles.map((p) => `<option value="${p.id}" ${t.forkProfileId === p.id ? "selected" : ""}>${h(p.name)}${p.isolated ? " (isolated)" : ""}</option>`).join("")}</select>`, "used when fork PRs run on a separate profile; pick an isolated one with the same labels")}
     <label class="check"><input type="checkbox" name="enabled" ${t.enabled === false ? "" : "checked"}> enabled</label>

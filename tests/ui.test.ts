@@ -232,6 +232,12 @@ describe("pure helpers", () => {
     expect(full).toContain(">github app<");
     const fp = renderTargets([{ ...targets[0], forkPolicy: "allow" }], [...profiles, { ...profiles[1], id: 7, name: "iso", isolated: true }], creds, { ...targets[0], forkPolicy: "profile", forkProfileId: 7 }, "");
     expect(fp).toContain("forks: allow");
+    const la = renderTargets([{ ...targets[0], acceptUnlabelled: true, labelAliases: ["gpu"] }], profiles, creds, { ...targets[0], labelAliases: "a, b", acceptUnlabelled: true }, "");
+    expect(la).toContain("any labels");
+    expect(la).toContain("+gpu");
+    expect(la).toContain('name="labelAliases" value="a, b"');
+    expect(la).toContain('name="acceptUnlabelled" checked');
+    expect(renderTargets([], profiles, [], { labelAliases: ["x", "y"] }, "")).toContain('value="x, y"');
     expect(fp).toContain('<option value="profile" selected>');
     expect(fp).toContain('<option value="7" selected>iso (isolated)</option>');
     expect(renderTargets([], profiles, [], null, "")).toContain('<option value="block" selected>block (recommended)');

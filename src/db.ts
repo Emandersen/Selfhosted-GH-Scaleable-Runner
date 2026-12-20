@@ -33,6 +33,8 @@ const COLUMN_MIGRATIONS: [string, string, string][] = [
   ["profiles", "isolated", "INTEGER NOT NULL DEFAULT 0"], // no docker socket / host caches (#12)
   ["targets", "fork_policy", "TEXT NOT NULL DEFAULT 'block'"], // fork PR handling (#12)
   ["targets", "fork_profile_id", "INTEGER"],
+  ["targets", "label_aliases", "TEXT NOT NULL DEFAULT '[]'"], // label aliases (#7)
+  ["targets", "accept_unlabelled", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
 function toProfile(r: Row): Profile {
@@ -65,6 +67,8 @@ function toTarget(r: Row): Target {
     disabledReason: r.disabled_reason ?? null,
     forkPolicy: r.fork_policy as ForkPolicy,
     forkProfileId: r.fork_profile_id ?? null,
+    labelAliases: JSON.parse(r.label_aliases),
+    acceptUnlabelled: !!r.accept_unlabelled,
   };
 }
 
@@ -85,7 +89,7 @@ function toJob(r: Row): JobRecord {
 }
 
 export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits" | "isolated"> & { limits?: ResourceLimits; isolated?: boolean };
-export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | "forkProfileId"> & Partial<Pick<Target, "forkPolicy" | "forkProfileId">>;
+export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled"> & Partial<Pick<Target, "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled">>;
 
 export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 export const JOB_HISTORY_LIMIT = 500;
@@ -311,18 +315,18 @@ export class Store {
   createTarget(t: TargetInput): Target {
     const r = this.db
       .query(
-        "INSERT INTO targets (kind, name, profile_id, credential_id, max_concurrency, min_warm, enabled, fork_policy, fork_profile_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO targets (kind, name, profile_id, credential_id, max_concurrency, min_warm, enabled, fork_policy, fork_profile_id, label_aliases, accept_unlabelled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null) as Row;
+      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0) as Row;
     return toTarget(r);
   }
 
   updateTarget(id: number, t: TargetInput): Target | null {
     const r = this.db
       .query(
-        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ?, disabled_reason = NULL, fork_policy = ?, fork_profile_id = ? WHERE id = ? RETURNING *",
+        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ?, disabled_reason = NULL, fork_policy = ?, fork_profile_id = ?, label_aliases = ?, accept_unlabelled = ? WHERE id = ? RETURNING *",
       )
-      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, id) as Row | null;
+      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0, id) as Row | null;
     return r ? toTarget(r) : null;
   }
 
