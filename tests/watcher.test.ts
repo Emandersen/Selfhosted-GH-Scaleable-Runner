@@ -264,7 +264,7 @@ describe("Watcher", () => {
     c.store.updateTarget(c.target.id, { ...c.target, forkPolicy: "profile", forkProfileId: iso.id });
     c.setJobs([{ ...job(2), fork: true }]);
     await c.w.tick();
-    expect(calls.at(-1)).toEqual([expect.objectContaining({ id: c.target.id }), 2, iso.id]);
+    expect(calls.at(-1)).toEqual([expect.objectContaining({ id: c.target.id }), 2, iso.id, undefined, ["self-hosted-autoscale"]]);
 
     c.store.updateTarget(c.target.id, { ...c.target, forkPolicy: "profile", forkProfileId: 999 }); // deleted profile → blocked
     c.setJobs([{ ...job(3), fork: true }]);

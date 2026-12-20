@@ -1,11 +1,12 @@
 import { classifyLine, escapeHtml as h, formatBytes, formatDuration, hideBanner } from "../src/shared.ts";
 
 type Json = any;
-export type Tab = "setup" | "dashboard" | "profiles" | "targets" | "jobs" | "cache" | "settings";
+export type Tab = "setup" | "dashboard" | "profiles" | "targets" | "nodes" | "jobs" | "cache" | "settings";
 const TABS: [Tab, string][] = [
   ["dashboard", "dashboard"],
   ["profiles", "profiles"],
   ["targets", "repos & orgs"],
+  ["nodes", "nodes"],
   ["jobs", "history"],
   ["cache", "cache"],
   ["settings", "settings"],
@@ -90,7 +91,7 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
   const rows = runners
     .map(
       (r) => `<tr class="click${filter === r.name ? " sel" : ""}" data-action="filter" data-runner="${h(r.name)}">
-        <td class="hi">${h(r.name)}</td><td class="${r.kind === "active" ? "warn" : "ok"}">${r.kind}</td><td>${h(r.profile)}</td>
+        <td class="hi">${h(r.name)}${r.node && r.node !== "local" ? ` <span class="tag">@${h(r.node)}</span>` : ""}</td><td class="${r.kind === "active" ? "warn" : "ok"}">${r.kind}</td><td>${h(r.profile)}</td>
         <td>${r.target ? h(r.target) : DASH}</td><td>${r.jobName ? h(r.jobName) : DASH}</td><td class="r dim">${ago(r.assignedAt ?? r.startedAt, now).replace(" ago", "")}</td></tr>`,
     )
     .join("");
@@ -378,6 +379,41 @@ export function renderAudit(entries: Json[] | null): string {
     .join("");
   return `<h2>audit log</h2><p class="row"><button data-action="audit" class="btn">${entries ? "refresh" : "show"}</button>${entries ? ' <a class="btn" href="/api/audit?limit=5000" download="ghaar-audit.json">export json</a>' : ""}</p>${entries ? table(["when", "action", "status", "actor", "ip", "details"], rows, "nothing recorded yet") : ""}`;
 }
+/** Remote nodes (#15): status and inventory, add (shows the join command once), edit, rotate, remove. */
+export function renderNodes(data: Json, editing: Json | null, join: Json | null, now: number): string {
+  const local = data.local;
+  const status = (n: Json) =>
+    n.online ? '<span class="ok dot">online</span>' : n.joinPending && !n.lastSeenAt ? '<span class="warn dot">waiting to join</span>' : !n.enabled ? '<span class="dim dot">disabled</span>' : '<span class="err dot">offline</span>';
+  const inv = (n: Json) => (n.inventory ? `${h(n.inventory.arch)} · ${n.inventory.cpus} CPU · ${formatBytes(n.inventory.memBytes)} · ${formatBytes(n.inventory.diskFreeBytes)} free` : DASH);
+  const rows = (data.nodes as Json[])
+    .map(
+      (n) => `<tr><td class="hi">${h(n.name)}</td><td>${status(n)}</td><td>${inv(n)}</td><td class="r">${n.runners}/${n.maxRunners}</td>
+      <td>${n.labels.map((l: string) => `<span class="tag">${h(l)}</span>`).join(" ") || DASH}</td><td class="dim">${n.version ? h(n.version) : DASH} · ${ago(n.lastSeenAt, now)}</td>
+      <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="node-edit" data-id="${n.id}" class="btn">edit</button><button data-action="node-rejoin" data-id="${n.id}" class="btn">new join token</button><button data-action="node-delete" data-id="${n.id}" class="btn bad">remove</button></span></td></tr>`,
+    )
+    .join("");
+  const e = editing ?? {};
+  const form = `<form data-form="node" data-id="${e.id ?? ""}" class="form">
+    <div class="wide hi">${e.id ? `edit node: ${h(e.name)}` : "add a node"}</div>
+    ${e.id ? "" : field("name", '<input name="name" required pattern="[a-z0-9][a-z0-9-]*" placeholder="gpu-box">', "lowercase letters, digits and -")}
+    ${field("labels", `<input name="labels" value="${h((e.labels ?? []).join(", "))}" placeholder="gpu, cuda">`, "added to runners on this node; its arch (x64/arm64) is added automatically")}
+    ${field("max runners", `<input name="maxRunners" type="number" min="1" value="${e.maxRunners ?? 2}">`, "runners (active + standby) this node takes at once")}
+    ${e.id ? `<label class="check"><input type="checkbox" name="enabled" ${e.enabled === false ? "" : "checked"}> enabled</label>` : ""}
+    <div class="wide row"><button class="btn pri">${e.id ? "save" : "add node"}</button>${e.id ? '<button type="button" data-action="node-cancel" class="btn">cancel</button>' : ""}</div>
+  </form>`;
+  const joinBox = join
+    ? `<div class="flash" data-join>Run this on the new machine (Docker required). The token works once, for 24 hours:<pre class="logs" style="height:auto">${h(join.joinCommand)}</pre>
+      <span class="dim">Runner containers use this machine's /srv/ghaar-agent and /tmp/ghaar. Add <code>-e GHAAR_AGENT_ALLOWED_FLAGS=--device,--gpus</code> if profiles need extra docker flags here.</span>
+      <button data-action="node-cancel" class="btn">done</button></div>`
+    : "";
+  return `<h2>this controller</h2>
+    <p>${local.runners}/${local.max} runners · <span class="tag">${local.labels.map(h).join("</span> <span class=\"tag\">")}</span> <span class="dim">· capacity is GLOBAL_MAX_RUNNERS; standby runners live here</span></p>
+    <h2>remote nodes <span class="dim">· machines running <code>ghaar agent</code>; runners start there on demand</span></h2>
+    ${joinBox}
+    ${table(["node", "status", "machine", ">runners", "labels", "version · seen", ""], rows, "no remote nodes yet — add one below")}
+    ${form}`;
+}
+
 /** API tokens for the `ghaar` CLI and scripts (#48). A new token is shown once. */
 export function renderTokens(tokens: Json[], created: Json | null): string {
   const rows = tokens
@@ -481,6 +517,9 @@ export class App {
   status: Json = null;
   editingProfile: Json | null = null;
   editingTarget: Json | null = null;
+  editingNode: Json | null = null;
+  /** Join command for a node just added or rotated (contains a one-time token; shown once). */
+  joinInfo: Json | null = null;
   jobDetail: Json | null = null;
   testResult = "";
   configText = "";
@@ -609,6 +648,7 @@ export class App {
       }
       if (tab === "dashboard") this.status = await this.api("GET", "/api/status");
       if (tab === "profiles") this.data.profiles = await this.api("GET", "/api/profiles");
+      if (tab === "nodes") this.data.nodes = await this.api("GET", "/api/nodes");
       if (tab === "targets") {
         [this.data.targets, this.data.profiles, this.data.creds, this.data.app] = await Promise.all([
           this.api("GET", "/api/targets"),
@@ -633,6 +673,7 @@ export class App {
       setup: () => renderSetup(this.data.setup ?? null, this.data.app ?? null, this.data.targets ?? [], this.data.profiles ?? [], this.data.picker ?? null, this.verify),
       dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) : ""),
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
+      nodes: () => (this.data.nodes ? renderNodes(this.data.nodes, this.editingNode, this.joinInfo, now) : ""),
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderFlaky(this.data.flaky ?? null) + renderSlowSteps(this.data.slow ?? null) + renderUsage(this.data.usage ?? null),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
@@ -688,6 +729,22 @@ export class App {
       case "profile-delete":
         if (!this.d.confirm("Delete this profile?")) return;
         return this.run(() => this.api("DELETE", `/api/profiles/${id}`, {}), "Profile deleted.");
+      case "node-edit":
+        this.editingNode = this.data.nodes.nodes.find((n: Json) => n.id === id);
+        return this.render();
+      case "node-cancel":
+        this.editingNode = null;
+        this.joinInfo = null;
+        return this.render();
+      case "node-rejoin":
+        if (!this.d.confirm("Issue a new join token? The node is disconnected until it re-joins with it.")) return;
+        return this.run(async () => {
+          this.joinInfo = await this.api("POST", `/api/nodes/${id}/rejoin`, {});
+        }, "");
+      case "node-delete":
+        if (!this.d.confirm("Remove this node? Its runners are treated as lost.")) return;
+        this.editingNode = null;
+        return this.run(() => this.api("DELETE", `/api/nodes/${id}`, {}), "Node removed.");
       case "target-edit":
         this.editingTarget = this.data.targets.find((t: Json) => t.id === id);
         return this.render();
@@ -857,6 +914,15 @@ export class App {
         return this.run(() => this.api("POST", "/api/github-app/webhook", { publicUrl: f.publicUrl }), "Webhook URL saved on GitHub.");
       case "config-import":
         return this.importConfig(false);
+      case "node":
+        (document.activeElement as HTMLElement | null)?.blur();
+        if (id) {
+          this.editingNode = null;
+          return this.run(() => this.api("PUT", `/api/nodes/${id}`, { labels: f.labels, maxRunners: Number(f.maxRunners), enabled: f.enabled }), "Node saved.");
+        }
+        return this.run(async () => {
+          this.joinInfo = await this.api("POST", "/api/nodes", { name: f.name, labels: f.labels, maxRunners: Number(f.maxRunners) });
+        }, "");
       case "token":
         (document.activeElement as HTMLElement | null)?.blur();
         return this.run(async () => {

@@ -695,3 +695,108 @@ describe("scheduled pre-pull (#35)", () => {
     expect(pulls(c)).toHaveLength(2);
   });
 });
+
+describe("remote hosts (#15, #17)", () => {
+  /** A RunnerHost double that records calls and lets the test end runners. */
+  function fakeHost(id: string, arch = "x64") {
+    const calls: string[] = [];
+    const waits = new Map<string, (code: number) => void>();
+    const lines = new Map<string, (l: string) => void>();
+    const host = {
+      id,
+      arch,
+      start: async (s: { name: string; jit?: string }) => (calls.push(`start ${s.name}${s.jit ? " jit" : ""}`), { fromCache: false }),
+      writeJit: async (n: string) => void calls.push(`jit ${n}`),
+      logs: (n: string, f: (l: string) => void) => (lines.set(n, f), { kill: () => {} }),
+      wait: (n: string) => new Promise<number>((r) => waits.set(n, r)),
+      oomKilled: async () => false,
+      reapSiblings: async (n: string) => void calls.push(`reap ${n}`),
+      commitCache: async () => false,
+      rm: async (ns: string[]) => void calls.push(`rm ${ns.join(",")}`),
+      cleanup: async (n: string) => void calls.push(`cleanup ${n}`),
+      pull: async (i: string) => void calls.push(`pull ${i}`),
+      hygiene: async () => void calls.push("hygiene"),
+    };
+    return { host, calls, waits, lines };
+  }
+
+  test("remote node defaults to zero standby and spawns only on dispatch", async () => {
+    const c = setup();
+    const p = c.store.universalProfile();
+    c.store.updateProfile(p.id, { ...p, minStandby: 1 });
+    const n = fakeHost("box");
+    c.orch.setRemote({ host: n.host, max: 3, labels: ["x64"], online: true });
+    await c.orch.reconcile();
+    // standby lives on the controller only
+    expect([...c.orch.runners.values()].map((r) => [r.kind, r.node])).toEqual([["standby", "local"]]);
+    expect(n.calls).toEqual([]);
+    expect(c.orch.counts().max).toBe(7);
+    // fill the local host: the next cold runner goes to the node, JIT included
+    c.store.updateSettings({ globalMaxRunners: 1 });
+    expect(await c.orch.dispatch(c.target, 1)).toBe(true); // takes the local standby
+    expect(await c.orch.dispatch(c.target, 2)).toBe(true);
+    expect(n.calls).toEqual([expect.stringMatching(/^start ghaar-\w+ jit$/)]);
+    const remote = [...c.orch.runners.values()].find((r) => r.node === "box")!;
+    // its standby can be handed a job too (writeJit goes to the node)
+    remote.kind = "standby";
+    remote.target = remote.targetId = remote.assignedAt = null;
+    expect(await c.orch.dispatch(c.target, 3)).toBe(true);
+    expect(n.calls.at(-1)).toBe(`jit ${remote.name}`);
+    // timeouts, drain and pre-pull reach the node
+    c.clock.now += 61 * 60_000;
+    await c.orch.checkWatchdog();
+    expect(n.calls).toContain(`rm ${remote.name}`);
+    c.store.updateSettings({ prepullAt: "" });
+    await c.orch.prepull();
+    expect(n.calls.filter((x) => x.startsWith("pull"))).toHaveLength(1);
+    n.host.pull = async () => {
+      throw new Error("no space");
+    };
+    await c.orch.prepull();
+    expect(c.orch.lastError).toBe(`pre-pull of ${c.cfg.defaultImage} on box failed: no space`);
+    // normal exit cleans up on the node
+    n.waits.get(remote.name)!(0);
+    await until(() => !c.orch.runners.has(remote.name));
+    expect(n.calls).toEqual(expect.arrayContaining([`reap ${remote.name}`, `cleanup ${remote.name}`]));
+    expect(c.orch.status().runners.every((r) => r.node === "local")).toBe(true);
+  });
+
+  test("runners on a lost node are marked lost, alerted and removed from capacity", async () => {
+    const c = setup();
+    const p = c.store.universalProfile();
+    c.store.updateProfile(p.id, { ...p, minStandby: 0 });
+    c.store.updateSettings({ globalMaxRunners: 1 });
+    const n = fakeHost("box", "arm64");
+    c.orch.setRemote({ host: n.host, max: 2, labels: ["arm64", "gpu"], online: true });
+    // an arm64/gpu job can only go to the node; plain jobs fill the controller first
+    expect(await c.orch.dispatch(c.target, 1, undefined, undefined, ["self-hosted-autoscale", "arm64", "gpu"])).toBe(true);
+    const r = [...c.orch.runners.values()][0]!;
+    expect(r.node).toBe("box");
+    n.lines.get(r.name)!("Running job: build");
+    expect(c.orch.counts().max).toBe(3);
+    c.orch.nodeLost("box");
+    c.orch.nodeLost("unknown"); // no-op
+    expect(r.lost).toBe(true);
+    expect(c.orch.counts().max).toBe(1);
+    expect(c.orch.hostLabelSets()).toEqual([["x64"]]);
+    expect(c.alerts.map((a) => a.title)).toContain("Node offline: box");
+    // nothing more lands there, nor on its leftovers
+    expect(await c.orch.dispatch(c.target, 2, undefined, undefined, ["self-hosted-autoscale", "gpu"])).toBe(false);
+    await c.orch.drain();
+    c.orch.resume();
+    // the runner's wait ends (the registry does this): recorded as an infra failure, no calls to the dead node
+    const before = n.calls.length;
+    n.waits.get(r.name)!(-1);
+    await until(() => c.store.listJobs().length === 1);
+    expect(c.store.listJobs()[0]).toMatchObject({ status: "infra", runner: r.name });
+    expect(n.calls.length).toBe(before);
+    expect(c.alerts.at(-1)!.message).toContain("node box lost");
+    // removing the node forgets it; a node with no runners goes quietly
+    const quiet = fakeHost("quiet");
+    c.orch.setRemote({ host: quiet.host, max: 1, labels: ["x64"], online: true });
+    c.orch.removeRemote("quiet");
+    c.orch.removeRemote("box");
+    expect(c.orch.hostById("box")).toBeUndefined();
+    expect(c.alerts.filter((a) => a.title === "Node offline: quiet")).toEqual([]);
+  });
+});

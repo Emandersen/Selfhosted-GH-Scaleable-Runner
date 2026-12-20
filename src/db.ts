@@ -3,6 +3,7 @@ import { SETTINGS, storedValue } from "./settings-schema.ts";
 import { decrypt, encrypt, randomId } from "./crypto.ts";
 import type { AppConfig } from "./github-app.ts";
 import type { StepTiming } from "./steps.ts";
+import type { HostInventory } from "./host.ts";
 import { DEFAULT_PRIORITY_BRANCHES, type Credential, type ForkPolicy, type JobRecord, type JobStatus, type Profile, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 
 const SCHEMA = `
@@ -22,6 +23,10 @@ CREATE TABLE IF NOT EXISTS targets (
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, status INTEGER NOT NULL,
   ip TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS nodes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, join_hash TEXT UNIQUE, join_expires_at INTEGER,
+  secret_hash TEXT UNIQUE, labels TEXT NOT NULL DEFAULT '[]', max_runners INTEGER NOT NULL DEFAULT 2,
+  enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, last_seen_at INTEGER, inventory TEXT, version TEXT);
 CREATE TABLE IF NOT EXISTS api_tokens (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
   last_used_at INTEGER);
@@ -136,6 +141,37 @@ const FLAKY_CONCLUSIONS = ["success", "failure"];
 const OUTCOME_TTL_MS = 90 * 24 * 3600 * 1000;
 /** One recent week plus a four-week baseline (#40). */
 const STEP_TTL_MS = 35 * 24 * 3600 * 1000;
+
+export interface NodeRecord {
+  id: number;
+  name: string;
+  labels: string[];
+  maxRunners: number;
+  enabled: boolean;
+  createdAt: number;
+  lastSeenAt: number | null;
+  inventory: HostInventory | null;
+  version: string | null;
+  /** Has a pending join token (not yet joined, or re-joining). */
+  joinPending: boolean;
+}
+
+const JOIN_TTL_MS = 24 * 3600 * 1000;
+
+function toNode(r: Row): NodeRecord {
+  return {
+    id: r.id,
+    name: r.name,
+    labels: JSON.parse(r.labels),
+    maxRunners: r.max_runners,
+    enabled: !!r.enabled,
+    createdAt: r.created_at,
+    lastSeenAt: r.last_seen_at ?? null,
+    inventory: r.inventory ? JSON.parse(r.inventory) : null,
+    version: r.version ?? null,
+    joinPending: r.join_hash !== null,
+  };
+}
 
 export interface ApiToken {
   id: number;
@@ -283,6 +319,65 @@ export class Store {
     if (!token) return false;
     this.db.query("DELETE FROM sessions WHERE expires_at < ?").run(this.now());
     return !!this.db.query("SELECT 1 FROM sessions WHERE token = ?").get(token);
+  }
+
+  // ---- remote nodes (#15) ----
+  /** Registers a node and returns its one-time join token (valid for a day). */
+  createNode(n: { name: string; labels?: string[]; maxRunners?: number }): { node: NodeRecord; joinToken: string } {
+    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(n.name)) throw new Error("node name: lowercase letters, digits and -, up to 40");
+    if (n.name === "local") throw new Error('"local" is the controller itself');
+    const joinToken = `ghaarjoin_${randomId(24)}`;
+    const r = this.db
+      .query("INSERT INTO nodes (name, join_hash, join_expires_at, labels, max_runners, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING *")
+      .get(n.name, sha256(joinToken), this.now() + JOIN_TTL_MS, JSON.stringify(n.labels ?? []), n.maxRunners ?? 2, this.now()) as Row;
+    return { node: toNode(r), joinToken };
+  }
+
+  /** A fresh join token for an existing node; its old secret stops working. */
+  rejoinNode(id: number): string | null {
+    const joinToken = `ghaarjoin_${randomId(24)}`;
+    const r = this.db.query("UPDATE nodes SET join_hash = ?, join_expires_at = ?, secret_hash = NULL WHERE id = ? RETURNING id").get(sha256(joinToken), this.now() + JOIN_TTL_MS, id);
+    return r ? joinToken : null;
+  }
+
+  listNodes(): NodeRecord[] {
+    return (this.db.query("SELECT * FROM nodes ORDER BY name").all() as Row[]).map(toNode);
+  }
+
+  getNode(id: number): NodeRecord | null {
+    const r = this.db.query("SELECT * FROM nodes WHERE id = ?").get(id) as Row | null;
+    return r ? toNode(r) : null;
+  }
+
+  updateNode(id: number, n: { labels: string[]; maxRunners: number; enabled: boolean }): NodeRecord | null {
+    const r = this.db.query("UPDATE nodes SET labels = ?, max_runners = ?, enabled = ? WHERE id = ? RETURNING *").get(JSON.stringify(n.labels), n.maxRunners, n.enabled ? 1 : 0, id) as Row | null;
+    return r ? toNode(r) : null;
+  }
+
+  deleteNode(id: number): boolean {
+    return this.db.query("DELETE FROM nodes WHERE id = ?").run(id).changes > 0;
+  }
+
+  /**
+   * Who is connecting: a node secret, or a one-time join token (consumed here; the node gets a new secret).
+   * Returns null for unknown, used, expired or disabled credentials.
+   */
+  authenticateNode(token: string | undefined): { node: NodeRecord; secret?: string } | null {
+    if (!token) return null;
+    const hash = sha256(token);
+    if (token.startsWith("ghaarjoin_")) {
+      const secret = `ghaarnode_${randomId(32)}`;
+      const r = this.db
+        .query("UPDATE nodes SET join_hash = NULL, join_expires_at = NULL, secret_hash = ? WHERE join_hash = ? AND join_expires_at >= ? AND enabled = 1 RETURNING *")
+        .get(sha256(secret), hash, this.now()) as Row | null;
+      return r ? { node: toNode(r), secret } : null;
+    }
+    const r = this.db.query("SELECT * FROM nodes WHERE secret_hash = ? AND enabled = 1").get(hash) as Row | null;
+    return r ? { node: toNode(r) } : null;
+  }
+
+  nodeSeen(id: number, info: { inventory: HostInventory; version?: string }): void {
+    this.db.query("UPDATE nodes SET last_seen_at = ?, inventory = ?, version = COALESCE(?, version) WHERE id = ?").run(this.now(), JSON.stringify(info.inventory), info.version ?? null, id);
   }
 
   // ---- API tokens (#48): for the CLI and scripts; only a hash is stored ----

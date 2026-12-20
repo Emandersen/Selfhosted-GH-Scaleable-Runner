@@ -16,6 +16,7 @@ import type { Orchestrator } from "./orchestrator.ts";
 import { formatBytes } from "./shared.ts";
 import { ConfigError, exportConfig, importConfig } from "./config-file.ts";
 import type { Maintenance } from "./maintenance.ts";
+import type { NodeRegistry, NodeSocket } from "./nodes.ts";
 import { badgeState, badgeSvg, Metrics } from "./metrics.ts";
 import { summarize, usageCsv } from "./usage.ts";
 import { BASELINE_DAYS, RECENT_DAYS, slowdowns, stepDurations, type WebhookStep } from "./steps.ts";
@@ -37,6 +38,7 @@ export interface ServerDeps {
   detected: HostPaths | null;
   metrics?: Metrics;
   maintenance?: Maintenance;
+  nodes?: NodeRegistry;
   /** Env vars that were set when GHAAR started (to label setting sources). */
   envSet?: Set<string>;
   fetch: FetchFn;
@@ -48,6 +50,8 @@ export interface ServerDeps {
 export interface ServerLike {
   timeout(req: Request, seconds: number): void;
   requestIP?(req: Request): { address: string } | null;
+  /** WebSocket upgrade (agents, #15). */
+  upgrade?(req: Request, opts: { data: NodeSocket["data"] }): boolean;
 }
 
 export class HttpError extends Error {
@@ -241,6 +245,64 @@ export function createHandler(d: ServerDeps) {
       priorityBranches,
       dailyMinutes: intField(b.dailyMinutes, "dailyMinutes", 0, 0),
     };
+  }
+
+  async function nodesApi(req: Request, url: URL): Promise<Response> {
+    const nodes = d.nodes;
+    if (!nodes) throw new HttpError(404, "remote nodes are not enabled");
+    const path = url.pathname;
+    const method = req.method;
+    const origin = `${req.headers.get("x-forwarded-proto") ?? url.protocol.replace(":", "")}://${req.headers.get("x-forwarded-host") ?? url.host}`;
+    const joinCommand = (token: string) =>
+      [
+        "docker run -d --name ghaar_agent --restart unless-stopped",
+        "-v /var/run/docker.sock:/var/run/docker.sock",
+        "-v /srv/ghaar-agent:/data -e HOST_DATA_DIR=/srv/ghaar-agent",
+        "-v /tmp/ghaar:/tmp/ghaar -e HOST_TMP_DIR=/tmp/ghaar",
+        `${d.cfg.agentImage} ghaar agent --join ${origin} --token ${token}`,
+      ].join(" \\\n  ");
+    const parse = (b: Record<string, unknown>) => {
+      const labels = list(b.labels);
+      if (labels.some((l) => !/^[\w.-]+$/.test(l))) throw new HttpError(400, "labels may only contain letters, digits, . _ and -");
+      return { labels, maxRunners: intField(b.maxRunners, "maxRunners", 1, 2), enabled: b.enabled !== false };
+    };
+    if (path === "/api/nodes" && method === "GET") {
+      const local = orch.hostById("local")!;
+      return json({ local: { max: local.max, labels: local.labels, runners: orch.status().runners.filter((r) => r.node === "local").length }, nodes: nodes.status() });
+    }
+    if (path === "/api/nodes" && method === "POST") {
+      const b = await body<Record<string, unknown>>(req);
+      try {
+        const { labels, maxRunners } = parse(b);
+        const { node, joinToken } = store.createNode({ name: String(b.name ?? "").trim(), labels, maxRunners });
+        return json({ ...node, joinToken, joinCommand: joinCommand(joinToken) }, 201);
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        const msg = (e as Error).message;
+        throw new HttpError(msg.includes("UNIQUE") ? 409 : 400, msg.includes("UNIQUE") ? "a node with that name exists" : msg);
+      }
+    }
+    const m = /^\/api\/nodes\/(\d+)(\/rejoin)?$/.exec(path);
+    if (!m) throw new HttpError(404, "not found");
+    const id = Number(m[1]);
+    if (m[2] && method === "POST") {
+      const joinToken = store.rejoinNode(id);
+      if (!joinToken) throw new HttpError(404, "node not found");
+      nodes.kick(id);
+      return json({ joinToken, joinCommand: joinCommand(joinToken) });
+    }
+    if (!m[2] && method === "PUT") {
+      const n = store.updateNode(id, parse(await body<Record<string, unknown>>(req)));
+      if (!n) throw new HttpError(404, "node not found");
+      nodes.refresh(id);
+      return json(n);
+    }
+    if (!m[2] && method === "DELETE") {
+      if (!store.deleteNode(id)) throw new HttpError(404, "node not found");
+      nodes.refresh(id);
+      return json({ ok: true });
+    }
+    throw new HttpError(404, "not found");
   }
 
   /** "Verify setup": a ready-to-paste workflow for the target and how far its first job has got. */
@@ -593,6 +655,8 @@ export function createHandler(d: ServerDeps) {
       const now = Date.now();
       return json(slowdowns(store.listStepTimings(now - (RECENT_DAYS + BASELINE_DAYS) * 86_400_000), now));
     }
+    // ---- remote nodes (#15) ----
+    if (path.startsWith("/api/nodes")) return nodesApi(req, url);
     if (path === "/api/flaky" && method === "GET") return json(store.listFlaky());
     if (path === "/api/audit" && method === "GET") return json(store.listAudit(intField(url.searchParams.get("limit"), "limit", 1, 200)));
     if (path === "/api/doctor" && method === "GET") {
@@ -798,6 +862,15 @@ export function createHandler(d: ServerDeps) {
         github: { requests: d.gh.stats.requests, notModified: d.gh.stats.notModified, rateRemaining: d.gh.rate.remaining },
       });
       return new Response(body, { headers: { "Content-Type": "text/plain; version=0.0.4" } });
+    }
+    if (url.pathname === "/api/agent/ws") {
+      // Check it's a WebSocket upgrade before authenticating: a join token is single-use.
+      if (req.headers.get("upgrade")?.toLowerCase() !== "websocket" || !d.nodes || !server.upgrade) return new Response("WebSocket upgrade required\n", { status: 426 });
+      const data = d.nodes.authenticate(req.headers.get("authorization"));
+      if (!data) return new Response("unauthorized\n", { status: 401 });
+      // Bun answers the upgrade itself; the returned value is ignored.
+      server.upgrade(req, { data });
+      return undefined as unknown as Response;
     }
     if (url.pathname === "/badge.svg") {
       const token = url.searchParams.get("token");

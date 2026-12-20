@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["src", "ui", "tests", "bin"]
+  "include": ["src", "ui", "tests", "bin", "e2e", "playwright.config.ts"]
 }

@@ -993,3 +993,46 @@ describe("config export/import (#49)", () => {
     expect((await c.call("POST", "/api/settings/test-alert", "{}", { "content-type": "application/yaml" })).status).toBe(415);
   });
 });
+
+describe("/api/nodes (#15)", () => {
+  test("add (join command), list, edit, rotate, remove; needs the registry", async () => {
+    const c = setup();
+    await c.login();
+    expect((await c.j("GET", "/api/nodes")).status).toBe(404); // no registry wired
+    const { NodeRegistry } = await import("../src/nodes.ts");
+    const nodes = new NodeRegistry({ store: c.store, orch: c.orch, logs: c.logs, alert: async () => {}, version: "1" });
+    const handle = createHandler({ cfg: c.cfg, store: c.store, orch: c.orch, watcher: c.watcher, gh: new GitHub(c.fetch.fn, "https://api"), docker: new Docker(c.exec), logs: c.logs, exec: c.exec, fetch: c.fetch.fn, tokens: c.tokens, app: c.app, nodes, indexHtml: "", appJs: "", detected: null });
+    const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+      const r = await handle(new Request(`http://ghaar.lan:8080${path}`, { method, headers: { "content-type": "application/json", cookie: c.getCookie(), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }), c.server);
+      return { status: r.status, body: await r.json() };
+    };
+    const add = await call("POST", "/api/nodes", { name: "gpu-box", labels: "gpu, cuda", maxRunners: 3 }, { "x-forwarded-proto": "https", "x-forwarded-host": "ci.example.com" });
+    expect(add.status).toBe(201);
+    expect(add.body).toMatchObject({ name: "gpu-box", labels: ["gpu", "cuda"], maxRunners: 3, joinPending: true });
+    expect(add.body.joinToken).toMatch(/^ghaarjoin_/);
+    expect(add.body.joinCommand).toContain(`ghaar agent --join https://ci.example.com --token ${add.body.joinToken}`);
+    expect(add.body.joinCommand).toContain("--name ghaar_agent"); // must not start with ghaar- (hygiene)
+    expect(add.body.joinCommand).toContain(c.cfg.agentImage);
+    expect((await call("POST", "/api/nodes", { name: "gpu-box" })).status).toBe(409);
+    expect((await call("POST", "/api/nodes", { name: "Bad Name" })).body.error).toContain("node name");
+    expect((await call("POST", "/api/nodes", { name: "local" })).status).toBe(400);
+    expect((await call("POST", "/api/nodes", { name: "x", labels: "bad label" })).status).toBe(400);
+    await c.orch.manualSpawn(c.store.universalProfile().id);
+    const list = await call("GET", "/api/nodes");
+    expect(list.body.local).toEqual({ max: 4, labels: ["x64"], runners: 1 });
+    expect(list.body.nodes[0]).toMatchObject({ name: "gpu-box", online: false, runners: 0 });
+    expect(JSON.stringify(list.body)).not.toContain("ghaarjoin_");
+    const id = add.body.id;
+    // plain request host when not proxied
+    const rot = await call("POST", `/api/nodes/${id}/rejoin`);
+    expect(rot.body.joinCommand).toContain("--join http://ghaar.lan:8080 --token ghaarjoin_");
+    expect(c.store.authenticateNode(add.body.joinToken)).toBeNull();
+    expect((await call("POST", "/api/nodes/999/rejoin")).status).toBe(404);
+    expect((await call("PUT", `/api/nodes/${id}`, { labels: ["gpu"], maxRunners: 1, enabled: false })).body).toMatchObject({ labels: ["gpu"], maxRunners: 1, enabled: false });
+    expect((await call("PUT", "/api/nodes/999", {})).status).toBe(404);
+    expect((await call("PATCH", `/api/nodes/${id}`, {})).status).toBe(404);
+    expect((await call("GET", "/api/nodes/abc")).status).toBe(404);
+    expect((await call("DELETE", `/api/nodes/${id}`)).body).toEqual({ ok: true });
+    expect((await call("DELETE", `/api/nodes/${id}`)).status).toBe(404);
+  });
+});

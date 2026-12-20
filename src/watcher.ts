@@ -10,9 +10,9 @@ import { AUTOSCALE_LABEL, type Profile, type QueuedJob, type Target } from "./ty
  * Whether a target should run a job: it must request self-hosted-autoscale (unless the target opted
  * into unlabelled jobs) and every requested label must be offered by the profile plus target aliases.
  */
-export function wants(target: Target, profile: Profile, labels: string[]): boolean {
+export function wants(target: Target, profile: Profile, labels: string[], hostLabelSets?: string[][]): boolean {
   if (!target.acceptUnlabelled && !labels.some((l) => l.toLowerCase() === AUTOSCALE_LABEL)) return false;
-  return profileMatches(profile, labels, target.labelAliases);
+  return profileMatches(profile, labels, target.labelAliases, hostLabelSets);
 }
 
 /** Whether a branch matches a glob where `*` matches anything (including `/`). */
@@ -209,13 +209,13 @@ export class Watcher {
         this.d.logs.publish("orchestrator", `[ghaar] blocked fork PR job ${job.repo} › ${job.name} (fork policy: ${target.forkPolicy})`);
         continue;
       }
-      if (!wants(target, profile, job.labels)) continue;
+      if (!wants(target, profile, job.labels, this.hostLabels())) continue;
       if (await this.overQuota(target)) {
         full.add(target.id);
         continue;
       }
       this.dispatched.set(job.id, this.now());
-      if (!(await this.d.orch.dispatch(target, job.id, profile.id, job.createdAt))) {
+      if (!(await this.d.orch.dispatch(target, job.id, profile.id, job.createdAt, job.labels))) {
         this.dispatched.delete(job.id);
         full.add(target.id);
         if (jobPriority(target, job)) backlog.add(job.id);
@@ -242,6 +242,11 @@ export class Watcher {
     return true;
   }
 
+  /** Label sets of the online hosts (arch, node labels), or undefined for the plain local x64 default. */
+  private hostLabels(): string[][] | undefined {
+    return this.d.orch.hostLabelSets?.();
+  }
+
   /** Profile to run a fork PR job on, or null when the target blocks fork PRs (the default). */
   private forkProfile(target: Target, base: Profile): Profile | null {
     if (target.forkPolicy === "allow") return base;
@@ -261,7 +266,7 @@ export class Watcher {
     const target = targets.find((t) => t.kind === "repo" && t.name === job.repo) ?? targets.find((t) => t.kind === "org" && t.name === owner);
     const profile = target && this.d.store.getProfile(target.profileId);
     // Label check before the fork lookup so unrelated jobs cost no API call.
-    if (!target || !profile || !wants(target, profile, job.labels)) return null;
+    if (!target || !profile || !wants(target, profile, job.labels, this.hostLabels())) return null;
     if (!jobPriority(target, job) && [...this.backlog].some((id) => !this.dispatched.has(id))) {
       this.d.logs.publish("orchestrator", `[ghaar] ${job.repo} › ${job.name} waits behind higher-priority jobs`);
       return null;

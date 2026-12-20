@@ -3,15 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "bin": { "ghaar": "bin/ghaar.ts" },
+  "bin": {
+    "ghaar": "bin/ghaar.ts"
+  },
   "scripts": {
     "start": "bun run src/main.ts",
     "test": "bun test",
     "coverage": "bun test --coverage",
     "typecheck": "tsc --noEmit",
-    "build:cli": "bun build --compile bin/ghaar.ts --outfile dist/ghaar"
+    "build:cli": "bun build --compile bin/ghaar.ts --outfile dist/ghaar",
+    "e2e": "playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/bun": "latest",
     "happy-dom": "^21.0.4",
     "typescript": "^5.6.0"

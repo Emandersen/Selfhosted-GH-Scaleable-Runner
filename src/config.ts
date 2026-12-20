@@ -19,6 +19,8 @@ export interface Config {
   wipeImage: string;
   /** Bearer token for /metrics scrapers (signed-in sessions work without it). */
   metricsToken?: string;
+  /** Image remote nodes run (shown in the join command). */
+  agentImage: string;
 }
 
 function int(value: string | undefined, fallback: number, min = 0): number {
@@ -45,5 +47,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     hooksSourceDir: env.HOOKS_DIR || new URL("../hooks", import.meta.url).pathname,
     wipeImage: env.WIPE_IMAGE || "alpine:3",
     metricsToken: env.METRICS_TOKEN || undefined,
+    agentImage: env.AGENT_IMAGE || "ghcr.io/emandersen/ghaar:latest",
   };
 }

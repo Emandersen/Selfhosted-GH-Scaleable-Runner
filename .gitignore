@@ -5,3 +5,5 @@ data/
 *.log
 continue.md
 dist/
+test-results/
+playwright-report/
