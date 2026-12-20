@@ -2,10 +2,14 @@ name: GHAAR smoke test
 # Manually triggered check that a GHAAR runner picks up and completes a job.
 on:
   workflow_dispatch:
+    inputs:
+      runs_on:
+        description: 'runs-on labels as JSON, e.g. ["self-hosted-autoscale", "gpu"] to pin a node'
+        default: '["self-hosted-autoscale"]'
 
 jobs:
   smoke:
-    runs-on: [self-hosted-autoscale]
+    runs-on: ${{ fromJSON(inputs.runs_on || '["self-hosted-autoscale"]') }}
     steps:
       - uses: actions/checkout@v5
       - run: |
