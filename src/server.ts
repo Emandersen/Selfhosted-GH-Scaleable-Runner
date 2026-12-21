@@ -22,6 +22,7 @@ import { summarize, usageCsv } from "./usage.ts";
 import { BASELINE_DAYS, RECENT_DAYS, slowdowns, stepDurations, type WebhookStep } from "./steps.ts";
 import { SETTINGS } from "./settings-schema.ts";
 import { cacheToken, type CacheServer } from "./cache-server.ts";
+import { atLeast, GitHubLogin, parseRoleMap, requiredRole, roleFor, sameSecret, type GitHubIdentity, type Role } from "./auth.ts";
 import { MAX_DEBUG_MINUTES, type DebugSessions, type TermSocket, type Terminals } from "./debug.ts";
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
@@ -42,6 +43,8 @@ export interface ServerDeps {
   maintenance?: Maintenance;
   nodes?: NodeRegistry;
   debug?: DebugSessions;
+  /** GitHub OAuth (injectable for tests). */
+  githubLogin?: GitHubLogin;
   /** LAN actions/cache server (#21); authenticated by per-runner URL tokens, not sessions. */
   cache?: CacheServer;
   /** Env vars that were set when GHAAR started (to label setting sources). */
@@ -113,8 +116,10 @@ function json(data: unknown, status = 200, headers: Record<string, string> = {})
   return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...headers } });
 }
 
-function redirect(location: string): Response {
-  return new Response(null, { status: 302, headers: { Location: location } });
+function redirect(location: string, cookies: string[] = []): Response {
+  const headers = new Headers({ Location: location });
+  for (const c of cookies) headers.append("Set-Cookie", c);
+  return new Response(null, { status: 302, headers });
 }
 
 async function body<T>(req: Request): Promise<T> {
@@ -475,14 +480,58 @@ export function createHandler(d: ServerDeps) {
     return json({ dispatching: d.watcher.jobQueued(job) !== null });
   }
 
-  /** Who is calling: "admin" (browser session), "token:<name>" (API token, #48), or null. */
-  function caller(req: Request): string | null {
-    if (store.validSession(parseCookies(req.headers.get("cookie"))[COOKIE])) return "admin";
+  /**
+   * Who is calling and with which role: "admin" (password session, break-glass), "github:<login>" (GitHub sign-in,
+   * #24, role from GITHUB_ROLE_MAP at sign-in), "token:<name>" (API token, #48; admin), or null.
+   */
+  function caller(req: Request): { actor: string; role: Role } | null {
+    const s = store.session(parseCookies(req.headers.get("cookie"))[COOKIE]);
+    if (s) return { actor: s.login === "admin" ? "admin" : `github:${s.login}`, role: s.role };
     const name = store.apiTokenName(/^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "")?.[1]);
-    return name === null ? null : `token:${name}`;
+    return name === null ? null : { actor: `token:${name}`, role: "admin" };
   }
 
-  async function api(req: Request, server: ServerLike, url: URL, actor: string | null): Promise<Response> {
+  const githubLogin = d.githubLogin ?? new GitHubLogin(d.fetch);
+  const OAUTH_COOKIE = "ghaar_oauth";
+  const origin = (req: Request, url: URL) => `${req.headers.get("x-forwarded-proto") ?? url.protocol.slice(0, -1)}://${req.headers.get("x-forwarded-host") ?? url.host}`;
+
+  /** Sign in with GitHub (#24): a one-time state in a short-lived cookie, then GitHub's consent screen. */
+  function githubLoginStart(req: Request, url: URL, secure: boolean): Response {
+    const cfg = d.app.config();
+    if (!cfg?.clientSecret || !store.getSettings().githubRoleMap) throw new HttpError(404, "Sign in with GitHub is not set up");
+    const state = randomId(16);
+    const cookie = `${OAUTH_COOKIE}=${state}; HttpOnly; SameSite=Lax; Path=/api/auth/github; Max-Age=600${secure ? "; Secure" : ""}`;
+    return redirect(githubLogin.authorizeUrl(cfg.clientId, state, `${origin(req, url)}/api/auth/github/callback`), [cookie]);
+  }
+
+  async function githubLoginCallback(req: Request, server: ServerLike, url: URL, secure: boolean): Promise<Response> {
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]!.trim() ?? server.requestIP?.(req)?.address ?? "";
+    const clear = `${OAUTH_COOKIE}=; HttpOnly; SameSite=Lax; Path=/api/auth/github; Max-Age=0${secure ? "; Secure" : ""}`;
+    const fail = (why: string, hash: string) => {
+      store.addAudit({ actor: "github", action: "github sign-in", status: 403, ip, detail: why.slice(0, 200) });
+      return redirect(`/#login:${hash}`, [clear]);
+    };
+    const state = url.searchParams.get("state") ?? "";
+    const expected = parseCookies(req.headers.get("cookie"))[OAUTH_COOKIE] ?? "";
+    // CSRF / login fixation: the state must be the one this browser was given.
+    if (!state || !expected || !sameSecret(state, expected)) return fail("state mismatch", "error");
+    const cfg = d.app.config();
+    const code = url.searchParams.get("code") ?? "";
+    if (!cfg?.clientSecret || !/^[A-Za-z0-9_-]{1,100}$/.test(code)) return fail("not set up or no code", "error");
+    let id: GitHubIdentity;
+    try {
+      id = await githubLogin.identify(code, cfg.clientId, cfg.clientSecret, `${origin(req, url)}/api/auth/github/callback`);
+    } catch (e) {
+      return fail((e as Error).message, "error");
+    }
+    const role = roleFor(id.login, id.orgs, id.teams, parseRoleMap(store.getSettings().githubRoleMap));
+    if (!role) return fail(`${id.login}: no role in GITHUB_ROLE_MAP`, "denied");
+    store.addAudit({ actor: `github:${id.login}`, action: "github sign-in", status: 200, ip, detail: `role ${role}` });
+    return redirect("/", [sessionCookie(store.createSession(id.login, role), 604800, secure), clear]);
+  }
+
+  async function api(req: Request, server: ServerLike, url: URL, who: { actor: string; role: Role } | null): Promise<Response> {
+    const actor = who?.actor ?? null;
     const path = url.pathname;
     const method = req.method;
     const secure = url.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
@@ -490,7 +539,12 @@ export function createHandler(d: ServerDeps) {
     const authed = actor !== null;
 
     // ---- public ----
-    if (path === "/api/auth/state") return json({ setupRequired: !store.hasPassword(), authenticated: authed });
+    if (path === "/api/auth/state") {
+      const app = d.app.config();
+      return json({ setupRequired: !store.hasPassword(), authenticated: authed, user: who ? { name: who.actor, role: who.role } : null, githubLogin: !!(app?.clientSecret && store.getSettings().githubRoleMap) });
+    }
+    if (path === "/api/auth/github" && method === "GET") return githubLoginStart(req, url, secure);
+    if (path === "/api/auth/github/callback" && method === "GET") return githubLoginCallback(req, server, url, secure);
     if (path === "/api/auth/setup" && method === "POST") {
       if (store.hasPassword()) throw new HttpError(409, "already configured");
       const { password } = await body<{ password: string }>(req);
@@ -509,6 +563,8 @@ export function createHandler(d: ServerDeps) {
     if (path === "/api/webhooks/github" && method === "POST") return webhook(req);
 
     if (!authed) throw new HttpError(401, "authentication required");
+    const need = requiredRole(method, path);
+    if (!atLeast(who!.role, need)) throw new HttpError(403, `this needs the ${need} role (you are ${who!.role})`);
     // CSRF: plain HTML forms can't send these types cross-site without a CORS preflight.
     const type = req.headers.get("content-type") ?? "";
     if (method !== "GET" && !type.includes("application/json") && !(path === "/api/config/import" && type.includes("application/yaml"))) {
@@ -516,7 +572,7 @@ export function createHandler(d: ServerDeps) {
     }
 
     // ---- API tokens: managed from a browser session only ----
-    if (path.startsWith("/api/tokens") && actor !== "admin") throw new HttpError(403, "API tokens can only be managed from the web UI");
+    if (path.startsWith("/api/tokens") && actor!.startsWith("token:")) throw new HttpError(403, "API tokens can only be managed from the web UI");
     if (path === "/api/tokens" && method === "GET") return json(store.listApiTokens());
     if (path === "/api/tokens" && method === "POST") {
       const { name } = await body<{ name?: string }>(req);
@@ -743,7 +799,7 @@ export function createHandler(d: ServerDeps) {
       const host = req.headers.get("x-forwarded-host") ?? url.host;
       const base = { suggestedBaseUrl: `${proto}://${host}` };
       if (!cfg) return json({ ...base, configured: false });
-      const info = { ...base, configured: true, slug: cfg.slug, htmlUrl: cfg.htmlUrl, installUrl: d.app.installUrl(cfg), settingsUrl: d.app.settingsUrl(cfg) };
+      const info = { ...base, configured: true, slug: cfg.slug, htmlUrl: cfg.htmlUrl, installUrl: d.app.installUrl(cfg), settingsUrl: d.app.settingsUrl(cfg), oauthSecretSet: !!cfg.clientSecret };
       const received = d.watcher.status().webhook;
       try {
         const [installations, hook] = await Promise.all([
@@ -815,6 +871,16 @@ export function createHandler(d: ServerDeps) {
       } catch (e) {
         throw new HttpError(400, (e as Error).message);
       }
+    }
+    if (path === "/api/github-app/oauth-secret" && method === "PUT") {
+      const cfg = d.app.config();
+      if (!cfg) throw new HttpError(409, "connect a GitHub App first");
+      const { secret } = await body<{ secret?: string }>(req);
+      const s = String(secret ?? "").trim();
+      if (s && !/^[A-Za-z0-9_]{20,100}$/.test(s)) throw new HttpError(400, "that doesn't look like a GitHub App client secret");
+      const { clientSecret: _old, ...rest } = cfg;
+      store.setGitHubApp(s ? { ...rest, clientSecret: s } : rest);
+      return json({ ok: true, githubLogin: !!s });
     }
     if (path === "/api/github-app/webhook" && method === "POST") {
       const cfg = d.app.config();
@@ -938,7 +1004,9 @@ export function createHandler(d: ServerDeps) {
       // A shell can reach the docker socket: browser sessions only (no API tokens), same origin only (no cross-site
       // WebSocket hijacking), and only for sessions debug mode created (#20).
       if (req.headers.get("upgrade")?.toLowerCase() !== "websocket" || !server.upgrade) return new Response("WebSocket upgrade required\n", { status: 426 });
-      if (!store.validSession(parseCookies(req.headers.get("cookie"))[COOKIE])) return new Response("unauthorized\n", { status: 401 });
+      const termUser = store.session(parseCookies(req.headers.get("cookie"))[COOKIE]);
+      if (!termUser) return new Response("unauthorized\n", { status: 401 });
+      if (termUser.role !== "admin") return new Response("the debug terminal needs the admin role\n", { status: 403 });
       const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
       let origin: string | null = null;
       try {
@@ -949,7 +1017,7 @@ export function createHandler(d: ServerDeps) {
       if (!origin || origin !== host) return new Response("cross-origin terminal refused\n", { status: 403 });
       if (!d.debug?.get(term[1]!)) return new Response("no such debug session\n", { status: 404 });
       const ip = req.headers.get("x-forwarded-for")?.split(",")[0]!.trim() ?? server.requestIP?.(req)?.address ?? "";
-      server.upgrade(req, { data: { kind: "terminal", session: term[1]!, actor: "admin", ip } });
+      server.upgrade(req, { data: { kind: "terminal", session: term[1]!, actor: termUser.login === "admin" ? "admin" : `github:${termUser.login}`, ip } });
       return undefined as unknown as Response;
     }
     if (url.pathname === "/badge.svg") {
@@ -963,12 +1031,12 @@ export function createHandler(d: ServerDeps) {
     if (!url.pathname.startsWith("/api/")) return new Response("not found", { status: 404 });
     // Audit every mutating call by a signed-in user, and every login/setup attempt (incl. failures).
     const isAuth = url.pathname === "/api/auth/login" || url.pathname === "/api/auth/setup";
-    const actor = caller(req);
-    const audited = req.method !== "GET" && url.pathname !== "/api/webhooks/github" && (isAuth || actor !== null);
+    const who = caller(req);
+    const audited = req.method !== "GET" && url.pathname !== "/api/webhooks/github" && (isAuth || who !== null);
     const raw = audited ? await req.clone().text() : "";
     let res: Response;
     try {
-      res = await api(req, server, url, actor);
+      res = await api(req, server, url, who);
     } catch (e) {
       if (e instanceof HttpError) res = json({ error: e.message }, e.status);
       else {
@@ -978,7 +1046,7 @@ export function createHandler(d: ServerDeps) {
     }
     if (audited) {
       const ip = req.headers.get("x-forwarded-for")?.split(",")[0]!.trim() ?? server.requestIP?.(req)?.address ?? "";
-      store.addAudit({ actor: actor ?? "admin", action: isAuth ? url.pathname.slice("/api/auth/".length) : `${req.method} ${url.pathname}`, status: res.status, ip, detail: redact(raw) });
+      store.addAudit({ actor: who?.actor ?? "admin", action: isAuth ? url.pathname.slice("/api/auth/".length) : `${req.method} ${url.pathname}`, status: res.status, ip, detail: redact(raw) });
     }
     return res;
   };

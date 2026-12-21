@@ -18,6 +18,7 @@ import {
   capBar,
   standbyText,
   renderActionsCache,
+  loginError,
   renderDebug,
   renderLogLines,
   renderGitHubApp,
@@ -1188,5 +1189,57 @@ describe("debug terminal UI (#20)", () => {
     expect(H.ws[2].closed).toBe(true);
     // no sessions, no terminal → nothing rendered
     expect(renderDebug([], null, NOW)).toBe("");
+  });
+});
+
+describe("users and roles UI (#24)", () => {
+  test("login: GitHub button when offered; bounce-back messages; header shows user + role; client secret form", async () => {
+    expect(renderAuth(false, "", true)).toContain('href="/api/auth/github"');
+    expect(renderAuth(true, "", true)).not.toContain("/api/auth/github"); // first boot: password only
+    expect(renderAuth(false)).not.toContain("/api/auth/github");
+    expect(loginError("#login:denied")).toContain("GITHUB_ROLE_MAP");
+    expect(loginError("#login:error")).toContain("try again");
+    expect(loginError("#targets")).toBe("");
+    // unauthenticated boot after a denied sign-in shows the reason and the button
+    const H = new Harness("#login:denied");
+    H.on("GET /api/auth/state", { authenticated: false, setupRequired: false, githubLogin: true });
+    await H.app.boot();
+    expect(H.q("[data-error]").textContent).toContain("no role here");
+    expect(H.q("[data-github-login]")).toBeTruthy();
+    // signed in as a GitHub operator: header shows it
+    const S = new Harness();
+    S.authed().on("GET /api/auth/state", { authenticated: true, setupRequired: false, user: { name: "github:<carol>", role: "operator" } });
+    await S.app.boot();
+    expect(S.q("[data-user]").innerHTML).toBe("github:&lt;carol&gt; · operator");
+    // client secret form on the GitHub App panel
+    const app = { configured: true, slug: "s", htmlUrl: "https://gh/apps/s", installUrl: "u", settingsUrl: "https://gh/settings/apps/s", installations: [], webhook: null };
+    expect(renderGitHubApp({ ...app, oauthSecretSet: false })).toContain("needs the app's client secret");
+    const set = renderGitHubApp({ ...app, oauthSecretSet: true });
+    expect(set).toContain("client secret set");
+    expect(set).toContain('data-action="oauth-secret-clear"');
+    expect(set).toContain('class="secret"');
+    expect(renderGitHubApp({ ...app, settingsUrl: undefined })).toContain('href="https://gh/apps/s"');
+  });
+
+  test("client secret save / clear", async () => {
+    const H = new Harness();
+    H.authed()
+      .on("GET /api/targets", [])
+      .on("GET /api/credentials", [])
+      .on("GET /api/github-app", { configured: true, slug: "s", htmlUrl: "h", installUrl: "u", settingsUrl: "s", installations: [], webhook: null, oauthSecretSet: true })
+      .on("PUT /api/github-app/oauth-secret", { ok: true });
+    await H.app.boot();
+    await H.click('[data-tab="targets"]');
+    await H.submit('[data-form="oauth-secret"]'); // blank: nothing sent
+    expect(H.last("/api/github-app/oauth-secret")).toBeUndefined();
+    (H.q('[data-form="oauth-secret"] input[name="secret"]') as HTMLInputElement).value = "s".repeat(40);
+    await H.submit('[data-form="oauth-secret"]');
+    expect(H.last("/api/github-app/oauth-secret")!.body).toEqual({ secret: "s".repeat(40) });
+    H.confirmAnswer = false;
+    await H.click('[data-action="oauth-secret-clear"]');
+    expect(H.calls.filter((c) => c.path === "/api/github-app/oauth-secret")).toHaveLength(1);
+    H.confirmAnswer = true;
+    await H.click('[data-action="oauth-secret-clear"]');
+    expect(H.last("/api/github-app/oauth-secret")!.body).toEqual({});
   });
 });

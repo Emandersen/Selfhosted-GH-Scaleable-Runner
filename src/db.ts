@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { SETTINGS, storedValue } from "./settings-schema.ts";
 import { decrypt, encrypt, randomId } from "./crypto.ts";
 import type { AppConfig } from "./github-app.ts";
+import type { Role } from "./auth.ts";
 import type { StepTiming } from "./steps.ts";
 import type { HostInventory } from "./host.ts";
 import { DEFAULT_PRIORITY_BRANCHES, type Credential, type ForkPolicy, type JobRecord, type JobStatus, type Profile, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
@@ -62,6 +63,8 @@ const COLUMN_MIGRATIONS: [string, string, string][] = [
   ["profiles", "node_labels", "TEXT NOT NULL DEFAULT '[]'"], // required node labels (#16)
   ["nodes", "standby", "TEXT NOT NULL DEFAULT '{}'"], // opt-in per-node standby (#17)
   ["profiles", "debug_minutes", "INTEGER NOT NULL DEFAULT 0"], // keep failed containers (#20)
+  ["sessions", "login", "TEXT NOT NULL DEFAULT 'admin'"], // users + roles (#24)
+  ["sessions", "role", "TEXT NOT NULL DEFAULT 'admin'"],
   ["targets", "node_affinity", `TEXT NOT NULL DEFAULT '{"prefer":[],"avoid":[]}'`], // prefer / avoid nodes (#16)
 ];
 
@@ -237,7 +240,7 @@ export class Store {
   constructor(
     path: string,
     private key: Buffer,
-    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb">> & { minStandbyRunners: number; maxJobMinutes: number },
+    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap">> & { minStandbyRunners: number; maxJobMinutes: number },
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
@@ -297,6 +300,7 @@ export class Store {
       prepullAt: str("prepullAt", d.prepullAt ?? ""),
       localCacheUrl: str("localCacheUrl", d.localCacheUrl ?? "").replace(/\/+$/, ""),
       localCacheMaxGb: num("localCacheMaxGb", d.localCacheMaxGb ?? 10),
+      githubRoleMap: str("githubRoleMap", d.githubRoleMap ?? ""),
       publicBadge: (this.getRaw("publicBadge") ?? String(d.publicBadge ?? false)) === "true",
     };
   }
@@ -324,16 +328,21 @@ export class Store {
     return hash !== null && (await Bun.password.verify(password, hash));
   }
 
-  createSession(): string {
+  /** A browser session; the password login is the break-glass admin, GitHub sign-ins carry their login + role (#24). */
+  createSession(login = "admin", role: Role = "admin"): string {
     const token = randomId(32);
-    this.db.query("INSERT INTO sessions (token, expires_at) VALUES (?, ?)").run(token, this.now() + SESSION_TTL_MS);
+    this.db.query("INSERT INTO sessions (token, expires_at, login, role) VALUES (?, ?, ?, ?)").run(token, this.now() + SESSION_TTL_MS, login, role);
     return token;
   }
 
-  validSession(token: string | undefined): boolean {
-    if (!token) return false;
+  session(token: string | undefined): { login: string; role: Role } | null {
+    if (!token) return null;
     this.db.query("DELETE FROM sessions WHERE expires_at < ?").run(this.now());
-    return !!this.db.query("SELECT 1 FROM sessions WHERE token = ?").get(token);
+    return (this.db.query("SELECT login, role FROM sessions WHERE token = ?").get(token) as { login: string; role: Role } | null) ?? null;
+  }
+
+  validSession(token: string | undefined): boolean {
+    return this.session(token) !== null;
   }
 
   // ---- remote nodes (#15) ----

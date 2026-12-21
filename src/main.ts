@@ -77,6 +77,7 @@ export async function startApp(opts: AppOptions) {
     prepullAt: opts.env.PREPULL_AT ?? "",
     localCacheUrl: opts.env.LOCAL_CACHE_URL ?? "",
     localCacheMaxGb: Number(opts.env.LOCAL_CACHE_MAX_GB || 10),
+    githubRoleMap: opts.env.GITHUB_ROLE_MAP ?? "",
     maintenanceLeadMinutes: Number(opts.env.MAINTENANCE_LEAD_MINUTES || 30),
     minStandbyRunners: cfg.minStandbyRunners,
     maxJobMinutes: cfg.maxJobMinutes,

@@ -11,6 +11,8 @@ export interface AppConfig {
   htmlUrl: string;
   /** Account that owns the app (for the settings link); absent on apps saved by older versions. */
   owner?: { login: string; type: string };
+  /** OAuth client secret, for Sign in with GitHub (#24). Saved on creation; older apps set it in Settings. */
+  clientSecret?: string;
 }
 
 export interface Installation {
@@ -123,9 +125,9 @@ export class GitHubApp {
     });
     if (!res.ok) throw new Error(`GitHub App creation failed: HTTP ${res.status}`);
     const r = (await res.json()) as {
-      id: number; slug: string; client_id: string; pem: string; html_url: string; webhook_secret: string | null; owner: { login: string; type: string };
+      id: number; slug: string; client_id: string; client_secret?: string; pem: string; html_url: string; webhook_secret: string | null; owner: { login: string; type: string };
     };
-    const cfg: AppConfig = { id: r.id, slug: r.slug, clientId: r.client_id, pem: r.pem, htmlUrl: r.html_url, owner: { login: r.owner.login, type: r.owner.type } };
+    const cfg: AppConfig = { id: r.id, slug: r.slug, clientId: r.client_id, pem: r.pem, htmlUrl: r.html_url, owner: { login: r.owner.login, type: r.owner.type }, ...(r.client_secret ? { clientSecret: r.client_secret } : {}) };
     this.store.setGitHubApp(cfg);
     this.tokens.clear();
     return { ...cfg, webhookSecret: r.webhook_secret };
