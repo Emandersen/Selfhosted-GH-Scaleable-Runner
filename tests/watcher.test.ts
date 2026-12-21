@@ -1,3 +1,4 @@
+import { rateKey } from "../src/github.ts";
 import { describe, expect, test } from "bun:test";
 import { GitHub, GitHubAuthError } from "../src/github.ts";
 import { LogBus } from "../src/logs.ts";
@@ -67,6 +68,69 @@ function setup() {
 }
 
 const job = (id: number, labels = ["self-hosted-autoscale"]): QueuedJob => ({ id, runId: 1, name: `j${id}`, repo: "o/r", labels });
+
+describe("GitHub rate limits (#68)", () => {
+  const key = rateKey("tok");
+  const polls = (c: ReturnType<typeof setup>) => {
+    let n = 0;
+    const orig = c.gh.listQueuedJobs;
+    c.gh.listQueuedJobs = async (t, tok) => (n++, orig(t, tok));
+    return () => n;
+  };
+
+  test("poll interval stretches below 20% remaining", async () => {
+    const c = setup();
+    const count = polls(c);
+    const at = async (remaining: number, rounds: number) => {
+      c.gh.rates.set(key, { remaining, limit: 5000, resetAt: c.now() + 3600_000, seenAt: c.now() });
+      const before = count();
+      for (let i = 0; i < rounds; i++) await c.w.tick();
+      return count() - before;
+    };
+    await c.w.tick(); // learn which credential the target uses
+    expect(await at(4000, 6)).toBe(6); // plenty: every round
+    expect(await at(800, 6)).toBe(3); // < 20%: every 2nd round
+    c.w.webhookReceived();
+    expect(await at(800, 6)).toBe(2); // ...every 3rd with healthy webhooks
+    expect(await at(100, 6)).toBe(0); // < 5% + webhooks: only webhooks deliver
+    c.advance(2 * 3600_000); // webhooks went quiet, still < 5%
+    expect(await at(100, 6)).toBe(2); // every 3rd round
+    c.gh.rates.set(key, { remaining: 100, limit: 5000, resetAt: c.now() - 1, seenAt: c.now() - 3600_000 });
+    const before = count();
+    await c.w.tick();
+    expect(count() - before).toBe(1); // reset passed: back to normal
+    expect(c.w.status().rateLimits).toEqual([{ credentialId: c.target.credentialId, name: "c", remaining: 100, limit: 5000, resetAt: c.now() - 1, blockedUntil: null, exhaustAt: null }]);
+  });
+
+  test("secondary rate limit waits retry-after", async () => {
+    const c = setup();
+    const count = polls(c);
+    await c.w.tick();
+    c.gh.blocked.set(key, c.now() + 30_000);
+    const before = count();
+    await c.w.tick();
+    await c.w.tick();
+    expect(count()).toBe(before); // paused for this credential
+    expect(c.w.status().rateLimits[0]!.blockedUntil).toBe(c.now() + 30_000);
+    c.advance(31_000);
+    await c.w.tick();
+    expect(count()).toBe(before + 1);
+  });
+
+  test("exhaustion is projected from the recent pace", async () => {
+    const c = setup();
+    await c.w.tick();
+    for (const r of [1000, 900, 800]) {
+      c.gh.rates.set(key, { remaining: r, limit: 5000, resetAt: c.now() + 3600_000, seenAt: c.now() });
+      await c.w.tick();
+      c.advance(60_000);
+    }
+    // 100 per minute, 800 left → ~8 more minutes (before the reset)
+    expect(c.w.status().rateLimits[0]!.exhaustAt).toBe(c.now() + 8 * 60_000);
+    c.gh.rates.set(key, { remaining: 800, limit: 5000, resetAt: c.now() + 60_000, seenAt: c.now() });
+    expect(c.w.status().rateLimits[0]!.exhaustAt).toBeNull(); // resets first
+  });
+});
 
 describe("electricity price (#57)", () => {
   const expensive = (c: ReturnType<typeof setup>) => {

@@ -24,6 +24,7 @@ import {
   scanTag,
   renderScan,
   renderScanFor,
+  quotaText,
   loginError,
   renderDebug,
   renderLogLines,
@@ -1343,4 +1344,30 @@ describe("workflow risk UI (#63)", () => {
     expect(H.app.flash).toBe("Workflow scan finished.");
     expect(H.q("[data-scan-findings]")).toBeTruthy(); // opens what was just scanned
   });
+});
+
+describe("credential quota (#68)", () => {
+  test("remaining/limit, reset, back-off and projected exhaustion", () => {
+    const now = Date.parse("2026-12-21T10:00:00Z");
+    expect(quotaText(undefined, now)).toContain("not used yet");
+    expect(quotaText({ remaining: null }, now)).toContain("not used yet");
+    const ok = quotaText({ remaining: 4210, limit: 5000, resetAt: Date.parse("2026-12-21T11:00:00Z"), blockedUntil: null, exhaustAt: null }, now);
+    expect(ok).toBe('<span class="ok">4210 / 5000 left</span> · <span class="dim">resets 11:00 UTC</span>');
+    const low = quotaText({ remaining: 200, limit: 5000, resetAt: null, blockedUntil: Date.parse("2026-12-21T10:05:00Z"), exhaustAt: Date.parse("2026-12-21T10:20:00Z") }, now);
+    expect(low).toContain('<span class="err">200 / 5000 left</span>');
+    expect(low).toContain("rate-limited until 10:05");
+    expect(low).toContain("runs out ~10:20 at this pace");
+    expect(quotaText({ remaining: 800, limit: 5000, blockedUntil: now - 1 }, now)).toBe('<span class="warn">800 / 5000 left</span>');
+    expect(quotaText({ remaining: 3, limit: 0 }, now)).toContain('class="ok"');
+    expect(renderTargets([], [], [{ id: 1, name: "bot", kind: "pat" }], null, "", null, null, null, [{ credentialId: 1, remaining: 10, limit: 60 }])).toContain('data-quota="1"><span class="warn">10 / 60 left');
+  });
+});
+
+test("targets tab keeps the last status when /api/status fails (#68)", async () => {
+  const H = new Harness();
+  H.authed().on("GET /api/targets", []).on("GET /api/credentials", [{ id: 1, name: "bot", kind: "pat" }]).on("GET /api/github-app", { configured: false, suggestedBaseUrl: "x" });
+  await H.app.boot();
+  H.on("GET /api/status", () => ({ status: 500, body: { error: "down" } }));
+  await H.click('[data-tab="targets"]');
+  expect(H.q('[data-quota="1"]').textContent).toContain("not used yet");
 });

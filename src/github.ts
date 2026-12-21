@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { QueuedJob, Target } from "./types.ts";
 
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
@@ -63,8 +64,27 @@ function runInfo(run: WorkflowRun): { branch?: string; event?: string } {
   return { ...(run.head_branch ? { branch: run.head_branch } : {}), ...(run.event ? { event: run.event } : {}) };
 }
 
+/** A short, non-reversible id for a token: rate limits are tracked per credential without keeping tokens (#68). */
+export function rateKey(token: string): string {
+  return createHash("sha256").update(token).digest("hex").slice(0, 12);
+}
+
+/** GitHub's secondary rate limit (or a 429): back off until `retryAt` (#68). */
+export class GitHubRateLimitError extends GitHubError {
+  constructor(
+    message: string,
+    readonly retryAt: number,
+  ) {
+    super(message, 429);
+  }
+}
+
 export class GitHub {
   rate: RateLimit = { remaining: null, limit: null, resetAt: null };
+  /** Latest rate-limit headers per credential (rateKey) and when they were seen (#68). */
+  readonly rates = new Map<string, RateLimit & { seenAt: number }>();
+  /** Credentials in a secondary-rate-limit back-off: rateKey → retry time (#68). */
+  readonly blocked = new Map<string, number>();
   /** Request counters; `notModified` are 304s, which GitHub does not count against the rate limit. */
   stats = { requests: 0, notModified: 0 };
   /** timestamps of billed (non-304) requests in the last hour */
@@ -80,6 +100,9 @@ export class GitHub {
   ) {}
 
   async request<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
+    const key = rateKey(token);
+    const until = this.blocked.get(key);
+    if (until !== undefined && until > this.now()) throw new GitHubRateLimitError(`GitHub rate limit: waiting until ${new Date(until).toISOString()} (retry-after)`, until);
     const get = (init.method ?? "GET") === "GET";
     const cached = get ? this.etags.get(path) : undefined;
     this.stats.requests++;
@@ -101,7 +124,16 @@ export class GitHub {
         limit: Number(res.headers.get("x-ratelimit-limit")),
         resetAt: Number(res.headers.get("x-ratelimit-reset")) * 1000,
       };
+      this.rates.set(key, { ...this.rate, seenAt: this.now() });
     }
+    if (res.status === 429 || (res.status === 403 && (res.headers.has("retry-after") || remaining === "0"))) {
+      // Secondary limit (retry-after) or primary exhausted (wait for reset): stop calling until then.
+      const after = Number(res.headers.get("retry-after"));
+      const retryAt = Number.isFinite(after) && after > 0 ? this.now() + after * 1000 : remaining === "0" && this.rate.resetAt ? this.rate.resetAt : this.now() + 60_000;
+      this.blocked.set(key, retryAt);
+      throw new GitHubRateLimitError(`GitHub rate limit (${res.status}) for ${path}: retry after ${new Date(retryAt).toISOString()}`, retryAt);
+    }
+    this.blocked.delete(key);
     if (res.status !== 304) this.billed.push(this.now());
     if (res.status === 304 && cached) {
       this.stats.notModified++;

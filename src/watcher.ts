@@ -1,7 +1,7 @@
 import type { TokenSource } from "./github-app.ts";
 import type { Alert } from "./alerts.ts";
 import { utcDay, type Store } from "./db.ts";
-import { GitHubAuthError, type GitHub, type RateLimit } from "./github.ts";
+import { GitHubAuthError, rateKey, type GitHub, type RateLimit } from "./github.ts";
 import type { LogBus } from "./logs.ts";
 import { splitSized } from "./runner-spec.ts";
 import { holdReason, type PriceFeed } from "./energy.ts";
@@ -180,6 +180,8 @@ export class Watcher {
         this.attempts.delete(id);
       }
     }
+    this.round++;
+    await this.checkRates();
     this.lastPollAt = this.now();
   }
 
@@ -201,6 +203,8 @@ export class Watcher {
       this.targetErrors.set(target.id, "missing credential or profile");
       return [];
     }
+    this.credKeys.set(target.credentialId, rateKey(token));
+    if (this.rateSkip(rateKey(token))) return [];
     try {
       const jobs = await this.d.gh.listQueuedJobs(target, token);
       this.targetErrors.delete(target.id);
@@ -249,6 +253,78 @@ export class Watcher {
       this.d.logs.publish("orchestrator", `[ghaar] dispatched ${job.repo} › ${job.name}`);
     }
     return backlog;
+  }
+
+  // ---------- GitHub rate limits (#68) ----------
+  /** credential id → rateKey of its token (tokens themselves are never kept) */
+  private credKeys = new Map<number | null, string>();
+  private round = 0;
+  /** per rateKey: (time, remaining) samples for the exhaustion projection, and which alerts are out */
+  private rateSamples = new Map<string, [number, number][]>();
+  private rateAlerted = new Map<string, { low: boolean; blocked: boolean }>();
+
+  /**
+   * Whether to skip polling a credential's targets this round: in a retry-after back-off always; below 5% left only
+   * webhook-backed targets wait (webhooks still deliver their jobs), others poll every 3rd round; below 20% poll every
+   * 2nd round (3rd with healthy webhooks). Back to every round after GitHub's reset.
+   */
+  private rateSkip(key: string): boolean {
+    if ((this.d.gh.blocked.get(key) ?? 0) > this.now()) return true;
+    const r = this.d.gh.rates.get(key);
+    if (!r?.limit || r.remaining === null || (r.resetAt !== null && r.resetAt <= this.now())) return false;
+    const left = r.remaining / r.limit;
+    if (left < 0.05) return this.webhooksHealthy() || this.round % 3 !== 0;
+    if (left < 0.2) return this.round % (this.webhooksHealthy() ? 3 : 2) !== 0;
+    return false;
+  }
+
+  /** Remaining quota per credential with a projection of when it runs out at the current pace. */
+  rateLimits(): { credentialId: number | null; name: string; remaining: number | null; limit: number | null; resetAt: number | null; blockedUntil: number | null; exhaustAt: number | null }[] {
+    const names = new Map(this.d.store.listCredentials().map((c) => [c.id, c.name]));
+    return [...this.credKeys].map(([id, key]) => {
+      const r = this.d.gh.rates.get(key);
+      const s = this.rateSamples.get(key) ?? [];
+      let exhaustAt: number | null = null;
+      if (r?.remaining != null && s.length >= 2) {
+        const [[t0, r0], [t1, r1]] = [s[0]!, s.at(-1)!];
+        const perMs = (r0 - r1) / (t1 - t0);
+        if (perMs > 0) {
+          const at = this.now() + r.remaining / perMs;
+          exhaustAt = r.resetAt !== null && at >= r.resetAt ? null : Math.round(at);
+        }
+      }
+      const blocked = this.d.gh.blocked.get(key) ?? null;
+      return { credentialId: id, name: names.get(id as number) ?? "(unknown)", remaining: r?.remaining ?? null, limit: r?.limit ?? null, resetAt: r?.resetAt ?? null, blockedUntil: blocked !== null && blocked > this.now() ? blocked : null, exhaustAt };
+    });
+  }
+
+  /** One warning (below RATE_ALERT_PCT, or a secondary limit) and one recovery per credential. */
+  private async checkRates(): Promise<void> {
+    const pct = this.d.store.getSettings().rateAlertPct;
+    for (const [id, key] of this.credKeys) {
+      const r = this.d.gh.rates.get(key);
+      if (r?.remaining != null) this.rateSamples.set(key, [...(this.rateSamples.get(key) ?? []), [this.now(), r.remaining] as [number, number]].filter(([t]) => t > this.now() - 10 * 60_000));
+      const st = this.rateAlerted.get(key) ?? { low: false, blocked: false };
+      const name = this.d.store.listCredentials().find((c) => c.id === id)?.name ?? `credential ${id}`;
+      const left = r?.limit && r.remaining !== null ? (r.remaining / r.limit) * 100 : 100;
+      const reset = r?.resetAt ? new Date(r.resetAt).toISOString().slice(11, 16) : "?";
+      if (!st.low && left < pct) {
+        st.low = true;
+        await this.d.alert({ title: "GitHub API quota running low", message: `${name}: ${r!.remaining} of ${r!.limit} requests left (resets ${reset} UTC). GHAAR is polling less often; webhooks keep jobs flowing.`, severity: "warning" });
+      } else if (st.low && left >= Math.min(100, pct * 2)) {
+        st.low = false;
+        await this.d.alert({ title: "GitHub API quota recovered", message: `${name}: ${r!.remaining} of ${r!.limit} requests left.`, severity: "info" });
+      }
+      const blocked = (this.d.gh.blocked.get(key) ?? 0) > this.now();
+      if (!st.blocked && blocked) {
+        st.blocked = true;
+        await this.d.alert({ title: "GitHub secondary rate limit", message: `${name}: GitHub asked GHAAR to wait until ${new Date(this.d.gh.blocked.get(key)!).toISOString().slice(11, 19)} UTC; polling for it is paused.`, severity: "warning" });
+      } else if (st.blocked && !blocked) {
+        st.blocked = false;
+        await this.d.alert({ title: "GitHub rate limit lifted", message: `${name}: polling again.`, severity: "info" });
+      }
+      this.rateAlerted.set(key, st);
+    }
   }
 
   /** Holds a deferrable job while power is above PRICE_MAX_EUR, up to PRICE_MAX_DELAY_MIN (#57); unknown price ⇒ run. */
@@ -337,6 +413,7 @@ export class Watcher {
       api: { ...this.d.gh.stats, lastHour: this.d.gh.requestsLastHour() },
       webhook: { lastAt: this.webhookAt, count: this.webhookCount, healthy: this.webhooksHealthy() },
       pollSeconds: this.pollSeconds(),
+      rateLimits: this.rateLimits(),
       energy: this.energyStatus(),
     };
   }

@@ -327,7 +327,7 @@ export function renderVerify(name: string, v: Json | null): string {
       <ul class="wide" style="list-style:none;padding:0;margin:0">${steps}</ul>
       <div class="wide row"><button type="button" data-action="verify-close" class="btn">close</button></div>
     </div>`;
-}export function renderTargets(targets: Json[], profiles: Json[], creds: Json[], editing: Json | null, testResult: string, app: Json | null = null, picker: Json[] | null = null, verify: Json | null = null): string {
+}export function renderTargets(targets: Json[], profiles: Json[], creds: Json[], editing: Json | null, testResult: string, app: Json | null = null, picker: Json[] | null = null, verify: Json | null = null, rates: Json[] = []): string {
   const t = editing ?? {};
   const profName = (id: number) => profiles.find((p) => p.id === id)?.name ?? "?";
   const credName = (id: number | null) => creds.find((c) => c.id === id)?.name ?? null;
@@ -364,13 +364,13 @@ export function renderVerify(name: string, v: Json | null): string {
       ${testResult ? `<span data-test-result class="${testResult.startsWith("✔") ? "ok" : "err"}">${h(testResult)}</span>` : ""}</div>
   </form>`;
   const credRows = creds
-    .map((c) => `<tr><td class="hi">${h(c.name)}</td><td>${c.kind === "app" ? "github app" : "pat"}</td><td class="r"><button data-action="cred-delete" data-id="${c.id}" class="btn bad">delete</button></td></tr>`)
+    .map((c) => `<tr><td class="hi">${h(c.name)}</td><td>${c.kind === "app" ? "github app" : "pat"}</td><td data-quota="${c.id}">${quotaText(rates.find((r: Json) => r.credentialId === c.id))}</td><td class="r"><button data-action="cred-delete" data-id="${c.id}" class="btn bad">delete</button></td></tr>`)
     .join("");
   const verifying = verify && targets.find((x) => x.id === verify.targetId);
   return `<h2>github app</h2>${renderGitHubApp(app)}${renderPicker(picker, profiles)}${verifying ? renderVerify(verifying.name, verify.data) : ""}
     <h2>targets</h2>${table(["target", "profile", "credential", ">active", ">warm", "status", ""], rows, "no targets yet — connect github above, or add one manually")}
     <h2>${t.id ? "edit" : "add manually"}</h2>${form}
-    <h2>saved credentials</h2>${table(["name", "kind", ""], credRows, "none")}`;
+    <h2>saved credentials</h2>${table(["name", "kind", "github api quota", ""], credRows, "none")}`;
 }
 
 const STATUS_CLASS: Record<string, string> = { succeeded: "ok", failed: "err", timeout: "warn", cancelled: "dim", infra: "warn" };
@@ -430,6 +430,19 @@ export function renderScan(name: string, s: Json | null): string {
     .map((f) => `<tr><td class="${f.severity === "high" ? "err" : f.severity === "medium" ? "warn" : "dim"}">${h(f.severity)}</td><td class="hi">${h(f.repo)} ${h(f.file)}:${f.line}</td><td>${h(f.message)}<div class="dim">fix: ${h(f.fix)}</div></td></tr>`)
     .join("");
   return `<section data-scan-findings><h2>workflow risk · ${h(name)} <span class="dim">· scanned ${new Date(s.at).toLocaleString()}</span> <button data-action="scan-close" class="btn">close</button></h2>${table(["", "where", "finding"], rows, "")}</section>`;
+}
+
+/** "4 210 / 5 000 left · resets 11:00" for a credential, with back-off and projected exhaustion (#68). */
+export function quotaText(r: Json | undefined, now = Date.now()): string {
+  if (!r || r.remaining === null) return '<span class="dim">not used yet</span>';
+  const pct = r.limit ? (r.remaining / r.limit) * 100 : 100;
+  const hhmm = (t: number) => new Date(t).toISOString().slice(11, 16);
+  return [
+    `<span class="${pct < 5 ? "err" : pct < 20 ? "warn" : "ok"}">${r.remaining} / ${r.limit} left</span>`,
+    ...(r.resetAt ? [`<span class="dim">resets ${hhmm(r.resetAt)} UTC</span>`] : []),
+    ...(r.blockedUntil && r.blockedUntil > now ? [`<span class="err">rate-limited until ${hhmm(r.blockedUntil)}</span>`] : []),
+    ...(r.exhaustAt ? [`<span class="warn">runs out ~${hhmm(r.exhaustAt)} at this pace</span>`] : []),
+  ].join(" · ");
 }
 
 /** A warning tag when the post-job cleanup check had to remove something or refused a cache commit (#62). */
@@ -811,11 +824,12 @@ export class App {
       if (tab === "profiles") this.data.profiles = await this.api("GET", "/api/profiles");
       if (tab === "nodes") this.data.nodes = await this.api("GET", "/api/nodes");
       if (tab === "targets") {
-        [this.data.targets, this.data.profiles, this.data.creds, this.data.app] = await Promise.all([
+        [this.data.targets, this.data.profiles, this.data.creds, this.data.app, this.status] = await Promise.all([
           this.api("GET", "/api/targets"),
           this.api("GET", "/api/profiles"),
           this.api("GET", "/api/credentials"),
           this.api("GET", "/api/github-app"),
+          this.api("GET", "/api/status").catch(() => this.status), // credential quotas (#68)
         ]);
       }
       if (tab === "jobs") [this.data.jobs, this.data.usage, this.data.flaky, this.data.slow, this.data.egress] = await Promise.all([this.api("GET", "/api/jobs?limit=200"), this.api("GET", "/api/usage?days=30"), this.api("GET", "/api/flaky"), this.api("GET", "/api/slow-steps"), this.api("GET", "/api/egress").catch(() => null)]);
@@ -835,7 +849,7 @@ export class App {
       dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) + renderDebug(this.status.debug ?? [], this.term, now) : ""),
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
       nodes: () => (this.data.nodes ? renderNodes(this.data.nodes, this.editingNode, this.joinInfo, now) : ""),
-      targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify) + renderScanFor(this.data.targets ?? [], this.scanOpen),
+      targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify, this.status?.watcher?.rateLimits ?? []) + renderScanFor(this.data.targets ?? [], this.scanOpen),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderEgress(this.data.egress ?? null, now) + renderFlaky(this.data.flaky ?? null) + renderSlowSteps(this.data.slow ?? null) + renderUsage(this.data.usage ?? null),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
       settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderConfigIO(this.data.configResult ?? null, this.configText) + renderTokens(this.data.tokens ?? [], this.newToken) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),

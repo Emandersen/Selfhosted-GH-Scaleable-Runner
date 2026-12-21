@@ -60,3 +60,45 @@ describe("alerts (#55)", () => {
     expect(await sendAlert({ discordWebhook: "", slackWebhook: "", ntfyUrl: "" }, h.fn, jobFailed)).toEqual([]);
   });
 });
+
+describe("rate-limit alerts (#68)", () => {
+  test("rate-limit warning and recovery alert once each", async () => {
+    const { Watcher } = await import("../src/watcher.ts");
+    const { GitHub, rateKey } = await import("../src/github.ts");
+    const { LogBus } = await import("../src/logs.ts");
+    const { patTokens, testStore } = await import("./helpers.ts");
+    let now = 1_000_000;
+    const store = testStore();
+    const cred = store.createCredential("ci-bot", "tok");
+    store.createTarget({ kind: "repo", name: "o/r", profileId: 1, credentialId: cred.id, maxConcurrency: 1, minWarm: 0, enabled: true });
+    const gh = new GitHub(async () => new Response("{}"));
+    gh.listQueuedJobs = async () => [];
+    const alerts: { title: string; severity?: string; message: string }[] = [];
+    const w = new Watcher({ store, gh, orch: { draining: false, stopping: false } as never, logs: new LogBus(), alert: async (a) => void alerts.push(a), tokens: patTokens(store), now: () => now });
+    const key = rateKey("tok");
+    const set = (remaining: number) => gh.rates.set(key, { remaining, limit: 5000, resetAt: now + 3600_000, seenAt: now });
+    await w.tick();
+    set(400); // 8% < 10%
+    await w.tick();
+    set(300);
+    await w.tick();
+    set(900); // 18%: not yet recovered (needs 2× the threshold)
+    await w.tick();
+    set(4999);
+    await w.tick();
+    await w.tick();
+    expect(alerts.map((a) => [a.title, a.severity])).toEqual([
+      ["GitHub API quota running low", "warning"],
+      ["GitHub API quota recovered", "info"],
+    ]);
+    expect(alerts[0]!.message).toContain("ci-bot: 400 of 5000 requests left");
+    // secondary limit: one warning, one "lifted"
+    gh.blocked.set(key, now + 30_000);
+    await w.tick();
+    await w.tick();
+    now += 31_000;
+    await w.tick();
+    await w.tick();
+    expect(alerts.slice(2).map((a) => a.title)).toEqual(["GitHub secondary rate limit", "GitHub rate limit lifted"]);
+  });
+});

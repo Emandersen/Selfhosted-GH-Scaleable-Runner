@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { GitHub, GitHubAuthError, GitHubError, isForkRun, latestRunnerAsset, parseGitHubJson } from "../src/github.ts";
+import { GitHub, GitHubAuthError, GitHubRateLimitError, rateKey, GitHubError, isForkRun, latestRunnerAsset, parseGitHubJson } from "../src/github.ts";
 import { buildRunArgs, limitFlags } from "../src/runner-spec.ts";
 import type { Target } from "../src/types.ts";
 import { FakeFetch, jsonRes } from "./helpers.ts";
@@ -391,5 +391,54 @@ describe("sibling limits env (#52)", () => {
     expect(buildRunArgs({ ...spec, limits: { cpus: "2", memory: "4g" } })).toContain("GHAAR_SIBLING_LIMITS=--cpus 2 --memory 4g --memory-swap 4g");
     expect(buildRunArgs(spec).some((a) => a.startsWith("GHAAR_SIBLING_LIMITS"))).toBe(false);
     expect(buildRunArgs({ ...spec, limits: { cpus: "2" }, isolated: true }).some((a) => a.startsWith("GHAAR_SIBLING_LIMITS"))).toBe(false);
+  });
+});
+
+describe("rate limits (#68)", () => {
+  test("rate-limit headers recorded per credential", async () => {
+    let now = 1_000_000;
+    const f = new FakeFetch().on("GET", /\/a$/, (_u, init) => {
+      const tok = (init.headers as Record<string, string>).Authorization;
+      return jsonRes({}, 200, tok === "Bearer app" ? { "x-ratelimit-remaining": "4000", "x-ratelimit-limit": "5000", "x-ratelimit-reset": "2000" } : { "x-ratelimit-remaining": "12", "x-ratelimit-limit": "60", "x-ratelimit-reset": "3000" });
+    });
+    const gh = new GitHub(f.fn, "https://api", () => now);
+    await gh.request("app", "/a");
+    await gh.request("pat", "/a");
+    expect(gh.rates.get(rateKey("app"))).toEqual({ remaining: 4000, limit: 5000, resetAt: 2_000_000, seenAt: now });
+    expect(gh.rates.get(rateKey("pat"))).toMatchObject({ remaining: 12, limit: 60 });
+    expect(rateKey("app")).toMatch(/^[0-9a-f]{12}$/);
+    expect([...gh.rates.keys()].join()).not.toContain("app"); // tokens are never stored
+    expect(gh.rate.remaining).toBe(12); // last seen, for the global backoff
+  });
+
+  test("secondary rate limit (403/429 + retry-after) blocks that credential until then; primary exhaustion until reset", async () => {
+    let now = 1_000_000;
+    let mode = "secondary";
+    const f = new FakeFetch().on("GET", /\/x$/, () =>
+      mode === "secondary"
+        ? jsonRes({ message: "You have exceeded a secondary rate limit" }, 403, { "retry-after": "30" })
+        : mode === "429"
+          ? jsonRes({}, 429)
+          : mode === "exhausted"
+            ? jsonRes({ message: "API rate limit exceeded" }, 403, { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "5000", "x-ratelimit-reset": "1900" })
+            : jsonRes({ ok: 1 }),
+    );
+    const gh = new GitHub(f.fn, "https://api", () => now);
+    const err: any = await gh.request("t", "/x").catch((e) => e);
+    expect(err).toBeInstanceOf(GitHubRateLimitError);
+    expect(err.retryAt).toBe(now + 30_000);
+    const calls = f.calls.length;
+    await expect(gh.request("t", "/x")).rejects.toThrow("waiting until"); // refused locally, no API call
+    expect(f.calls.length).toBe(calls);
+    expect(await gh.request("other", "/x").catch((e) => e.retryAt)).toBe(now + 30_000); // other credentials hit it too, separately
+    now += 31_000;
+    mode = "ok";
+    expect(await gh.request("t", "/x")).toEqual({ ok: 1 }); // back after retry-after
+    expect(gh.blocked.has(rateKey("t"))).toBe(false);
+    mode = "429";
+    expect(((await gh.request("t", "/x").catch((e) => e)) as any).retryAt).toBe(now + 60_000); // no retry-after: a minute
+    now += 61_000;
+    mode = "exhausted";
+    expect(((await gh.request("t", "/x").catch((e) => e)) as any).retryAt).toBe(1_900_000); // until the reset
   });
 });

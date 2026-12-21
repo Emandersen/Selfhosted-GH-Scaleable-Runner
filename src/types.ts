@@ -129,6 +129,8 @@ export interface Settings {
   egressAlertNew: boolean;
   /** Alert when a workflow risk scan finds something new (#63). */
   scanAlertNew: boolean;
+  /** Alert when a credential has less than this % of its GitHub API quota left (#68). */
+  rateAlertPct: number;
   webhookSecret: string;
   /** GitHub App sync adds newly accessible repos as targets automatically (otherwise the user picks). */
   autoAddNewRepos: boolean;

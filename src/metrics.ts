@@ -99,6 +99,8 @@ export class Metrics {
     capacityMax: number;
     jobsByStatus: Record<string, number>;
     github: { requests: number; notModified: number; rateRemaining: number | null };
+    /** Quota per credential (#68). */
+    rateLimits?: { name: string; remaining: number | null; limit: number | null }[];
   }): string {
     const out = [
       "# TYPE ghaar_runners gauge",
@@ -123,6 +125,12 @@ export class Metrics {
       `ghaar_github_requests_total ${g.github.requests}`,
       `ghaar_github_not_modified_total ${g.github.notModified}`,
       ...(g.github.rateRemaining === null ? [] : ["# TYPE ghaar_github_rate_remaining gauge", `ghaar_github_rate_remaining ${g.github.rateRemaining}`]),
+      ...(g.rateLimits ?? [])
+        .filter((r) => r.remaining !== null)
+        .flatMap((r) => {
+          const l = `credential="${r.name.replace(/[\\"\n]/g, "_")}"`;
+          return [`ghaar_github_credential_rate_remaining{${l}} ${r.remaining}`, `ghaar_github_credential_rate_limit{${l}} ${r.limit}`];
+        }),
     ];
     return `${out.join("\n")}\n`;
   }
