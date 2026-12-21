@@ -56,7 +56,7 @@ export interface SyncResult {
 export const APP_PERMISSIONS = {
   administration: "write",
   organization_self_hosted_runners: "write",
-  actions: "read",
+  actions: "write", // re-run a job after an infrastructure failure (#18, #70)
   metadata: "read",
 };
 

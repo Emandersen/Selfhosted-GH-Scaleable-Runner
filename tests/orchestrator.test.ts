@@ -418,6 +418,22 @@ describe("Orchestrator", () => {
     await c.orch.rerunAfterInfraFailure(fake);
     expect(c.logs.recent().at(-1)!.line).toContain("re-run after infrastructure failure failed");
     await c.orch.rerunAfterInfraFailure({ ...fake, targetId: 999 }); // target deleted meanwhile: nothing to do
+  });
+
+  test("re-run 403 (missing Actions: write) alerts once with the fix, not a generic error (#70)", async () => {
+    const c = setup();
+    c.orch.rerunDelayMs = 0;
+    const lost = { name: "ghaar-lost", target: "o/r", targetId: c.target.id } as any;
+    c.fetch.on("GET", /\/actions\/runs\?per_page=10$/, () => jsonRes({ workflow_runs: [{ id: 5 }] }));
+    c.fetch.on("GET", /\/actions\/runs\/5\/jobs/, () => jsonRes({ jobs: [{ id: 70, status: "completed", runner_name: "ghaar-lost" }] }));
+    c.fetch.on("POST", /\/actions\/jobs\/70\/rerun/, () => jsonRes({ message: "Resource not accessible by integration" }, 403));
+    await c.orch.rerunAfterInfraFailure(lost);
+    await c.orch.rerunAfterInfraFailure(lost);
+    const denied = c.alerts.filter((a) => a.title === "Can't re-run jobs after infrastructure failures");
+    expect(denied).toHaveLength(1);
+    expect(denied[0]!.message).toContain("Actions: Read and write");
+    expect(c.logs.recent().some((l) => l.line.includes("re-run after infrastructure failure failed"))).toBe(false);
+    expect(c.logs.recent().filter((l) => l.line.includes("may not re-run jobs"))).toHaveLength(1);
   });  test("metrics: dispatch path, queue wait from created_at, job duration (#22)", async () => {
     const c = setup();
     const metrics = new Metrics(() => c.clock.now);

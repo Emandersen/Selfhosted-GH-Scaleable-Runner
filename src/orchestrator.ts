@@ -6,7 +6,7 @@ import { randomId } from "./crypto.ts";
 import type { Store } from "./db.ts";
 import type { Docker } from "./docker.ts";
 import type { Exec } from "./exec.ts";
-import type { FetchFn, GitHub } from "./github.ts";
+import { GitHubError, type FetchFn, type GitHub } from "./github.ts";
 import { LocalHost, type LineStream, type RunnerHost } from "./host.ts";
 import type { LogBus } from "./logs.ts";
 import { AUTOSCALE_LABEL, type JobStatus, type Profile, type Target } from "./types.ts";
@@ -535,6 +535,8 @@ export class Orchestrator {
 
   /** Seconds between "is the lost job marked failed yet?" checks (GitHub needs a few minutes to notice). */
   rerunDelayMs = 30_000;
+  /** Targets already alerted that their credential may not re-run jobs (once per process, #70). */
+  private rerunDenied = new Set<number>();
 
   /**
    * Re-runs the job a runner was executing when it died of an infrastructure failure, once. GitHub only allows a
@@ -556,6 +558,15 @@ export class Orchestrator {
       }
       this.d.logs.publish("orchestrator", `[ghaar] error: gave up re-running the job of ${r.name} (not completed on GitHub)`);
     } catch (e) {
+      if (e instanceof GitHubError && e.status === 403 && r.targetId !== null) {
+        if (this.rerunDenied.has(r.targetId)) return;
+        this.rerunDenied.add(r.targetId);
+        const fix =
+          "Grant the GitHub App \"Actions: Read and write\" (App settings → Permissions & events), then accept the new permissions on the installation; a PAT needs the repo + workflow scopes";
+        this.d.logs.publish("orchestrator", `[ghaar] error: ${r.target} may not re-run jobs (GitHub 403). ${fix}`);
+        await this.d.alert({ title: "Can't re-run jobs after infrastructure failures", message: `${r.target}: GitHub refused the re-run (403). ${fix}.` });
+        return;
+      }
       this.d.logs.publish("orchestrator", `[ghaar] error: re-run after infrastructure failure failed: ${(e as Error).message}`);
     }
   }
