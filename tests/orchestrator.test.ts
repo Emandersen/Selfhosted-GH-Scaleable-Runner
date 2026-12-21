@@ -333,6 +333,40 @@ describe("Orchestrator", () => {
     expect(lost).toEqual([4242]);
   });
 
+  test("fires onJobReleased with the dispatched job id when an active runner exits after running a (possibly different) job (#69)", async () => {
+    const c = setup();
+    const released: number[] = [];
+    c.orch.onJobReleased((id) => released.push(id));
+    await c.orch.init();
+    const standby = [...c.orch.runners.values()][0]!;
+    // standby exiting on its own: no job id, nothing released
+    c.exec.exit(standby.name, 0);
+    await standby.exited;
+    expect(released).toEqual([]);
+    await until(() => c.orch.counts().standby === 1);
+    await c.orch.dispatch(c.target, 11);
+    const r = [...c.orch.runners.values()].find((x) => x.jobId === 11)!;
+    c.exec.log(r.name, "2024-01-01 Running job: some-other-job");
+    c.exec.exit(r.name, 0);
+    await r.exited;
+    expect(released).toEqual([11]);
+    // never ran a job: that is "lost", not "released"
+    await until(() => c.orch.counts().standby === 1);
+    await c.orch.dispatch(c.target, 12);
+    const dead = [...c.orch.runners.values()].find((x) => x.jobId === 12)!;
+    c.exec.exit(dead.name, 0);
+    await dead.exited;
+    expect(released).toEqual([11]);
+    // manual dispatch without a job id: nothing to release
+    await until(() => c.orch.counts().standby === 1);
+    await c.orch.dispatch(c.target);
+    const manual = [...c.orch.runners.values()].find((x) => x.kind === "active")!;
+    c.exec.log(manual.name, "2024-01-01 Running job: x");
+    c.exec.exit(manual.name, 0);
+    await manual.exited;
+    expect(released).toEqual([11]);
+  });
+
   test("burst runner gets the job id", async () => {
     const c = setup();
     c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });
