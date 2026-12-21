@@ -42,6 +42,7 @@ function exportProfile(p: Profile) {
     maxJobMinutes: p.maxJobMinutes,
     limits: p.limits,
     isolated: p.isolated,
+    nodeLabels: p.nodeLabels,
   };
 }
 
@@ -61,6 +62,8 @@ function exportTarget(store: Store, t: Target) {
     acceptUnlabelled: t.acceptUnlabelled,
     priorityBranches: t.priorityBranches,
     dailyMinutes: t.dailyMinutes,
+    preferNodes: t.preferNodes,
+    avoidNodes: t.avoidNodes,
   };
 }
 

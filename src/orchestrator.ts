@@ -8,6 +8,7 @@ import type { Docker } from "./docker.ts";
 import type { Exec } from "./exec.ts";
 import { GitHubError, type FetchFn, type GitHub } from "./github.ts";
 import { LocalHost, type LineStream, type RunnerHost } from "./host.ts";
+import { schedule, type NodeView, type PlacementRequest } from "./scheduler.ts";
 import type { LogBus } from "./logs.ts";
 import { AUTOSCALE_LABEL, type JobStatus, type Profile, type Target } from "./types.ts";
 
@@ -66,6 +67,8 @@ export interface RunnerState {
 const LOG_TAIL = 500;
 /** × rerunDelayMs: GitHub can take 10+ minutes to fail a job whose runner vanished (seen live, #70). */
 const RERUN_POLLS = 60;
+/** A "why waiting" entry older than this is stale (the job was taken elsewhere or cancelled). */
+const WAITING_TTL_MS = 5 * 60 * 1000;
 const RUNNER_UPDATE_MS = 24 * 3600 * 1000;
 
 export function slug(s: string): string {
@@ -163,14 +166,28 @@ export class Orchestrator {
     return n;
   }
 
-  /**
-   * Where a new runner for these job labels goes: online hosts whose labels satisfy the job and that have a free
-   * slot, most free slots first (the local host wins ties).
-   */
-  placeFor(profile: Profile, aliases: string[], jobLabels: string[] | undefined): PlacedHost | null {
-    const fits = this.hosts().filter((p) => p.online && this.countOn(p.host.id) < p.max && (!jobLabels || profileMatches(profile, jobLabels, aliases, [p.labels])));
-    fits.sort((a, b) => b.max - this.countOn(b.host.id) - (a.max - this.countOn(a.host.id)));
-    return fits[0] ?? null;
+  /** Round-robin cursor so equal nodes share new runners evenly (#16). */
+  private placeCursor = 0;
+  /** Jobs the scheduler could not place, with the reason ("why is my job waiting", #16). */
+  readonly waiting = new Map<number, { target: string; reason: string; at: number }>();
+
+  private placementRequest(profile: Profile, target: Target, jobLabels: string[] | undefined): PlacementRequest {
+    return {
+      fits: (labels) => !jobLabels || profileMatches(profile, jobLabels, target.labelAliases, [labels]),
+      requiredNodeLabels: profile.nodeLabels,
+      prefer: target.preferNodes,
+      avoid: target.avoidNodes,
+    };
+  }
+
+  private nodeViews(): NodeView[] {
+    return this.hosts().map((p) => ({ id: p.host.id, labels: p.labels, online: p.online, used: this.countOn(p.host.id), max: p.max }));
+  }
+
+  /** Where a new runner goes (capability filter, affinity, free capacity, round-robin; see scheduler.ts), or why not. */
+  placeFor(profile: Profile, target: Target, jobLabels: string[] | undefined): PlacedHost | { reason: string } {
+    const p = schedule(this.nodeViews(), this.placementRequest(profile, target, jobLabels), this.placeCursor++);
+    return p.node ? this.hostById(p.node.id)! : { reason: p.reason };
   }
 
   // ---------- local host passthroughs ----------
@@ -445,10 +462,16 @@ export class Orchestrator {
     const profile = this.d.store.getProfile(profileId);
     if (this.draining || this.stopping || !profile || !token) return false;
     if (this.activeForTarget(target.id) >= target.maxConcurrency) return false;
-    const fitsLabels = (r: RunnerState) => !jobLabels || profileMatches(profile, jobLabels, target.labelAliases, [this.hostById(r.node)?.labels ?? []]);
-    const standby = [...this.runners.values()].find((r) => r.kind === "standby" && r.ready && !r.lost && r.profileId === profile.id && fitsLabels(r));
-    const place = standby ? this.hostById(standby.node)! : this.placeFor(profile, target.labelAliases, jobLabels);
-    if (!place) return false;
+    const req = this.placementRequest(profile, target, jobLabels);
+    // a standby only counts if its node is one the scheduler could pick for this job (ignoring capacity: it's already there)
+    const allowed = (r: RunnerState) => schedule(this.nodeViews().filter((n) => n.id === r.node).map((n) => ({ ...n, used: 0, max: 1 })), req).node !== null;
+    const standby = [...this.runners.values()].find((r) => r.kind === "standby" && r.ready && !r.lost && r.profileId === profile.id && allowed(r));
+    const place = standby ? this.hostById(standby.node)! : this.placeFor(profile, target, jobLabels);
+    if ("reason" in place) {
+      if (jobId !== undefined) this.waiting.set(jobId, { target: target.name, reason: place.reason, at: this.now() });
+      return false;
+    }
+    if (jobId !== undefined) this.waiting.delete(jobId);
     const claim = (r: RunnerState) => {
       r.kind = "active";
       r.target = target.name;
@@ -648,6 +671,8 @@ export class Orchestrator {
       stopping: this.stopping,
       lastError: this.lastError,
       capacity: this.counts(),
+      nodes: this.nodeViews().map(({ id, online, used, max }) => ({ id, online, used, max })),
+      waiting: [...this.waiting].filter(([, w]) => this.now() - w.at < WAITING_TTL_MS).map(([jobId, w]) => ({ jobId, ...w })),
       runners: [...this.runners.values()].map((r) => ({
         name: r.name,
         kind: r.kind,

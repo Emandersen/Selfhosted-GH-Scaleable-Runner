@@ -14,6 +14,8 @@ export interface Profile {
   limits: ResourceLimits;
   /** No docker socket, no docker wrapper, no shared host caches: for untrusted code (fork PRs). */
   isolated: boolean;
+  /** Labels a node must carry to host this profile's runners, e.g. ["gpu"] (#16). */
+  nodeLabels: string[];
 }
 
 export interface ResourceLimits {
@@ -55,6 +57,10 @@ export interface Target {
   priorityBranches: string[];
   /** Runner-minutes per UTC day (finished jobs); 0 = unlimited. Over quota, jobs stay queued (#36). */
   dailyMinutes: number;
+  /** Node names ("local" = the controller) to prefer while they have room (#16). */
+  preferNodes: string[];
+  /** Node names this target's runners must never use (#16). */
+  avoidNodes: string[];
 }
 
 /** block: never run fork PR jobs (default) · allow: run like any job · profile: run on forkProfileId */

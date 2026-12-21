@@ -64,12 +64,19 @@ describe("helpers", () => {
   });
   test("parseProfileInput", () => {
     expect(parseProfileInput({ name: " p ", labels: "a, self-hosted-autoscale, ,b" })).toEqual({
-      name: "p", image: "", entrypoint: "", extraFlags: "", labels: ["a", "b"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, limits: {}, isolated: false,
+      name: "p", image: "", entrypoint: "", extraFlags: "", labels: ["a", "b"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, limits: {}, isolated: false, nodeLabels: [],
     });
     expect(parseProfileInput({ name: "p", labels: ["x"], autoCommitCache: false, minStandby: "2", maxJobMinutes: 5 })).toMatchObject({ labels: ["x"], autoCommitCache: false, minStandby: 2, maxJobMinutes: 5 });
     expect(() => parseProfileInput({})).toThrow("name is required");
     expect(() => parseProfileInput({ name: "p", maxJobMinutes: 0 })).toThrow("maxJobMinutes");
     expect(() => parseProfileInput({ name: "p", minStandby: 1.5 })).toThrow("minStandby");
+  });
+
+  test("required node labels are validated: no shell, flag or markup smuggling (#16)", () => {
+    expect(parseProfileInput({ name: "p", nodeLabels: "gpu, mem-64g ,gpu" }).nodeLabels).toEqual(["gpu", "mem-64g"]);
+    for (const bad of ["gpu;rm -rf /", "--privileged", "<img src=x>", "a b", "$(id)", "x".repeat(65)]) {
+      expect(() => parseProfileInput({ name: "p", nodeLabels: [bad] })).toThrow("labels may only contain");
+    }
   });
 
   test("resource limits: parsed from form fields or a limits object, validated against host capacity (#13)", () => {

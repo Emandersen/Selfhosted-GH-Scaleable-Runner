@@ -70,6 +70,7 @@
     .meter { display: inline-flex; width: 180px; height: 10px; background: var(--line); }
     .meter i { display: block; height: 100%; }
     .meter .a { background: var(--accent); } .meter .s { background: var(--ok); }
+    .meter.mini { width: 48px; height: 6px; vertical-align: middle; }
     .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0 20px; }
     /* minmax(0, …): a wide table or log line must not stretch the column past the screen. */
     @media (max-width: 900px) { .split { grid-template-columns: minmax(0, 1fr); } .meta { margin-left: 0; } }
@@ -79,7 +80,7 @@
       .btn { min-height: 36px; padding: 6px 12px; }
       .tab { padding: 8px 0; }
       .meta { flex-wrap: wrap; gap: 4px 14px; }
-      .meter { width: 100%; }
+      .meter:not(.mini) { width: 100%; }
       .form { grid-template-columns: minmax(0, 1fr); }
       .logs { height: 22rem; }
       td, th { padding: 6px; }

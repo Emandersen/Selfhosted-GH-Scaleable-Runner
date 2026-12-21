@@ -15,6 +15,7 @@ import {
   renderConfigIO,
   renderTokens,
   renderNodes,
+  capBar,
   renderLogLines,
   renderGitHubApp,
   renderWebhook,
@@ -171,6 +172,18 @@ describe("pure helpers", () => {
     expect(renderDashboard(status({ draining: true, maintenance: { ...mw, phase: "active", autoDrained: false } }), [], null, NOW)).toContain("05:00 UTC</div>");
     expect(renderDashboard(status({ queueWait: { p50: 3, p95: 65, n: 12 } }), [], null, NOW)).toContain("queue wait p50 3s · p95 1m 5s");
     expect(renderDashboard(status({ versions: { ghaar: "0.1.0", runner: null, schema: 8 } }), [], null, NOW)).toContain("ghaar 0.1.0 · runner ? · schema 8");
+  });
+
+  test("why jobs wait, node capacity bars, placement fields (#16)", () => {
+    const w = renderDashboard(status({ waiting: [{ jobId: 7, target: "o/<b>r", reason: "no node has gpu", at: NOW }] }), [], null, NOW);
+    expect(w).toContain("data-waiting");
+    expect(w).toContain("waiting: o/&lt;b&gt;r job 7 · no node has gpu");
+    expect(renderDashboard(status({ waiting: [] }), [], null, NOW)).not.toContain("data-waiting");
+    expect(capBar(1, 4)).toBe('<span class="meter mini"><i class="a" style="width:25%"></i></span> 1/4');
+    expect(capBar(3, 0)).toContain("width:100%");
+    const p = renderProfiles([{ id: 2, name: "cuda", labels: [], nodeLabels: ["gpu", "cuda"], limits: {} }], { id: 2, name: "cuda", labels: [], nodeLabels: ["gpu"], limits: {} });
+    expect(p).toContain('name="nodeLabels" value="gpu"');
+    expect(p).toContain("on gpu + cuda");
   });
 
   test("renderProfiles new and editing", () => {

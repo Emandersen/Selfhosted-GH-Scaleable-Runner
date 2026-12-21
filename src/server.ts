@@ -118,6 +118,13 @@ function list(v: unknown): string[] {
   return [...new Set((Array.isArray(v) ? v : String(v ?? "").split(",")).map((l) => String(l).trim()).filter(Boolean))];
 }
 
+/** A label or node-name list; rejects anything that could smuggle syntax into docker args or HTML. */
+function labelList(v: unknown): string[] {
+  const l = list(v);
+  if (l.some((x) => !/^\w[\w.-]{0,63}$/.test(x))) throw new HttpError(400, "labels may only contain letters, digits, . _ and -");
+  return l;
+}
+
 function intField(v: unknown, name: string, min: number, fallback?: number): number {
   if ((v === undefined || v === null || v === "") && fallback !== undefined) return fallback;
   const n = Number(v);
@@ -190,6 +197,7 @@ export function parseLimits(b: Record<string, unknown>, host: HostCapacity): Res
     maxJobMinutes: intField(b.maxJobMinutes, "maxJobMinutes", 1, 60),
     limits: parseLimits(b, host),
     isolated: b.isolated === true,
+    nodeLabels: labelList(b.nodeLabels),
   };
 }
 
@@ -244,6 +252,8 @@ export function createHandler(d: ServerDeps) {
       acceptUnlabelled: b.acceptUnlabelled === true,
       priorityBranches,
       dailyMinutes: intField(b.dailyMinutes, "dailyMinutes", 0, 0),
+      preferNodes: labelList(b.preferNodes),
+      avoidNodes: labelList(b.avoidNodes),
     };
   }
 
