@@ -64,7 +64,8 @@ export interface RunnerState {
 }
 
 const LOG_TAIL = 500;
-const RERUN_POLLS = 20;
+/** × rerunDelayMs: GitHub can take 10+ minutes to fail a job whose runner vanished (seen live, #70). */
+const RERUN_POLLS = 60;
 const RUNNER_UPDATE_MS = 24 * 3600 * 1000;
 
 export function slug(s: string): string {
