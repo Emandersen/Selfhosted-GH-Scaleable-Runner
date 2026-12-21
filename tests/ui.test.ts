@@ -25,6 +25,7 @@ import {
   renderScan,
   renderScanFor,
   quotaText,
+  gpuText,
   loginError,
   renderDebug,
   renderLogLines,
@@ -1014,7 +1015,7 @@ describe("App", () => {
     expect(H.q("main").innerHTML).toContain("edit node: gpu-box");
     (H.q('[data-form="node"] input[name="maxRunners"]') as unknown as HTMLInputElement).value = "5";
     await H.submit('[data-form="node"]');
-    expect(puts).toEqual([{ labels: "gpu", maxRunners: 5, enabled: true, standby: "" }]);
+    expect(puts).toEqual([{ labels: "gpu", maxRunners: 5, enabled: true, standby: "", gpuLabels: true }]);
     expect(H.app.flash).toBe("Node saved.");
     await H.click('[data-action="node-edit"][data-id="3"]');
     await H.click('[data-action="node-cancel"]');
@@ -1376,4 +1377,14 @@ test("targets tab keeps the last status when /api/status fails (#68)", async () 
   H.on("GET /api/status", () => ({ status: 500, body: { error: "down" } }));
   await H.click('[data-tab="targets"]');
   expect(H.q('[data-quota="1"]').textContent).toContain("not used yet");
+});
+
+test("nodes show detected GPUs; edit form has the gpu-label opt-out (#72)", () => {
+  expect(gpuText(undefined)).toBe("");
+  expect(gpuText([{ vendor: "amd", name: "AMD <GPU>", memBytes: 16 * 1024 ** 3 }, { vendor: "nvidia", name: "T4" }])).toBe(' · <span data-gpus>GPU: AMD &lt;GPU&gt; 16.0 GB, T4</span>');
+  const base = { id: 3, name: "box", labels: [], maxRunners: 2, runners: 0, online: true, enabled: true, inventory: { arch: "x64", cpus: 8, memBytes: 1, diskFreeBytes: 1, gpus: [{ vendor: "amd", name: "RX" }] }, version: null, lastSeenAt: null, standby: {} };
+  const data = { local: { max: 4, labels: ["x64"], runners: 0 }, nodes: [base] };
+  expect(renderNodes(data, null, null, NOW)).toContain("GPU: RX");
+  expect(renderNodes(data, base, null, NOW)).toContain('name="gpuLabels" checked');
+  expect(renderNodes(data, { ...base, gpuLabels: false }, null, NOW)).toContain('name="gpuLabels" >');
 });

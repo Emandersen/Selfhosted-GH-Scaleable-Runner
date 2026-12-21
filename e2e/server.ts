@@ -27,7 +27,8 @@ const app = await startApp({
   stdout: () => {},
 });
 const { joinToken } = app.store.createNode({ name: "e2e-node", labels: ["gpu"], maxRunners: 3 });
-await startAgent(["--join", `http://127.0.0.1:${PORT}`, "--token", joinToken], { env: dirs(), exec: new FakeExec(), fetch: new FakeFetch().fn, stdout: () => {} });
+const agentExec = new FakeExec().on((x) => (x[0] === "nvidia-smi" ? { stdout: "E2E GPU, 1024\n" } : undefined));
+await startAgent(["--join", `http://127.0.0.1:${PORT}`, "--token", joinToken], { env: dirs(), exec: agentExec, fetch: new FakeFetch().fn, stdout: () => {} });
 // Debug mode (#20): a kept failed container whose "shell" is a local sh (docker is faked).
 (app.debug as unknown as { spawn: typeof spawnPty }).spawn = (_cmd, out) => spawnPty(["sh"], out);
 await app.debug.keep("ghaar-e2e-failed", 30, "o/r", "build");

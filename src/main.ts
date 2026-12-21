@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import { detectHostPaths } from "./doctor.ts";
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import pkg from "../package.json" with { type: "json" };
-import { Agent, wsConnect, type Connect } from "./agent.ts";
+import { Agent, checkJoinUrl, pinnedConnect, wsConnect, type Connect } from "./agent.ts";
 import { LocalHost } from "./host.ts";
 import { NodeRegistry, type NodeSocket } from "./nodes.ts";
 import { join } from "node:path";
@@ -114,6 +114,7 @@ export async function startApp(opts: AppOptions) {
   const alert = (a: { title: string; message: string }) => sendAlert(store.getSettings(), fetchFn, a);
   const orchDeps: OrchestratorDeps = { cfg, store, docker, gh, logs, exec, fetch: fetchFn, alert, tokens, metrics };
   const orch = new Orchestrator(orchDeps);
+  await orch.local.detectGpus();
   const debug = new DebugSessions({ docker, dockerBin: cfg.dockerBin, cleanup: orch.local.cleanup.bind(orch.local), log: logs.publish.bind(logs, "orchestrator") });
   orchDeps.debug = debug;
   const egressLog = new EgressLog(join(cfg.dataDir, "egress", "db"));
@@ -218,16 +219,20 @@ export async function startAgent(argv: string[], opts: AppOptions) {
   const url = flag("--join") ?? opts.env.GHAAR_JOIN_URL;
   const secretFile = join(cfg.dataDir, "agent-secret");
   const token = existsSync(secretFile) ? readFileSync(secretFile, "utf8").trim() : (flag("--token") ?? opts.env.GHAAR_JOIN_TOKEN);
-  if (!url || !token) throw new Error("usage: ghaar agent --join <controller url> --token <join token>");
+  if (!url || !token) throw new Error("usage: ghaar agent --join <controller url> --token <join token> [--tls-fingerprint sha256:…] [--insecure]");
+  // The node secret crosses the network: no plain ws:// to a public address unless asked for (#72).
+  checkJoinUrl(url, argv.includes("--insecure") || opts.env.GHAAR_AGENT_INSECURE === "true");
+  const pin = flag("--tls-fingerprint") ?? opts.env.GHAAR_TLS_FINGERPRINT;
   const detected = await detectHostPaths(exec, cfg.dockerBin, opts.containerId ?? hostname(), cfg.dataDir);
   if (!opts.env.HOST_DATA_DIR && detected?.hostDataDir) cfg.hostDataDir = detected.hostDataDir;
   if (!opts.env.HOST_TMP_DIR && detected?.hostTmpDir) cfg.hostTmpDir = detected.hostTmpDir;
   const say = (prefix: string, line: string) => stdout(prefix + line);
   const host = new LocalHost({ cfg, docker: new Docker(exec, cfg.dockerBin), exec, fetch: fetchFn, log: say.bind(null, ""), error: say.bind(null, "[ghaar-agent] error: ") });
   await host.init();
+  await host.detectGpus();
   const agent = new Agent({
     host,
-    connect: opts.connect ?? wsConnect,
+    connect: pin ? pinnedConnect(pin, opts.connect ?? wsConnect) : (opts.connect ?? wsConnect),
     url,
     token,
     version: pkg.version,

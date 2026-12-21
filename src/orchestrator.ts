@@ -10,6 +10,7 @@ import { GitHubError, type FetchFn, type GitHub } from "./github.ts";
 import { CommitRefused, LocalHost, type LineStream, type RunnerHost } from "./host.ts";
 import { schedule, type NodeView, type PlacementRequest } from "./scheduler.ts";
 import { splitSized, sizedLimits, type SizeCaps } from "./runner-spec.ts";
+import { gpuLabels } from "./gpu.ts";
 import { parseSize } from "./shared.ts";
 import { cpus, totalmem } from "node:os";
 import type { DebugSessions } from "./debug.ts";
@@ -157,7 +158,7 @@ export class Orchestrator {
   }
 
   hosts(): PlacedHost[] {
-    return [{ host: this.local, max: this.d.store.getSettings().globalMaxRunners, labels: [this.local.arch], online: !this.diskPaused, cpus: cpus().length, memBytes: totalmem() }, ...this.remotes.values()];
+    return [{ host: this.local, max: this.d.store.getSettings().globalMaxRunners, labels: [this.local.arch, ...gpuLabels(this.local.gpus)], online: !this.diskPaused, cpus: cpus().length, memBytes: totalmem() }, ...this.remotes.values()];
   }
 
   /** Adds or updates a remote host. */

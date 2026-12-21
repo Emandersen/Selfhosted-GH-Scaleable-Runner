@@ -3,6 +3,8 @@
  * controller over one WebSocket, executes the controller's requests on a LocalHost, streams logs and exit codes,
  * and heartbeats. It never holds GitHub credentials: active runners arrive with their JIT config.
  */
+import { isIP } from "node:net";
+import { connect as tlsConnect } from "node:tls";
 import { HEARTBEAT_MS, PROTOCOL_VERSION, type AgentMessage, type AgentOp, type ControllerMessage } from "./agent-protocol.ts";
 import type { ContainerSpec, HostInventory, RunnerHost } from "./host.ts";
 import { shellSplit } from "./shared.ts";
@@ -200,3 +202,72 @@ export const wsConnect: Connect = (url, token, h) => {
   ws.onclose = (ev) => h.close(ev.code, ev.reason);
   return { send: (d) => ws.send(d), close: () => ws.close() };
 };
+
+// ---------- transport hardening (#72) ----------
+
+/** Loopback, RFC 1918 / CGNAT / ULA / link-local addresses and .local/localhost names: fine for plain ws://. */
+export function privateHost(host: string): boolean {
+  const h = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".internal")) return true;
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h)?.slice(1).map(Number);
+  if (v4) {
+    const [a, b] = v4 as [number, number];
+    return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254);
+  }
+  return h === "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:");
+}
+
+/** Refuses an unencrypted join URL to a public address (the node secret would cross the internet in clear). */
+export function checkJoinUrl(url: string, insecure: boolean): void {
+  const u = new URL(url);
+  if ((u.protocol === "http:" || u.protocol === "ws:") && !privateHost(u.hostname) && !insecure) {
+    throw new Error(`refusing ${u.protocol}// to the public address ${u.hostname}: use https (wss) or pass --insecure`);
+  }
+}
+
+/** "sha256:AB:CD…" / "abcd…" → lowercase hex without separators. */
+export function normalizeFingerprint(fp: string): string {
+  return fp.replace(/^sha256:/i, "").replace(/[:\s]/g, "").toLowerCase();
+}
+
+/** The controller's TLS certificate SHA-256 fingerprint (normalized). */
+export function tlsFingerprint(url: string): Promise<string> {
+  const u = new URL(url);
+  return new Promise((resolve, reject) => {
+    const host = u.hostname.replace(/^\[|\]$/g, "");
+    // SNI only for names: TLS forbids an IP address as the server name
+    const s = tlsConnect({ host, port: Number(u.port || 443), ...(isIP(host) ? {} : { servername: host }), rejectUnauthorized: false }, () => {
+      const fp = s.getPeerCertificate().fingerprint256 ?? "";
+      s.end();
+      resolve(normalizeFingerprint(fp));
+    });
+    s.on("error", reject);
+  });
+}
+
+/**
+ * Pins the controller's certificate: before every (re)connect the agent checks the fingerprint and refuses on a
+ * mismatch (close code 4001) without sending its token. Certificate validation itself still applies.
+ */
+export function pinnedConnect(fingerprint: string, inner: Connect = wsConnect, probe: (url: string) => Promise<string> = tlsFingerprint): Connect {
+  const want = normalizeFingerprint(fingerprint);
+  return (url, token, h) => {
+    let conn: ReturnType<Connect> | null = null;
+    let closed = false;
+    probe(url.replace(/^ws/, "http")).then(
+      (got) => {
+        if (closed) return;
+        if (got !== want) return h.close(4001, `controller TLS fingerprint ${got.slice(0, 16)}… does not match the pinned one`);
+        conn = inner(url, token, h);
+      },
+      (e: Error) => h.close(4002, `TLS check failed: ${e.message}`),
+    );
+    return {
+      send: (d) => conn?.send(d),
+      close: () => {
+        closed = true;
+        conn?.close();
+      },
+    };
+  };
+}

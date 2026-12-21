@@ -307,13 +307,13 @@ export function createHandler(d: ServerDeps) {
         "-v /var/run/docker.sock:/var/run/docker.sock",
         "-v /srv/ghaar-agent:/data -e HOST_DATA_DIR=/srv/ghaar-agent",
         "-v /tmp/ghaar:/tmp/ghaar -e HOST_TMP_DIR=/tmp/ghaar",
-        `${d.cfg.agentImage} ghaar agent --join ${origin} --token ${token}`,
+        `${d.cfg.agentImage} ghaar agent --join ${origin} --token ${token}${d.cfg.agentTlsFingerprint ? ` --tls-fingerprint ${d.cfg.agentTlsFingerprint}` : ""}`,
       ].join(" \\\n  ");
     const parse = (b: Record<string, unknown>) => {
       const labels = list(b.labels);
       if (labels.some((l) => !/^[\w.-]+$/.test(l))) throw new HttpError(400, "labels may only contain letters, digits, . _ and -");
       const maxRunners = intField(b.maxRunners, "maxRunners", 1, 2);
-      return { labels, maxRunners, enabled: b.enabled !== false, standby: parseStandby(b.standby, maxRunners) };
+      return { labels, maxRunners, enabled: b.enabled !== false, standby: parseStandby(b.standby, maxRunners), gpuLabels: b.gpuLabels !== false };
     };
     /** `{profile: n}` or "universal=1, cuda=2": known profiles only, whole numbers, within the node's slots (#17). */
     const parseStandby = (v: unknown, maxRunners: number): Record<string, number> => {
@@ -340,7 +340,8 @@ export function createHandler(d: ServerDeps) {
       const runners = orch.status().runners;
       return json({
         local: { max: local.max, labels: local.labels, runners: runners.filter((r) => r.node === "local").length, coldStartSec: orch.coldStartSec("local") },
-        nodes: nodes.status().map((n) => ({ ...n, coldStartSec: orch.coldStartSec(n.name) })),
+        // effective labels: configured + automatic (arch, GPUs, #72)
+        nodes: nodes.status().map((n) => ({ ...n, coldStartSec: orch.coldStartSec(n.name), effectiveLabels: orch.hostById(n.name)?.labels ?? n.labels })),
       });
     }
     if (path === "/api/nodes" && method === "POST") {
