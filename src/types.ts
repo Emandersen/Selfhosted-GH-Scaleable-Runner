@@ -18,6 +18,8 @@ export interface Profile {
   nodeLabels: string[];
   /** Keep a failed job's container this many minutes for a debug shell; 0 = off (#20). */
   debugMinutes: number;
+  /** Most a sized job may ask for on this profile (#53); unset = the machine's size. */
+  sizeCaps: { cpus?: number; memoryGb?: number };
 }
 
 export interface ResourceLimits {
@@ -104,6 +106,8 @@ export interface Settings {
   autoAddNewRepos: boolean;
   /** /badge.svg is public (otherwise it needs a session or ?token=METRICS_TOKEN). */
   publicBadge: boolean;
+  /** `cpu-<n>` / `mem-<n>g` job labels size that job's runner (#53); off = ordinary labels. */
+  sizedLabels: boolean;
   /** `;`-separated UTC windows, e.g. "Sun 03:00-05:00" (#37). */
   maintenanceWindows: string;
   maintenanceLeadMinutes: number;

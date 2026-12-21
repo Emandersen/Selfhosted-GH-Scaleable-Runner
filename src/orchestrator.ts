@@ -9,10 +9,13 @@ import type { Exec } from "./exec.ts";
 import { GitHubError, type FetchFn, type GitHub } from "./github.ts";
 import { LocalHost, type LineStream, type RunnerHost } from "./host.ts";
 import { schedule, type NodeView, type PlacementRequest } from "./scheduler.ts";
+import { splitSized, sizedLimits, type SizeCaps } from "./runner-spec.ts";
+import { parseSize } from "./shared.ts";
+import { cpus, totalmem } from "node:os";
 import type { DebugSessions } from "./debug.ts";
 import { CACHE_HOST } from "./cache-server.ts";
 import type { LogBus } from "./logs.ts";
-import { AUTOSCALE_LABEL, type JobStatus, type Profile, type Target } from "./types.ts";
+import { AUTOSCALE_LABEL, type JobStatus, type Profile, type ResourceLimits, type Target } from "./types.ts";
 
 export interface OrchestratorDeps {
   cfg: Config;
@@ -41,6 +44,9 @@ export interface PlacedHost {
   online: boolean;
   /** Opt-in warm standby on a remote node: profile name → count (#17). Remote nodes default to none. */
   standby?: Record<string, number>;
+  /** Machine size, when known (sized jobs only go where they fit, #53). */
+  cpus?: number;
+  memBytes?: number;
 }
 
 export interface RunnerState {
@@ -133,7 +139,7 @@ export class Orchestrator {
   // ---------- hosts (#15) ----------
   /** Every host, local first. */
   hosts(): PlacedHost[] {
-    return [{ host: this.local, max: this.d.store.getSettings().globalMaxRunners, labels: [this.local.arch], online: true }, ...this.remotes.values()];
+    return [{ host: this.local, max: this.d.store.getSettings().globalMaxRunners, labels: [this.local.arch], online: true, cpus: cpus().length, memBytes: totalmem() }, ...this.remotes.values()];
   }
 
   /** Adds or updates a remote host. */
@@ -182,22 +188,29 @@ export class Orchestrator {
   /** Jobs the scheduler could not place, with the reason ("why is my job waiting", #16). */
   readonly waiting = new Map<number, { target: string; reason: string; at: number }>();
 
-  private placementRequest(profile: Profile, target: Target, jobLabels: string[] | undefined): PlacementRequest {
+  private placementRequest(profile: Profile, target: Target, jobLabels: string[] | undefined, limits?: ResourceLimits): PlacementRequest {
     return {
       fits: (labels) => !jobLabels || profileMatches(profile, jobLabels, target.labelAliases, [labels]),
       requiredNodeLabels: profile.nodeLabels,
       prefer: target.preferNodes,
       avoid: target.avoidNodes,
+      ...(limits ? { need: { cpus: Number(limits.cpus ?? 0), memBytes: parseSize(limits.memory ?? "") ?? 0 } } : {}),
     };
   }
 
+  /** Most a sized job may ask for on a profile: its caps, never more than this machine (#53). */
+  sizeCaps(profile: Profile): SizeCaps {
+    const hostGb = Math.floor(totalmem() / 1024 ** 3);
+    return { cpus: Math.min(profile.sizeCaps.cpus ?? Infinity, cpus().length), memoryGb: Math.min(profile.sizeCaps.memoryGb ?? Infinity, hostGb) };
+  }
+
   private nodeViews(): NodeView[] {
-    return this.hosts().map((p) => ({ id: p.host.id, labels: p.labels, online: p.online, used: this.countOn(p.host.id), max: p.max }));
+    return this.hosts().map((p) => ({ id: p.host.id, labels: p.labels, online: p.online, used: this.countOn(p.host.id), max: p.max, cpus: p.cpus, memBytes: p.memBytes }));
   }
 
   /** Where a new runner goes (capability filter, affinity, free capacity, round-robin; see scheduler.ts), or why not. */
-  placeFor(profile: Profile, target: Target, jobLabels: string[] | undefined): PlacedHost | { reason: string } {
-    const p = schedule(this.nodeViews(), this.placementRequest(profile, target, jobLabels), this.placeCursor++);
+  placeFor(profile: Profile, target: Target, jobLabels: string[] | undefined, limits?: ResourceLimits): PlacedHost | { reason: string } {
+    const p = schedule(this.nodeViews(), this.placementRequest(profile, target, jobLabels, limits), this.placeCursor++);
     return p.node ? this.hostById(p.node.id)! : { reason: p.reason };
   }
 
@@ -427,7 +440,7 @@ export class Orchestrator {
   }
 
   // ---------- spawning ----------
-  async spawn(profile: Profile, kind: "standby" | "active", assign?: { target: Target; jit: string; name: string; jobId?: number }, host: RunnerHost = this.local): Promise<RunnerState> {
+  async spawn(profile: Profile, kind: "standby" | "active", assign?: { target: Target; jit: string; name: string; jobId?: number; limits?: ResourceLimits }, host: RunnerHost = this.local): Promise<RunnerState> {
     const name = assign?.name ?? `ghaar-${randomId()}`;
     const r: RunnerState = {
       name,
@@ -465,7 +478,7 @@ export class Orchestrator {
         cacheTtlDays: this.d.store.getSettings().cacheTtlDays,
         entrypoint: profile.entrypoint,
         extraFlags: profile.extraFlags,
-        limits: profile.limits,
+        limits: assign?.limits ?? profile.limits,
         isolated: profile.isolated,
         ...(assign ? { jit: assign.jit } : {}),
         ...this.cacheEnv(r, profile, host),
@@ -526,11 +539,24 @@ export class Orchestrator {
     const profile = this.d.store.getProfile(profileId);
     if (this.draining || this.stopping || !profile || !token) return false;
     if (this.activeForTarget(target.id) >= target.maxConcurrency) return false;
-    const req = this.placementRequest(profile, target, jobLabels);
+    // cpu-<n> / mem-<n>g labels size this one runner when SIZED_LABELS is on (#53)
+    const { rest, sized } = splitSized(jobLabels ?? [], this.d.store.getSettings().sizedLabels);
+    let limits: ResourceLimits | undefined;
+    if (sized.length) {
+      const r = sizedLimits(sized, profile.limits, this.sizeCaps(profile));
+      if ("error" in r) {
+        if (jobId !== undefined) this.waiting.set(jobId, { target: target.name, reason: r.error, at: this.now() });
+        return false;
+      }
+      limits = r.limits;
+    }
+    jobLabels = jobLabels && rest;
+    const req = this.placementRequest(profile, target, jobLabels, limits);
     // a standby only counts if its node is one the scheduler could pick for this job (ignoring capacity: it's already there)
     const allowed = (r: RunnerState) => schedule(this.nodeViews().filter((n) => n.id === r.node).map((n) => ({ ...n, used: 0, max: 1 })), req).node !== null;
-    const standby = [...this.runners.values()].find((r) => r.kind === "standby" && r.ready && !r.lost && r.profileId === profile.id && allowed(r));
-    const place = standby ? this.hostById(standby.node)! : this.placeFor(profile, target, jobLabels);
+    // a sized job boots its own runner: standbys run with the profile's limits
+    const standby = limits ? undefined : [...this.runners.values()].find((r) => r.kind === "standby" && r.ready && !r.lost && r.profileId === profile.id && allowed(r));
+    const place = standby ? this.hostById(standby.node)! : this.placeFor(profile, target, jobLabels, limits);
     if ("reason" in place) {
       if (jobId !== undefined) this.waiting.set(jobId, { target: target.name, reason: place.reason, at: this.now() });
       return false;
@@ -547,7 +573,7 @@ export class Orchestrator {
     if (standby) claim(standby);
     let jit: string;
     try {
-      jit = await this.d.gh.generateJitConfig(target, token, name, runnerLabels(profile, target.labelAliases, place.labels));
+      jit = await this.d.gh.generateJitConfig(target, token, name, [...runnerLabels(profile, target.labelAliases, place.labels), ...sized]);
     } catch (e) {
       if (standby) {
         standby.kind = "standby";
@@ -559,7 +585,7 @@ export class Orchestrator {
       await place.host.writeJit(name, jit);
       this.d.logs.publish(name, `[ghaar] standby assigned to ${target.name}`);
     } else {
-      await this.spawn(profile, "active", { target, jit, name, jobId }, place.host);
+      await this.spawn(profile, "active", { target, jit, name, jobId, ...(limits ? { limits } : {}) }, place.host);
     }
     this.d.metrics?.dispatched(createdAt, !!standby);
     void this.reconcile();

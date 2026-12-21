@@ -3,6 +3,7 @@ import type { Alert } from "./alerts.ts";
 import { utcDay, type Store } from "./db.ts";
 import { GitHubAuthError, type GitHub, type RateLimit } from "./github.ts";
 import type { LogBus } from "./logs.ts";
+import { splitSized } from "./runner-spec.ts";
 import { profileMatches, type Orchestrator } from "./orchestrator.ts";
 import { AUTOSCALE_LABEL, type Profile, type QueuedJob, type Target } from "./types.ts";
 
@@ -10,9 +11,10 @@ import { AUTOSCALE_LABEL, type Profile, type QueuedJob, type Target } from "./ty
  * Whether a target should run a job: it must request self-hosted-autoscale (unless the target opted
  * into unlabelled jobs) and every requested label must be offered by the profile plus target aliases.
  */
-export function wants(target: Target, profile: Profile, labels: string[], hostLabelSets?: string[][]): boolean {
+export function wants(target: Target, profile: Profile, labels: string[], hostLabelSets?: string[][], sized = false): boolean {
   if (!target.acceptUnlabelled && !labels.some((l) => l.toLowerCase() === AUTOSCALE_LABEL)) return false;
-  return profileMatches(profile, labels, target.labelAliases, hostLabelSets);
+  // cpu-<n> / mem-<n>g size the runner instead of selecting a profile (#53)
+  return profileMatches(profile, splitSized(labels, sized).rest, target.labelAliases, hostLabelSets);
 }
 
 /** Whether a branch matches a glob where `*` matches anything (including `/`). */
@@ -219,7 +221,7 @@ export class Watcher {
         this.d.logs.publish("orchestrator", `[ghaar] blocked fork PR job ${job.repo} › ${job.name} (fork policy: ${target.forkPolicy})`);
         continue;
       }
-      if (!wants(target, profile, job.labels, this.hostLabels())) continue;
+      if (!wants(target, profile, job.labels, this.hostLabels(), this.d.store.getSettings().sizedLabels)) continue;
       if (await this.overQuota(target)) {
         full.add(target.id);
         continue;
@@ -276,7 +278,7 @@ export class Watcher {
     const target = targets.find((t) => t.kind === "repo" && t.name === job.repo) ?? targets.find((t) => t.kind === "org" && t.name === owner);
     const profile = target && this.d.store.getProfile(target.profileId);
     // Label check before the fork lookup so unrelated jobs cost no API call.
-    if (!target || !profile || !wants(target, profile, job.labels, this.hostLabels())) return null;
+    if (!target || !profile || !wants(target, profile, job.labels, this.hostLabels(), this.d.store.getSettings().sizedLabels)) return null;
     if (!jobPriority(target, job) && [...this.backlog].some((id) => !this.dispatched.has(id))) {
       this.d.logs.publish("orchestrator", `[ghaar] ${job.repo} › ${job.name} waits behind higher-priority jobs`);
       return null;

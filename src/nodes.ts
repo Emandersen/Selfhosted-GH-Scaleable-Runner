@@ -259,7 +259,9 @@ export class NodeRegistry {
   }
 
   private place(node: NodeRecord, host: RemoteHost, online: boolean): void {
-    this.d.orch.setRemote({ host, max: node.maxRunners, labels: [host.arch, ...node.labels], online, standby: node.standby });
+    // its machine size, for label-sized jobs (#53); the stored record has the latest inventory
+    const inv = this.d.store.listNodes().find((n) => n.id === node.id)?.inventory;
+    this.d.orch.setRemote({ host, max: node.maxRunners, labels: [host.arch, ...node.labels], online, standby: node.standby, ...(inv ? { cpus: inv.cpus, memBytes: inv.memBytes } : {}) });
   }
 
   close(ws: NodeSocket): void {

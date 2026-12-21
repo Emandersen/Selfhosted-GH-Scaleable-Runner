@@ -101,3 +101,44 @@ export function buildRunArgs(s: RunnerSpec): string[] {
     "/hooks/runner-entrypoint.sh",
   ];
 }
+
+// ---------- label-based sizing (#53) ----------
+const SIZED = /^(?:cpu-(\d{1,3})|mem-(\d{1,4})g)$/i;
+
+/** Most a sized label may ask for on a profile: its own caps, never more than the machine. */
+export interface SizeCaps {
+  cpus: number;
+  memoryGb: number;
+}
+
+/** Splits `cpu-<n>` / `mem-<n>g` off a job's labels when sizing is on; off, nothing is special. */
+export function splitSized(labels: string[], enabled: boolean): { rest: string[]; sized: string[] } {
+  if (!enabled) return { rest: labels, sized: [] };
+  return { rest: labels.filter((l) => !SIZED.test(l)), sized: labels.filter((l) => SIZED.test(l)).map((l) => l.toLowerCase()) };
+}
+
+/** The profile's limits with the sized labels applied, or why the request is refused (over the cap, or ambiguous). */
+export function sizedLimits(sized: string[], base: ResourceLimits, caps: SizeCaps): { limits: ResourceLimits } | { error: string } {
+  const out: ResourceLimits = { ...base };
+  let cpu: number | null = null;
+  let mem: number | null = null;
+  for (const l of sized) {
+    const m = SIZED.exec(l)!;
+    if (m[1]) {
+      if (cpu !== null) return { error: `conflicting cpu labels (${sized.join(", ")})` };
+      cpu = Number(m[1]);
+    } else {
+      if (mem !== null) return { error: `conflicting mem labels (${sized.join(", ")})` };
+      mem = Number(m[2]);
+    }
+  }
+  if (cpu !== null) {
+    if (cpu < 1 || cpu > caps.cpus) return { error: `cpu-${cpu} is above this profile's cap of ${caps.cpus} CPUs` };
+    out.cpus = String(cpu);
+  }
+  if (mem !== null) {
+    if (mem < 1 || mem > caps.memoryGb) return { error: `mem-${mem}g is above this profile's cap of ${caps.memoryGb} GB` };
+    out.memory = `${mem}g`;
+  }
+  return { limits: out };
+}

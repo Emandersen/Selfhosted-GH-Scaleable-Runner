@@ -9,6 +9,7 @@ import { LogBus } from "../src/logs.ts";
 import { NodeRegistry, type NodeSocket } from "../src/nodes.ts";
 import { Orchestrator } from "../src/orchestrator.ts";
 import { createHandler, websocketHandlers } from "../src/server.ts";
+import { schedule, type NodeView, type PlacementRequest } from "../src/scheduler.ts";
 import { DebugSessions, Terminals, type SpawnPty, type TermSocket } from "../src/debug.ts";
 import { Watcher } from "../src/watcher.ts";
 import { FakeExec, FakeFetch, jsonRes, patTokens, seedRunnerDist, testConfig, testStore, until } from "./helpers.ts";
@@ -94,6 +95,9 @@ describe("remote nodes end to end (#15)", () => {
     // capacity grows by the node's slots; it runs no standby by default (#17)
     expect(c.orch.counts().max).toBe(6);
     expect(c.orch.hostLabelSets()).toEqual([["x64"], ["arm64", "gpu"]]);
+    // its machine size reaches the scheduler, for label-sized jobs (#53)
+    expect(c.orch.hostById("gpu-box")!.cpus).toBe(c.nodes.status()[0]!.inventory!.cpus);
+    expect(c.orch.hostById("gpu-box")!.memBytes).toBe(c.nodes.status()[0]!.inventory!.memBytes);
     expect(runOf(n.exec)).toHaveLength(0);
 
     // a job that needs gpu + arm64 can only go to the node
@@ -158,5 +162,26 @@ describe("remote nodes end to end (#15)", () => {
     expect((await fetch(`${c.url}/api/agent/ws`, { headers: { authorization: `Bearer ${joinToken}` } })).status).toBe(426);
     expect((await fetch(`${c.url}/api/agent/ws`, { headers: { upgrade: "websocket", connection: "upgrade", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", authorization: "Bearer ghaarjoin_nope" } })).status).toBe(401);
     expect(c.store.authenticateNode(joinToken)).not.toBeNull();
+  });
+});
+
+describe("sized jobs on nodes (#53)", () => {
+  test("node without free capacity is not picked for a sized job", () => {
+    const req = (cpus: number, gb: number): PlacementRequest => ({ fits: () => true, need: { cpus, memBytes: gb * 1024 ** 3 } });
+    const nodes: NodeView[] = [
+      { id: "local", labels: ["x64"], online: true, used: 0, max: 4, cpus: 4, memBytes: 8 * 1024 ** 3 },
+      { id: "big", labels: ["x64"], online: true, used: 0, max: 2, cpus: 32, memBytes: 128 * 1024 ** 3 },
+      { id: "unknown", labels: ["x64"], online: true, used: 2, max: 2 },
+    ];
+    // too big for the controller → the big node; fits both → spread by free share as usual
+    expect(schedule(nodes, req(16, 64)).node?.id).toBe("big");
+    expect(schedule(nodes, req(2, 4)).node?.id).toBe("local");
+    // the big node full → nowhere, and the reason says why
+    const full = nodes.map((n) => (n.id === "big" ? { ...n, used: 2 } : n));
+    expect(schedule(full, req(16, 64))).toEqual({ node: null, reason: "all 2 matching nodes are full" });
+    expect(schedule(nodes.slice(0, 2), req(64, 0))).toEqual({ node: null, reason: "no node is big enough for 64 CPUs / any GB" });
+    expect(schedule(nodes.slice(0, 2), req(0, 512)).node).toBeNull();
+    // nodes of unknown size are not excluded (old agents)
+    expect(schedule([{ ...nodes[2]!, used: 0 }], req(64, 512)).node?.id).toBe("unknown");
   });
 });
