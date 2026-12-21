@@ -38,6 +38,12 @@ describe("scheduler (#16)", () => {
     expect(pick([node("local", [], 4, 4), node("shared", [])], { ...any, avoid: ["shared"] })).toStartWith("none:");
   });
 
+  test("idle node with no standby is still eligible and gets a cold runner (#17)", () => {
+    // a node with zero runners (no standby, nothing running) is a normal placement target
+    expect(pick([node("local", [], 4, 4), node("idle", ["x64"], 0, 2)], any)).toBe("idle");
+    expect(pick([node("idle", ["gpu"], 0, 1)], { ...any, requiredNodeLabels: ["gpu"] })).toBe("idle");
+  });
+
   test("explains unschedulable jobs", () => {
     expect(explain([node("local", ["x64"])], { ...any, requiredNodeLabels: ["gpu"] })).toBe("no node has gpu");
     expect(explain([node("local", ["x64"])], { fits: () => false })).toBe("no node offers the job's labels");

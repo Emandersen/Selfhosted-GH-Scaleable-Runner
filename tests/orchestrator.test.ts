@@ -813,6 +813,70 @@ describe("remote hosts (#15, #17)", () => {
     expect(await c.orch.dispatch(c.target)).toBe(true); // manual dispatch (no job id): nothing recorded
   });
 
+  test("reconcile keeps standby per node and rebalances on node join/leave (#17)", async () => {
+    const c = setup();
+    const p = c.store.universalProfile();
+    c.store.updateProfile(p.id, { ...p, minStandby: 0 });
+    const cuda = c.store.createProfile({ ...p, name: "cuda", labels: ["cuda"], minStandby: 0, nodeLabels: ["gpu"] });
+    const n = fakeHost("box");
+    const starts = () => n.calls.filter((x) => x.startsWith("start")).length;
+    const onBox = (pid: number) => [...c.orch.runners.values()].filter((r) => r.node === "box" && r.kind === "standby" && r.profileId === pid && !r.cancelled);
+    // join with opt-in standby: 2 universal; cuda is skipped (box lacks the gpu node label)
+    c.orch.setRemote({ host: n.host, max: 3, labels: ["x64"], online: true, standby: { universal: 2, cuda: 1 } });
+    await c.orch.reconcile();
+    expect(onBox(p.id)).toHaveLength(2);
+    expect(onBox(cuda.id)).toHaveLength(0);
+    expect(c.orch.standbyWanted(cuda, c.orch.hostById("box")!)).toBe(0);
+    // setting lowered → idle extras are trimmed on the node
+    c.orch.setRemote({ host: n.host, max: 3, labels: ["x64", "gpu"], online: true, standby: { universal: 1, cuda: 1 } });
+    await c.orch.reconcile();
+    expect(onBox(p.id)).toHaveLength(1);
+    expect(n.calls.some((x) => x.startsWith("rm "))).toBe(true);
+    expect(onBox(cuda.id)).toHaveLength(1); // gpu label now present
+    // node leaves: nothing is spawned for it; it rejoins: its pool is rebuilt
+    c.orch.nodeLost("box");
+    const before = starts();
+    await c.orch.reconcile();
+    expect(starts()).toBe(before);
+    expect(c.orch.standbyWanted(p, { ...c.orch.hostById("box")!, online: false })).toBe(0);
+    c.orch.setRemote({ host: n.host, max: 3, labels: ["x64", "gpu"], online: true, standby: { universal: 1 } });
+    await c.orch.reconcile();
+    expect(onBox(p.id)).toHaveLength(1);
+    // the node's slots cap its standby; spawn failures are reported with the node name
+    n.host.start = async () => {
+      throw new Error("disk full");
+    };
+    c.orch.setRemote({ host: n.host, max: 9, labels: ["x64"], online: true, standby: { universal: 3 } });
+    await c.orch.reconcile();
+    expect(c.orch.lastError).toBe("standby spawn failed for universal on box: disk full");
+  });
+
+  test("cold starts (no standby) record their latency per node; warm ones don't (#17)", async () => {
+    const c = setup();
+    c.store.updateProfile(c.store.universalProfile().id, { ...c.store.universalProfile(), minStandby: 0 });
+    await c.orch.init();
+    expect(c.orch.coldStartSec("local")).toBeNull();
+    for (const [i, ms] of [[1, 4000], [2, 12000], [3, 8000]] as const) {
+      await c.orch.dispatch(c.target, i);
+      const r = [...c.orch.runners.values()].find((x) => x.jobId === i)!;
+      expect(r.cold).toBe(true);
+      c.clock.now += ms;
+      c.exec.log(r.name, "2024-01-01 Running job: build");
+      c.exec.log(r.name, "2024-01-01 Running job: build"); // counted once
+      c.exec.exit(r.name, 0);
+      await r.exited;
+    }
+    expect(c.orch.coldStartSec("local")).toBe(8); // median
+    // a warm standby taking a job is not a cold start
+    await c.orch.manualSpawn(c.store.universalProfile().id);
+    const s = [...c.orch.runners.values()][0]!;
+    expect(s.cold).toBe(false);
+    await c.orch.dispatch(c.target, 9);
+    c.clock.now += 60_000;
+    c.exec.log(s.name, "2024-01-01 Running job: build");
+    expect(c.orch.coldStartSec("local")).toBe(8);
+  });
+
   test("remote node defaults to zero standby and spawns only on dispatch", async () => {
     const c = setup();
     const p = c.store.universalProfile();

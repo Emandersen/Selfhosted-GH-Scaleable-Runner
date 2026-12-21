@@ -259,7 +259,7 @@ export class NodeRegistry {
   }
 
   private place(node: NodeRecord, host: RemoteHost, online: boolean): void {
-    this.d.orch.setRemote({ host, max: node.maxRunners, labels: [host.arch, ...node.labels], online });
+    this.d.orch.setRemote({ host, max: node.maxRunners, labels: [host.arch, ...node.labels], online, standby: node.standby });
   }
 
   close(ws: NodeSocket): void {

@@ -16,6 +16,7 @@ import {
   renderTokens,
   renderNodes,
   capBar,
+  standbyText,
   renderLogLines,
   renderGitHubApp,
   renderWebhook,
@@ -184,6 +185,24 @@ describe("pure helpers", () => {
     const p = renderProfiles([{ id: 2, name: "cuda", labels: [], nodeLabels: ["gpu", "cuda"], limits: {} }], { id: 2, name: "cuda", labels: [], nodeLabels: ["gpu"], limits: {} });
     expect(p).toContain('name="nodeLabels" value="gpu"');
     expect(p).toContain("on gpu + cuda");
+  });
+
+  test("node standby and cold start (#17)", () => {
+    expect(standbyText({})).toContain("on demand");
+    expect(standbyText(undefined)).toContain("on demand");
+    expect(standbyText({ universal: 1, "<x>": 2 })).toBe("universal 1 · &lt;x&gt; 2");
+    const base = { id: 3, name: "box", labels: [], maxRunners: 2, runners: 0, online: true, enabled: true, inventory: null, version: null, lastSeenAt: null };
+    const data = { local: { max: 4, labels: ["x64"], runners: 0, coldStartSec: 7 }, nodes: [{ ...base, standby: { universal: 1 }, coldStartSec: 12 }, { ...base, id: 4, name: "cold", standby: {}, coldStartSec: null }] };
+    const html = renderNodes(data, null, null, NOW);
+    expect(html).toContain("cold start 7s");
+    expect(html).toContain('data-cold-start="box">12s');
+    expect(html).toContain('data-node-standby="box">universal 1');
+    expect(html).toContain('data-node-standby="cold"><span class="dim">on demand');
+    expect(renderNodes({ ...data, local: { ...data.local, coldStartSec: null } }, null, null, NOW)).not.toContain("cold start 7s");
+    // the standby field only appears when editing an existing node, pre-filled
+    expect(renderNodes(data, null, null, NOW)).not.toContain('name="standby"');
+    expect(renderNodes(data, { ...base, standby: { universal: 1, cuda: 2 } }, null, NOW)).toContain('name="standby" value="universal=1, cuda=2"');
+    expect(renderNodes(data, { ...base }, null, NOW)).toContain('name="standby" value=""');
   });
 
   test("renderProfiles new and editing", () => {
@@ -960,7 +979,7 @@ describe("App", () => {
     expect(H.q("main").innerHTML).toContain("edit node: gpu-box");
     (H.q('[data-form="node"] input[name="maxRunners"]') as unknown as HTMLInputElement).value = "5";
     await H.submit('[data-form="node"]');
-    expect(puts).toEqual([{ labels: "gpu", maxRunners: 5, enabled: true }]);
+    expect(puts).toEqual([{ labels: "gpu", maxRunners: 5, enabled: true, standby: "" }]);
     expect(H.app.flash).toBe("Node saved.");
     await H.click('[data-action="node-edit"][data-id="3"]');
     await H.click('[data-action="node-cancel"]');

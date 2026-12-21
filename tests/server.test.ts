@@ -1026,7 +1026,7 @@ describe("/api/nodes (#15)", () => {
     expect((await call("POST", "/api/nodes", { name: "x", labels: "bad label" })).status).toBe(400);
     await c.orch.manualSpawn(c.store.universalProfile().id);
     const list = await call("GET", "/api/nodes");
-    expect(list.body.local).toEqual({ max: 4, labels: ["x64"], runners: 1 });
+    expect(list.body.local).toEqual({ max: 4, labels: ["x64"], runners: 1, coldStartSec: null });
     expect(list.body.nodes[0]).toMatchObject({ name: "gpu-box", online: false, runners: 0 });
     expect(JSON.stringify(list.body)).not.toContain("ghaarjoin_");
     const id = add.body.id;
@@ -1037,6 +1037,24 @@ describe("/api/nodes (#15)", () => {
     expect((await call("POST", "/api/nodes/999/rejoin")).status).toBe(404);
     expect((await call("PUT", `/api/nodes/${id}`, { labels: ["gpu"], maxRunners: 1, enabled: false })).body).toMatchObject({ labels: ["gpu"], maxRunners: 1, enabled: false });
     expect((await call("PUT", "/api/nodes/999", {})).status).toBe(404);
+    // opt-in standby (#17): form string or object; known profiles, whole numbers, within the node's slots
+    expect((await call("PUT", `/api/nodes/${id}`, { labels: [], maxRunners: 3, standby: "universal=2" })).body.standby).toEqual({ universal: 2 });
+    expect((await call("PUT", `/api/nodes/${id}`, { labels: [], maxRunners: 3, standby: { universal: 0 } })).body.standby).toEqual({});
+    expect((await call("PUT", `/api/nodes/${id}`, { labels: [], maxRunners: 3, standby: "" })).body.standby).toEqual({});
+    for (const [standby, msg] of [
+      ["universal=4", "exceeds the node's max runners"],
+      [{ __proto__: 1, constructor: 1 }, "unknown profile"],
+      ["nope=1", 'unknown profile "nope"'],
+      ["universal=-1", "standby for universal"],
+      ["universal=1.5", "standby for universal"],
+      ["universal", "standby for universal"],
+      [{ ["x".repeat(500)]: 1 }, "unknown profile"],
+    ] as const) {
+      const r = await call("PUT", `/api/nodes/${id}`, { labels: [], maxRunners: 3, standby });
+      expect(r.status).toBe(400);
+      expect(r.body.error).toContain(msg);
+      expect(r.body.error.length).toBeLessThan(120); // no echoing of huge input
+    }
     expect((await call("PATCH", `/api/nodes/${id}`, {})).status).toBe(404);
     expect((await call("GET", "/api/nodes/abc")).status).toBe(404);
     expect((await call("DELETE", `/api/nodes/${id}`)).body).toEqual({ ok: true });
