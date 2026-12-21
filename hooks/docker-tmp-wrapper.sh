@@ -43,6 +43,18 @@ map_mount() { # type=bind,source=/tmp,target=/x
 }
 
 args=("$@")
+# LAN actions/cache (#21): the runner worker is patched to hand GitHub's ACTIONS_RESULTS_URL to steps as
+# GHAAR_RESULTS_URL__ (so the runner's own value, the LAN cache, reaches host steps). Job containers can't reach the
+# LAN cache host, so map it back for them: container steps keep using GitHub's cache.
+if [ -n "${GHAAR_RESULTS_URL__+x}" ]; then
+  export ACTIONS_RESULTS_URL="$GHAAR_RESULTS_URL__"
+  for ((k = 0; k < ${#args[@]}; k++)); do
+    case "${args[$k]}" in
+      GHAAR_RESULTS_URL__) args[$k]=ACTIONS_RESULTS_URL ;;
+      GHAAR_RESULTS_URL__=*) args[$k]="ACTIONS_RESULTS_URL=${args[$k]#*=}" ;;
+    esac
+  done
+fi
 out=()
 i=0
 sub=""

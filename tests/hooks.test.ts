@@ -208,6 +208,24 @@ describe("docker-tmp-wrapper.sh", () => {
     return stub.calls()[0]!;
   }
 
+  test("LAN cache (#21): job containers get GitHub's ACTIONS_RESULTS_URL back from the renamed variable", async () => {
+    const d = tempDir();
+    const log = join(d, "env.log");
+    const bin = join(d, "docker-env");
+    writeFileSync(bin, `#!/usr/bin/env bash\nprintf '%s|%s\\n' "\${ACTIONS_RESULTS_URL-unset}" "$*" >> "${log}"\n`);
+    chmodSync(bin, 0o755);
+    const env = { GHAAR_REAL_DOCKER: bin, ACTIONS_RESULTS_URL: "http://tok.ghaar-cache:8080/", GHAAR_RESULTS_URL__: "https://results.github/" };
+    expect((await sh(wr, ["exec", "-i", "-e", "GHAAR_RESULTS_URL__", "-e", "HOME", "ctr", "node", "x.js"], env)).code).toBe(0);
+    expect((await sh(wr, ["create", "-e", "GHAAR_RESULTS_URL__=https://x/", "img"], env)).code).toBe(0);
+    const lines = readFileSync(log, "utf8").trim().split("\n");
+    expect(lines[0]).toBe("https://results.github/|exec -i -e ACTIONS_RESULTS_URL -e HOME ctr node x.js");
+    expect(lines[1]).toStartWith("https://results.github/|create");
+    expect(lines[1]).toContain("-e ACTIONS_RESULTS_URL=https://x/ img");
+    // not patched (LAN cache off): the environment and args pass through untouched
+    expect((await sh(wr, ["exec", "-e", "ACTIONS_RESULTS_URL", "ctr", "true"], { GHAAR_REAL_DOCKER: bin, ACTIONS_RESULTS_URL: "https://gh/" })).code).toBe(0);
+    expect(readFileSync(log, "utf8").trim().split("\n")[2]).toBe("https://gh/|exec -e ACTIONS_RESULTS_URL ctr true");
+  });
+
   test("rewrites -v only before the image; injects parent label", async () => {
     expect(await run(["run", "-v", "/tmp:/x", "img", "cmd", "-v", "/tmp:/y"], { RUNNER_CONTAINER_NAME: "ghaar-a" })).toEqual([
       "run", "--label", "ghaar.parent=ghaar-a", "-v", "/host/t:/x", "img", "cmd", "-v", "/tmp:/y",

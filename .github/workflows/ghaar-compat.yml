@@ -42,3 +42,47 @@ jobs:
       - uses: docker://alpine:3
         with:
           args: echo docker action OK
+
+  # actions/cache save → restore across jobs (#21: served by GHAAR when LOCAL_CACHE_URL is set)
+  cache-save:
+    runs-on: [self-hosted-autoscale]
+    steps:
+      - run: mkdir -p .lan-cache && echo "run-${{ github.run_id }}" > .lan-cache/marker
+      - uses: actions/cache/save@v4
+        with:
+          path: .lan-cache
+          key: ghaar-lan-${{ github.run_id }}
+
+  cache-restore:
+    needs: cache-save
+    runs-on: [self-hosted-autoscale]
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: .lan-cache
+          key: ghaar-lan-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - run: test "$(cat .lan-cache/marker)" = "run-${{ github.run_id }}"
+
+  # inside container: jobs, actions/cache keeps using GitHub's cache service (#21)
+  cache-container-save:
+    runs-on: [self-hosted-autoscale]
+    container: node:22-bookworm-slim
+    steps:
+      - run: mkdir -p .ctr-cache && echo "ctr-${{ github.run_id }}" > .ctr-cache/marker
+      - uses: actions/cache/save@v4
+        with:
+          path: .ctr-cache
+          key: ghaar-ctr-${{ github.run_id }}
+
+  cache-container-restore:
+    needs: cache-container-save
+    runs-on: [self-hosted-autoscale]
+    container: node:22-bookworm-slim
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ctr-cache
+          key: ghaar-ctr-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - run: test "$(cat .ctr-cache/marker)" = "ctr-${{ github.run_id }}"
