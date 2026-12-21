@@ -57,7 +57,7 @@ describe("helpers", () => {
   test("slug / labels / matching", () => {
     expect(slug("My PHP Profile!")).toBe("my-php-profile");
     expect(slug("!!!")).toBe("profile");
-    const p = { id: 1, name: "x", image: "", entrypoint: "", extraFlags: "", labels: ["gpu", "self-hosted"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, isUniversal: false, limits: {}, isolated: false, nodeLabels: [], debugMinutes: 0 };
+    const p = { id: 1, name: "x", image: "", entrypoint: "", extraFlags: "", labels: ["gpu", "self-hosted"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, isUniversal: false, limits: {}, isolated: false, nodeLabels: [], debugMinutes: 0, sizeCaps: {} };
     expect(runnerLabels(p)).toEqual(["self-hosted", "linux", "x64", "self-hosted-autoscale", "gpu"]);
     expect(profileMatches(p, ["self-hosted-autoscale", "GPU"])).toBe(true);
     expect(profileMatches(p, ["self-hosted-autoscale", "arm64"])).toBe(false);
@@ -432,6 +432,45 @@ describe("Orchestrator", () => {
     const iso = c.store.createProfile({ ...p, name: "iso", labels: [], isolated: true, minStandby: 0 });
     await c.orch.dispatch(c.target, 3, iso.id);
     expect([...c.orch.runners.values()].find((r) => r.jobId === 3)!.cacheToken).toBeUndefined();
+  });
+
+  test("sized job bypasses standby with different limits (#53)", async () => {
+    const c = setup();
+    const jit: string[][] = [];
+    c.fetch.on("POST", /generate-jitconfig/, (_u, init) => (jit.push(JSON.parse(init.body as string).labels), jsonRes({ encoded_jit_config: "J" })));
+    await c.orch.init(); // one ready local standby
+    const standby = [...c.orch.runners.values()][0]!;
+    const t = c.store.updateTarget(c.target.id, { ...c.target, maxConcurrency: 8 })!;
+    const sizedJob = ["self-hosted-autoscale", "cpu-1", "mem-1g"];
+    // off: sized labels are ordinary labels → no profile offers them → not placed, standby untouched
+    expect(await c.orch.dispatch(t, 1, undefined, undefined, sizedJob)).toBe(false);
+    expect(c.orch.waiting.get(1)!.reason).toBe("no node offers the job's labels");
+    expect(standby.kind).toBe("standby");
+    // on: a fresh runner with --cpus/--memory, the standby stays warm, GitHub registers the size labels
+    c.store.updateSettings({ sizedLabels: true });
+    expect(await c.orch.dispatch(t, 2, undefined, undefined, sizedJob)).toBe(true);
+    expect(standby.kind).toBe("standby");
+    const sized = [...c.orch.runners.values()].find((r) => r.jobId === 2)!;
+    expect(sized.name).not.toBe(standby.name);
+    const run = c.exec.calls.find((x) => x[1] === "run" && x.includes(sized.name))!.join(" ");
+    expect(run).toContain("--cpus 1 --memory 1g --memory-swap 1g");
+    expect(jit.at(-1)).toEqual(expect.arrayContaining(["self-hosted-autoscale", "cpu-1", "mem-1g"]));
+    expect(c.orch.waiting.has(2)).toBe(false);
+    // an unsized job still takes the warm standby
+    expect(await c.orch.dispatch(t, 3, undefined, undefined, ["self-hosted-autoscale"])).toBe(true);
+    expect(standby.kind).toBe("active");
+    // over the profile cap → refused, with the reason on the dashboard
+    const p = c.store.universalProfile();
+    c.store.updateProfile(p.id, { ...p, sizeCaps: { cpus: 1, memoryGb: 1 } });
+    expect(await c.orch.dispatch(t, 4, undefined, undefined, ["self-hosted-autoscale", "cpu-2"])).toBe(false);
+    expect(c.orch.status().waiting.find((w) => w.jobId === 4)!.reason).toBe("cpu-2 is above this profile's cap of 1 CPUs");
+    // caps never exceed the machine
+    c.store.updateProfile(p.id, { ...p, sizeCaps: { cpus: 100_000, memoryGb: 100_000_000 } });
+    const caps = c.orch.sizeCaps(c.store.universalProfile());
+    expect(caps.cpus).toBeLessThan(100_000);
+    expect(caps.memoryGb).toBeLessThan(100_000_000);
+    // manual dispatch (no labels) is unaffected
+    expect(await c.orch.dispatch(t)).toBe(true);
   });
 
   test("burst runner gets the job id", async () => {

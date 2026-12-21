@@ -72,6 +72,7 @@ export async function startApp(opts: AppOptions) {
     webhookSecret: opts.env.WEBHOOK_SECRET ?? "",
     autoAddNewRepos: opts.env.AUTO_ADD_NEW_REPOS === "true",
     publicBadge: opts.env.PUBLIC_BADGE === "true",
+    sizedLabels: opts.env.SIZED_LABELS === "true",
     maintenanceWindows: opts.env.MAINTENANCE_WINDOWS ?? "",
     hostedPricePerMinute: opts.env.HOSTED_PRICE_PER_MINUTE || "0.008",
     prepullAt: opts.env.PREPULL_AT ?? "",

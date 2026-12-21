@@ -188,6 +188,8 @@ export function renderProfiles(profiles: Json[], editing: Json | null): string {
     ${field("gpus", `<input name="gpus" value="${h(p.limits?.gpus ?? "")}" placeholder="none">`, "all, a count, or device=0,1")}
     ${field("shm size", `<input name="shmSize" value="${h(p.limits?.shmSize ?? "")}" placeholder="docker default (64m)">`)}
     <label class="check"><input type="checkbox" name="autoCommitCache" ${p.autoCommitCache === false ? "" : "checked"}> AUTO_COMMIT_CACHE</label>
+    ${field("max cpu-N", `<input name="maxCpu" type="number" min="1" value="${p.sizeCaps?.cpus ?? ""}" placeholder="machine size">`, "largest cpu-<n> label a job may ask for (SIZED_LABELS)")}
+    ${field("max mem-Ng", `<input name="maxMemoryGb" type="number" min="1" value="${p.sizeCaps?.memoryGb ?? ""}" placeholder="machine size">`, "largest mem-<n>g label a job may ask for (SIZED_LABELS)")}
     ${field("keep failed for (min)", `<input name="debugMinutes" type="number" min="0" max="240" value="${p.debugMinutes ?? 0}">`, "0 = off; a failed job's container stays for a debug shell (admins only, audited)")}
     <label class="check" title="for untrusted code such as fork PRs"><input type="checkbox" name="isolated" ${p.isolated ? "checked" : ""}> isolated (no docker socket or shared caches)</label>
     <div class="wide row"><button class="btn pri">save</button>${p.id ? `<button type="button" data-action="profile-cancel" class="btn">cancel</button>` : ""}</div>

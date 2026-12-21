@@ -21,6 +21,7 @@ import { badgeState, badgeSvg, Metrics } from "./metrics.ts";
 import { summarize, usageCsv } from "./usage.ts";
 import { BASELINE_DAYS, RECENT_DAYS, slowdowns, stepDurations, type WebhookStep } from "./steps.ts";
 import { SETTINGS } from "./settings-schema.ts";
+import { parseSize } from "./shared.ts";
 import { cacheToken, type CacheServer } from "./cache-server.ts";
 import { atLeast, GitHubLogin, parseRoleMap, requiredRole, roleFor, sameSecret, type GitHubIdentity, type Role } from "./auth.ts";
 import { MAX_DEBUG_MINUTES, type DebugSessions, type TermSocket, type Terminals } from "./debug.ts";
@@ -139,6 +140,14 @@ function list(v: unknown): string[] {
   return [...new Set((Array.isArray(v) ? v : String(v ?? "").split(",")).map((l) => String(l).trim()).filter(Boolean))];
 }
 
+/** Caps for label-sized jobs (#53): blank = the machine's size. Accepts form fields or a sizeCaps object. */
+function parseSizeCaps(b: Record<string, unknown>): { cpus?: number; memoryGb?: number } {
+  const src = (b.sizeCaps && typeof b.sizeCaps === "object" ? b.sizeCaps : {}) as Record<string, unknown>;
+  const cpus = intField(b.maxCpu ?? src.cpus, "maxCpu", 1, 0);
+  const memoryGb = intField(b.maxMemoryGb ?? src.memoryGb, "maxMemoryGb", 1, 0);
+  return { ...(cpus ? { cpus } : {}), ...(memoryGb ? { memoryGb } : {}) };
+}
+
 /** A label or node-name list; rejects anything that could smuggle syntax into docker args or HTML. */
 function labelList(v: unknown): string[] {
   const l = list(v);
@@ -163,14 +172,8 @@ export interface HostCapacity {
   memBytes: number;
 }
 
-const SIZE_RE = /^(\d+(?:\.\d+)?)([bkmg]?)$/i;
-const UNIT: Record<string, number> = { "": 1, b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 };
 
-/** Bytes for a docker size string ("512m", "8g"), or null if malformed. */
-export function parseSize(s: string): number | null {
-  const m = SIZE_RE.exec(s.trim());
-  return m ? Number(m[1]) * UNIT[m[2]!.toLowerCase()]! : null;
-}
+export { parseSize } from "./shared.ts";
 
 /** Validates resource limits from a form (flat fields) or API (`limits` object) against the host's capacity. */
 export function parseLimits(b: Record<string, unknown>, host: HostCapacity): ResourceLimits {
@@ -220,6 +223,7 @@ export function parseLimits(b: Record<string, unknown>, host: HostCapacity): Res
     isolated: b.isolated === true,
     nodeLabels: labelList(b.nodeLabels),
     debugMinutes: Math.min(intField(b.debugMinutes, "debugMinutes", 0, 0), MAX_DEBUG_MINUTES),
+    sizeCaps: parseSizeCaps(b),
   };
 }
 

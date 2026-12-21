@@ -66,12 +66,19 @@ describe("helpers", () => {
   });
   test("parseProfileInput", () => {
     expect(parseProfileInput({ name: " p ", labels: "a, self-hosted-autoscale, ,b" })).toEqual({
-      name: "p", image: "", entrypoint: "", extraFlags: "", labels: ["a", "b"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, limits: {}, isolated: false, nodeLabels: [], debugMinutes: 0,
+      name: "p", image: "", entrypoint: "", extraFlags: "", labels: ["a", "b"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, limits: {}, isolated: false, nodeLabels: [], debugMinutes: 0, sizeCaps: {},
     });
     expect(parseProfileInput({ name: "p", labels: ["x"], autoCommitCache: false, minStandby: "2", maxJobMinutes: 5 })).toMatchObject({ labels: ["x"], autoCommitCache: false, minStandby: 2, maxJobMinutes: 5 });
     expect(() => parseProfileInput({})).toThrow("name is required");
     expect(() => parseProfileInput({ name: "p", maxJobMinutes: 0 })).toThrow("maxJobMinutes");
     expect(() => parseProfileInput({ name: "p", minStandby: 1.5 })).toThrow("minStandby");
+  });
+
+  test("size caps for label-sized jobs are positive whole numbers (#53)", () => {
+    expect(parseProfileInput({ name: "p", maxCpu: "8", maxMemoryGb: "32" }).sizeCaps).toEqual({ cpus: 8, memoryGb: 32 });
+    expect(parseProfileInput({ name: "p", sizeCaps: { cpus: 2 } }).sizeCaps).toEqual({ cpus: 2 });
+    expect(parseProfileInput({ name: "p", maxCpu: "", maxMemoryGb: "" }).sizeCaps).toEqual({});
+    for (const bad of [{ maxCpu: "-1" }, { maxCpu: "1.5" }, { maxMemoryGb: "abc" }, { maxMemoryGb: 0 }]) expect(() => parseProfileInput({ name: "p", ...bad })).toThrow("must be an integer");
   });
 
   test("required node labels are validated: no shell, flag or markup smuggling (#16)", () => {

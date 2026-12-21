@@ -73,3 +73,11 @@ export function shellSplit(input: string): string[] {
 export function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
+
+const SIZE_RE = /^(\d+(?:\.\d+)?)([bkmg]?)$/i;
+const UNIT: Record<string, number> = { "": 1, b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 };
+/** Bytes for a docker size string ("512m", "8g"), or null if malformed. */
+export function parseSize(s: string): number | null {
+  const m = SIZE_RE.exec(s.trim());
+  return m ? Number(m[1]) * UNIT[m[2]!.toLowerCase()]! : null;
+}

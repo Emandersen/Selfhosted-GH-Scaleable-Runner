@@ -11,6 +11,9 @@ export interface NodeView {
   /** Runners (active + standby) on it now. */
   used: number;
   max: number;
+  /** Machine size, when known; a sized job (#53) only goes where it fits. */
+  cpus?: number;
+  memBytes?: number;
 }
 
 export interface PlacementRequest {
@@ -22,6 +25,8 @@ export interface PlacementRequest {
   prefer?: string[];
   /** Node ids never to use (target anti-affinity). */
   avoid?: string[];
+  /** A sized runner's request (#53): nodes smaller than this can't take it. */
+  need?: { cpus: number; memBytes: number };
 }
 
 export type Placement = { node: NodeView } | { node: null; reason: string };
@@ -31,7 +36,8 @@ const lower = (xs: string[] | undefined) => (xs ?? []).map((x) => x.toLowerCase(
 /** Node labels lack something the request needs (capability, not capacity). */
 function capable(n: NodeView, req: PlacementRequest): boolean {
   const have = new Set(lower(n.labels));
-  return lower(req.requiredNodeLabels).every((l) => have.has(l)) && req.fits(n.labels) && !lower(req.avoid).includes(n.id.toLowerCase());
+  const big = !req.need || ((n.cpus ?? Infinity) >= req.need.cpus && (n.memBytes ?? Infinity) >= req.need.memBytes);
+  return big && lower(req.requiredNodeLabels).every((l) => have.has(l)) && req.fits(n.labels) && !lower(req.avoid).includes(n.id.toLowerCase());
 }
 
 /**
@@ -53,7 +59,7 @@ export function explain(nodes: NodeView[], req: PlacementRequest): string {
   const need = lower(req.requiredNodeLabels);
   const capableNodes = nodes.filter((n) => capable(n, req));
   if (!capableNodes.length) {
-    const what = need.length ? `has ${need.join(" + ")}` : "offers the job's labels";
+    const what = need.length ? `has ${need.join(" + ")}` : req.need ? `is big enough for ${req.need.cpus || "any"} CPUs / ${Math.round(req.need.memBytes / 1024 ** 3) || "any"} GB` : "offers the job's labels";
     return `no node ${what}${req.avoid?.length ? ` (avoiding ${req.avoid.join(", ")})` : ""}`;
   }
   const online = capableNodes.filter((n) => n.online);

@@ -61,6 +61,7 @@ export const SETTINGS: SettingDef[] = [
   { key: "localCacheUrl", env: "LOCAL_CACHE_URL", type: "string", editable: true, placeholder: "http://127.0.0.1:18080", hint: "serve actions/cache from this controller: the URL runners on this host reach GHAAR at (its published port); blank = GitHub's cache", validate: origin },
   { key: "localCacheMaxGb", env: "LOCAL_CACHE_MAX_GB", type: "int", min: 1, editable: true, hint: "LAN cache size cap; least recently used entries are evicted" },
   { key: "githubRoleMap", env: "GITHUB_ROLE_MAP", type: "string", editable: true, placeholder: "alice=admin, acme/sre=operator, acme=viewer", hint: "who may sign in with GitHub and as what: login, org or org/team = viewer | operator | admin; everyone else is refused", validate: (v) => void parseRoleMap(v) },
+  { key: "sizedLabels", env: "SIZED_LABELS", type: "bool", editable: true, hint: "jobs may size their runner with labels: runs-on: [self-hosted-autoscale, cpu-4, mem-8g] (within each profile's caps)" },
   { key: "publicBadge", env: "PUBLIC_BADGE", type: "bool", editable: true, hint: "serve /badge.svg (busy/total runners) without signing in" },
 
   { key: "minStandbyRunners", env: "MIN_STANDBY_RUNNERS", type: "int", min: 0, editable: false, hint: "warm runners for the universal profile (initial value; then edit the profile)" },
