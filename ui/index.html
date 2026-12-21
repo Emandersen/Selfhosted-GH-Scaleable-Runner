@@ -71,6 +71,10 @@
     .meter i { display: block; height: 100%; }
     .meter .a { background: var(--accent); } .meter .s { background: var(--ok); }
     .meter.mini { width: 48px; height: 6px; vertical-align: middle; }
+    .energy { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 6px 0; }
+    .spark { display: inline-flex; align-items: flex-end; gap: 1px; height: 22px; }
+    .spark i { display: block; width: 6px; background: var(--ok); } .spark i.a { background: var(--accent); }
+    .held { flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--dim); }
     .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0 20px; }
     /* minmax(0, …): a wide table or log line must not stretch the column past the screen. */
     @media (max-width: 900px) { .split { grid-template-columns: minmax(0, 1fr); } .meta { margin-left: 0; } }

@@ -104,6 +104,11 @@ export interface Settings {
   slackWebhook: string;
   /** e.g. "p95 < 60s over 15m"; blank = off (#55). */
   queueWaitSlo: string;
+  /** Electricity-price aware scheduling (#57): bidding zone (blank = off), limit, max delay, ENTSO-E token. */
+  priceZone: string;
+  priceMaxEur: number;
+  priceMaxDelayMin: number;
+  entsoeToken: string;
   webhookSecret: string;
   /** GitHub App sync adds newly accessible repos as targets automatically (otherwise the user picks). */
   autoAddNewRepos: boolean;
