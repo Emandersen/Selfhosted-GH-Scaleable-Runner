@@ -107,6 +107,9 @@ export class DebugSessions {
       await this.teardown(s);
       return null;
     }
+    // Committing a large image can take minutes: the clock starts once the shell is available.
+    s.createdAt = this.now();
+    s.expiresAt = s.createdAt + mins * 60_000;
     this.sessions.set(id, s);
     this.d.log(`[ghaar] debug: kept failed job ${jobName} (${target}) as ${s.container} for ${mins} min`);
     return s;

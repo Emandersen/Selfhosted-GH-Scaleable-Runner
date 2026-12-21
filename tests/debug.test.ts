@@ -22,7 +22,10 @@ const docker = (exec: FakeExec, verb: string) => exec.calls.filter((c) => c[1] =
 describe("debug sessions (#20)", () => {
   test("keep commits the failed runner and starts a sleeping copy with its mounts; expiry tears everything down", async () => {
     const c = setup();
+    c.exec.on((x) => (x[1] === "commit" ? ((c.clock.now += 90_000), { code: 0 }) : undefined)); // slow commit
+    const started = c.clock.now;
     const s = (await c.debug.keep("ghaar-abc", 15, "o/r", "build"))!;
+    expect(s.createdAt).toBe(started + 90_000); // expiry counts from when the shell exists
     expect(s.container).toMatch(/^ghaar-dbg-[a-f0-9]{16}$/);
     expect(docker(c.exec, "commit")[0]).toEqual(["docker", "commit", "ghaar-abc", s.image]);
     const run = docker(c.exec, "run")[0]!;
