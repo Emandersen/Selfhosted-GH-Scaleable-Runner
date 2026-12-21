@@ -4,6 +4,7 @@
  * Settings form and .env.example are all checked against this list.
  */
 import { parseWindows } from "./maintenance.ts";
+import { parseRoleMap } from "./auth.ts";
 
 export type SettingType = "int" | "string" | "secret" | "bool";
 
@@ -59,6 +60,7 @@ export const SETTINGS: SettingDef[] = [
   { key: "prepullAt", env: "PREPULL_AT", type: "string", editable: true, placeholder: "04:00", hint: "UTC time to pull every profile's image daily, so the first job of the day doesn't wait; blank = off", validate: hhmm },
   { key: "localCacheUrl", env: "LOCAL_CACHE_URL", type: "string", editable: true, placeholder: "http://127.0.0.1:18080", hint: "serve actions/cache from this controller: the URL runners on this host reach GHAAR at (its published port); blank = GitHub's cache", validate: origin },
   { key: "localCacheMaxGb", env: "LOCAL_CACHE_MAX_GB", type: "int", min: 1, editable: true, hint: "LAN cache size cap; least recently used entries are evicted" },
+  { key: "githubRoleMap", env: "GITHUB_ROLE_MAP", type: "string", editable: true, placeholder: "alice=admin, acme/sre=operator, acme=viewer", hint: "who may sign in with GitHub and as what: login, org or org/team = viewer | operator | admin; everyone else is refused", validate: (v) => void parseRoleMap(v) },
   { key: "publicBadge", env: "PUBLIC_BADGE", type: "bool", editable: true, hint: "serve /badge.svg (busy/total runners) without signing in" },
 
   { key: "minStandbyRunners", env: "MIN_STANDBY_RUNNERS", type: "int", min: 0, editable: false, hint: "warm runners for the universal profile (initial value; then edit the profile)" },

@@ -123,7 +123,7 @@ describe("server", () => {
 
   test("first-boot setup, login, logout, session cookie flags", async () => {
     const c = setup();
-    expect((await c.j("GET", "/api/auth/state")).body).toEqual({ setupRequired: true, authenticated: false });
+    expect((await c.j("GET", "/api/auth/state")).body).toEqual({ setupRequired: true, authenticated: false, user: null, githubLogin: false });
     expect((await c.j("GET", "/api/status")).status).toBe(401);
     expect((await c.j("POST", "/api/auth/setup", { password: "short" })).status).toBe(400);
     expect((await c.j("POST", "/api/auth/setup", "{bad json")).status).toBe(400);
@@ -133,7 +133,7 @@ describe("server", () => {
     expect(sc).toContain("HttpOnly");
     expect(sc).toContain("SameSite=Lax");
     expect(sc).not.toContain("Secure");
-    expect((await c.j("GET", "/api/auth/state")).body).toEqual({ setupRequired: false, authenticated: true });
+    expect((await c.j("GET", "/api/auth/state")).body).toEqual({ setupRequired: false, authenticated: true, user: { name: "admin", role: "admin" }, githubLogin: false });
     expect((await c.j("POST", "/api/auth/setup", { password: "longenough" })).status).toBe(409);
     expect((await c.j("POST", "/api/auth/logout", {})).body).toEqual({ ok: true });
     expect((await c.j("GET", "/api/status")).status).toBe(401);
@@ -1173,5 +1173,140 @@ describe("LAN actions/cache (#21)", () => {
     for (const bad of ["ftp://x", "not a url", "http://u:p@x", "http://x/path", "http://x?q=1", "http://x#f", "http://ghaar.lan:8080"]) expect(() => store.updateSettings({ localCacheUrl: bad })).toThrow("localCacheUrl must");
     store.updateSettings({ localCacheUrl: "" });
     expect(store.getSettings().localCacheUrl).toBe("");
+  });
+});
+
+describe("users and roles (#24)", () => {
+  function withRoles() {
+    const c = setup();
+    const as = (role: "viewer" | "operator" | "admin", login = `${role}-user`) => {
+      const cookie = `ghaar_session=${c.store.createSession(login, role)}`;
+      return async (method: string, path: string, body?: unknown) => {
+        const r = await c.handle(
+          new Request(`http://localhost${path}`, { method, headers: { cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }),
+          c.server,
+        );
+        return { status: r.status, body: await r.json().catch(() => null) };
+      };
+    };
+    return { c, as };
+  }
+
+  test("role matrix: viewer cannot mutate, operator cannot edit settings", async () => {
+    const { c, as } = withRoles();
+    const viewer = as("viewer");
+    const operator = as("operator");
+    const admin = as("admin", "alice");
+    // everyone can read the dashboard; auth state reports who and what
+    for (const who of [viewer, operator, admin]) expect((await who("GET", "/api/status")).status).toBe(200);
+    expect((await viewer("GET", "/api/auth/state")).body.user).toEqual({ name: "github:viewer-user", role: "viewer" });
+    // viewer: no actions, no settings, no secrets-adjacent reads
+    for (const [m, p, b] of [["POST", "/api/actions/drain", {}], ["PUT", "/api/settings", { pollInterval: 9 }], ["POST", "/api/targets", {}], ["DELETE", "/api/profiles/1", {}]] as const) {
+      const r = await viewer(m, p, b);
+      expect(r.status).toBe(403);
+      expect(r.body.error).toContain("needs the");
+    }
+    for (const p of ["/api/tokens", "/api/audit", "/api/credentials", "/api/config/export"]) expect((await viewer("GET", p)).status).toBe(403);
+    // operator: day-to-day actions yes, configuration no
+    expect((await operator("POST", "/api/actions/drain", {})).status).toBe(200);
+    expect((await operator("POST", "/api/actions/resume", {})).status).toBe(200);
+    expect((await operator("PUT", "/api/settings", { pollInterval: 9 })).body.error).toBe("this needs the admin role (you are operator)");
+    expect((await operator("POST", "/api/tokens", { name: "x" })).status).toBe(403);
+    expect((await operator("PUT", "/api/github-app/oauth-secret", { secret: "x".repeat(40) })).status).toBe(403);
+    // admin (GitHub-signed-in) can configure, and is audited under their login
+    expect((await admin("PUT", "/api/settings", { pollInterval: 9 })).status).toBe(200);
+    expect(c.store.listAudit()[0]).toMatchObject({ actor: "github:alice", action: "PUT /api/settings", status: 200 });
+    // denied attempts are audited too
+    expect(c.store.listAudit().some((a) => a.actor === "github:viewer-user" && a.status === 403)).toBe(true);
+    // logout works for every role
+    expect((await viewer("POST", "/api/auth/logout", {})).status).toBe(200);
+  });
+
+  test("Sign in with GitHub: state-checked callback creates a session with the mapped role; unmapped users refused", async () => {
+    const c = setup();
+    const ids: Record<string, { login: string; orgs: string[]; teams: string[] }> = {
+      carol: { login: "carol", orgs: ["acme"], teams: ["acme/sre"] },
+      mallory: { login: "mallory", orgs: ["evil"], teams: [] },
+    };
+    const calls: string[] = [];
+    const handle = createHandler({
+      ...(c as any).deps,
+      cfg: c.cfg, store: c.store, orch: c.orch, watcher: c.watcher, gh: new GitHub(c.fetch.fn, "https://api"), docker: new Docker(c.exec), logs: c.logs, exec: c.exec, fetch: c.fetch.fn, tokens: c.tokens, app: c.app,
+      indexHtml: "", appJs: "", detected: null,
+      githubLogin: {
+        authorizeUrl: (id: string, state: string, cb: string) => `https://gh/login/oauth/authorize?client_id=${id}&state=${state}&redirect_uri=${encodeURIComponent(cb)}`,
+        identify: async (code: string, _id: string, secret: string, cb: string) => {
+          calls.push(`${code} ${secret} ${cb}`);
+          if (!ids[code]) throw new Error("GitHub sign-in failed: bad_verification_code");
+          return ids[code]!;
+        },
+      } as any,
+    });
+    const get = (path: string, cookie = "", headers: Record<string, string> = {}) => handle(new Request(`http://ghaar.lan:8080${path}`, { headers: { ...(cookie ? { cookie } : {}), ...headers } }), c.server);
+    // not set up → 404, and the login page doesn't offer it
+    expect((await get("/api/auth/github")).status).toBe(404);
+    c.store.setGitHubApp({ id: 1, slug: "s", clientId: "Iv1.abc", pem: "x", htmlUrl: "https://gh/apps/s", clientSecret: "sec" });
+    expect((await (await get("/api/auth/state")).json()).githubLogin).toBe(false); // no role map yet
+    c.store.updateSettings({ githubRoleMap: "acme/sre=operator, alice=admin" });
+    expect((await (await get("/api/auth/state")).json()).githubLogin).toBe(true);
+    // start: state cookie (HttpOnly, scoped) + redirect with the same state and our callback URL
+    const start = await get("/api/auth/github", "", { "x-forwarded-proto": "https", "x-forwarded-host": "ghaar.example" });
+    expect(start.status).toBe(302);
+    const loc = new URL(start.headers.get("location")!);
+    const state = loc.searchParams.get("state")!;
+    expect(state).toMatch(/^[a-f0-9]{32}$/);
+    expect(loc.searchParams.get("redirect_uri")).toBe("https://ghaar.example/api/auth/github/callback");
+    const sc = start.headers.get("set-cookie")!;
+    expect(sc).toContain(`ghaar_oauth=${state}`);
+    expect(sc).toContain("HttpOnly");
+    expect(sc).toContain("Path=/api/auth/github");
+    expect(sc).toContain("Secure");
+    const oauth = `ghaar_oauth=${state}`;
+    // CSRF: missing / wrong state → refused, no session
+    for (const [q, cookie] of [[`?code=carol&state=${state}`, ""], [`?code=carol&state=${"0".repeat(32)}`, oauth], [`?code=carol`, oauth]] as const) {
+      const r = await get(`/api/auth/github/callback${q}`, cookie);
+      expect(r.headers.get("location")).toBe("/#login:error");
+      expect(r.headers.get("set-cookie")).not.toContain("ghaar_session=");
+    }
+    expect(calls).toEqual([]); // never exchanged a code without a matching state
+    // malformed code / GitHub error
+    expect((await get(`/api/auth/github/callback?code=${encodeURIComponent("a b")}&state=${state}`, oauth)).headers.get("location")).toBe("/#login:error");
+    expect((await get(`/api/auth/github/callback?code=nobody&state=${state}`, oauth)).headers.get("location")).toBe("/#login:error");
+    // unmapped user → denied, no session
+    const denied = await get(`/api/auth/github/callback?code=mallory&state=${state}`, oauth);
+    expect(denied.headers.get("location")).toBe("/#login:denied");
+    expect(denied.headers.get("set-cookie")).not.toContain("ghaar_session=");
+    // mapped via team → operator session; the state cookie is cleared
+    const ok = await get(`/api/auth/github/callback?code=carol&state=${state}`, oauth);
+    expect(ok.headers.get("location")).toBe("/");
+    const cookies = ok.headers.getSetCookie();
+    expect(cookies.some((x) => x.startsWith("ghaar_oauth=;") && x.includes("Max-Age=0"))).toBe(true);
+    const session = cookies.find((x) => x.startsWith("ghaar_session="))!.split(";")[0]!;
+    expect(calls.at(-1)).toBe("carol sec http://ghaar.lan:8080/api/auth/github/callback");
+    const st = await (await get("/api/auth/state", session)).json();
+    expect(st.user).toEqual({ name: "github:carol", role: "operator" });
+    // audit: denials and the sign-in
+    const audit = c.store.listAudit();
+    expect(audit.some((a) => a.actor === "github:carol" && a.action === "github sign-in" && a.detail === "role operator")).toBe(true);
+    expect(audit.some((a) => a.action === "github sign-in" && a.status === 403 && a.detail.includes("mallory: no role"))).toBe(true);
+    expect(audit.some((a) => a.detail === "state mismatch")).toBe(true);
+    // the debug terminal is admin-only even for a signed-in operator
+    const term = await handle(new Request("http://ghaar.lan:8080/api/debug/abcd1234/terminal", { headers: { cookie: session, upgrade: "websocket", origin: "http://ghaar.lan:8080" } }), { ...c.server, upgrade: () => true });
+    expect(term.status).toBe(403);
+  });
+
+  test("OAuth client secret for existing apps: admin sets/clears it; validated; never returned", async () => {
+    const c = setup();
+    await c.login();
+    expect((await c.j("PUT", "/api/github-app/oauth-secret", { secret: "x".repeat(40) })).status).toBe(409); // no app
+    c.store.setGitHubApp({ id: 1, slug: "s", clientId: "Iv1.abc", pem: "x", htmlUrl: "https://gh/apps/s" });
+    expect((await c.j("PUT", "/api/github-app/oauth-secret", { secret: "not valid!" })).status).toBe(400);
+    expect((await c.j("PUT", "/api/github-app/oauth-secret", { secret: "a".repeat(40) })).body).toEqual({ ok: true, githubLogin: true });
+    expect(c.store.getGitHubApp()!.clientSecret).toBe("a".repeat(40));
+    expect(JSON.stringify((await c.j("GET", "/api/github-app")).body)).not.toContain("a".repeat(40));
+    expect((await c.j("PUT", "/api/github-app/oauth-secret", {})).body).toEqual({ ok: true, githubLogin: false });
+    expect(c.store.getGitHubApp()!.clientSecret).toBeUndefined();
+    // the setting is redacted in the audit log
+    expect(c.store.listAudit().find((a) => a.action === "PUT /api/github-app/oauth-secret" && a.status === 200)!.detail).not.toContain("a".repeat(40));
   });
 });

@@ -57,13 +57,21 @@ export function renderLogLines(lines: LogEntry[], filter: string | null): string
     .join("");
 }
 
-export function renderAuth(setup: boolean, error = ""): string {
+/** Why a GitHub sign-in bounced back (#24). */
+export function loginError(hash: string): string {
+  if (hash === "#login:denied") return "your GitHub account has no role here: ask an admin to add it to GITHUB_ROLE_MAP";
+  if (hash === "#login:error") return "GitHub sign-in failed; try again";
+  return "";
+}
+
+export function renderAuth(setup: boolean, error = "", github = false): string {
   return `<form data-form="${setup ? "setup" : "login"}" class="auth">
       <div class="brand">GHAAR</div>
       <p class="note">${setup ? "first boot — choose an admin password (min 8 chars)" : "github automatic actions runner"}</p>
       <div class="form" style="padding:0;border:0">${field("password", `<input name="password" type="password" required minlength="${setup ? 8 : 1}" autofocus>`)}</div>
       ${error ? `<p class="err" data-error>${h(error)}</p>` : ""}
       <button class="btn pri">${setup ? "save & continue" : "sign in"}</button>
+      ${github && !setup ? '<a class="btn" href="/api/auth/github" data-github-login>sign in with GitHub</a>' : ""}
     </form>`;
 }
 
@@ -218,7 +226,12 @@ export function renderGitHubApp(a: Json | null, now = Date.now()): string {
     </div>
     ${a.error ? `<p class="err">${h(a.error)}</p>` : ""}
     ${table(["installed on", "type", "access"], rows, "not installed anywhere yet — use “install”")}
-    ${renderWebhook(a, now)}`;
+    ${renderWebhook(a, now)}
+    <form data-form="oauth-secret" class="form" data-oauth>
+      <div class="wide"><span class="hi">sign in with github</span> <span class="dim">— team members log in with their GitHub account; GITHUB_ROLE_MAP (Settings) decides their role. ${a.oauthSecretSet ? '<span class="ok">client secret set</span>' : "needs the app's client secret"}</span></div>
+      ${field("client secret", `<input name="secret" type="text" class="secret" autocomplete="off" spellcheck="false" placeholder="${a.oauthSecretSet ? "set — paste a new one to replace" : "from the app's settings → generate a new client secret"}">`, `<a href="${h(a.settingsUrl ?? a.htmlUrl)}" target="_blank" rel="noopener">app settings ↗</a>`)}
+      <div class="wide row"><button class="btn pri">save</button>${a.oauthSecretSet ? '<button type="button" data-action="oauth-secret-clear" class="btn bad">turn off</button>' : ""}</div>
+    </form>`;
 }
 
 /** Repo picker: everything the GitHub App can reach, with checkboxes for what GHAAR should serve. */
@@ -569,6 +582,8 @@ export class App {
   editingNode: Json | null = null;
   /** Join command for a node just added or rotated (contains a one-time token; shown once). */
   joinInfo: Json | null = null;
+  /** Who is signed in and as what (#24). */
+  user: { name: string; role: string } | null = null;
   /** Open debug terminal (#20): output is appended in place so typing survives status polls. */
   term: { id: string; ws: WebSocket; out: string; pending: string[] | null } | null = null;
   jobDetail: Json | null = null;
@@ -611,8 +626,9 @@ export class App {
   async boot(): Promise<void> {
     const st = await this.api("GET", "/api/auth/state");
     this.authed = st.authenticated;
+    this.user = st.user ?? null;
     if (!st.authenticated) {
-      this.root.innerHTML = renderAuth(st.setupRequired);
+      this.root.innerHTML = renderAuth(st.setupRequired, loginError(this.d.hash ?? ""), st.githubLogin);
       return;
     }
     const fromHash = parseHash(this.d.hash ?? "");
@@ -764,7 +780,8 @@ export class App {
     const active = document.activeElement as HTMLInputElement | null;
     // Avoid clobbering a form the operator is typing into during status polls.
     if (active && active.form && this.root.contains(active)) return;
-    this.root.innerHTML = renderShell(this.tab, views[this.tab](), this.flash, this.status ? renderMeta(this.status) : "", setupIncomplete(this.data.setup ?? null));
+    const meta = `${this.user ? `<span class="dim" data-user>${h(this.user.name)} · ${h(this.user.role)}</span>` : ""}${this.status ? renderMeta(this.status) : ""}`;
+    this.root.innerHTML = renderShell(this.tab, views[this.tab](), this.flash, meta, setupIncomplete(this.data.setup ?? null));
   }
 
   async run(fn: () => Promise<unknown>, success: string): Promise<void> {
@@ -793,6 +810,9 @@ export class App {
       case "filter":
         this.filter = el.dataset.runner || null;
         return this.render();
+      case "oauth-secret-clear":
+        if (!this.d.confirm("Turn off Sign in with GitHub? Signed-in users keep their session until it expires or they log out.")) return;
+        return this.run(() => this.api("PUT", "/api/github-app/oauth-secret", {}), "Sign in with GitHub turned off.");
       case "debug-term":
         return this.openTerm(el.dataset.session!);
       case "debug-term-close":
@@ -1015,6 +1035,10 @@ export class App {
         return this.run(async () => {
           this.joinInfo = await this.api("POST", "/api/nodes", { name: f.name, labels: f.labels, maxRunners: Number(f.maxRunners) });
         }, "");
+      case "oauth-secret":
+        (document.activeElement as HTMLElement | null)?.blur();
+        if (!f.secret) return;
+        return this.run(() => this.api("PUT", "/api/github-app/oauth-secret", { secret: f.secret }), "Sign in with GitHub is set up; add people in GITHUB_ROLE_MAP.");
       case "term": {
         const input = (e.target as HTMLFormElement).querySelector("input") as HTMLInputElement;
         const line = String(f.line ?? "");

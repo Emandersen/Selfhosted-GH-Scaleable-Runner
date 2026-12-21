@@ -114,6 +114,8 @@ export interface Settings {
   /** Origin runners use to reach the LAN actions/cache server; blank = GitHub's cache (#21). */
   localCacheUrl: string;
   localCacheMaxGb: number;
+  /** Sign in with GitHub: `who=role` rules (#24). */
+  githubRoleMap: string;
 }
 
 export interface QueuedJob {
