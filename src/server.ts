@@ -24,6 +24,7 @@ import { SETTINGS } from "./settings-schema.ts";
 import { parseSize } from "./shared.ts";
 import { cacheToken, type CacheServer } from "./cache-server.ts";
 import type { DiskStatus } from "./disk.ts";
+import { generateAllowlist, type EgressLog } from "./egress.ts";
 import { atLeast, GitHubLogin, parseRoleMap, requiredRole, roleFor, sameSecret, type GitHubIdentity, type Role } from "./auth.ts";
 import { MAX_DEBUG_MINUTES, type DebugSessions, type TermSocket, type Terminals } from "./debug.ts";
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
@@ -45,6 +46,8 @@ export interface ServerDeps {
   maintenance?: Maintenance;
   nodes?: NodeRegistry;
   debug?: DebugSessions;
+  /** Egress audit records (#61). */
+  egress?: EgressLog;
   /** Disk-pressure guard (#60), filled in once started. */
   disk?: { guard?: { status(): DiskStatus } };
   /** GitHub OAuth (injectable for tests). */
@@ -227,6 +230,7 @@ export function parseLimits(b: Record<string, unknown>, host: HostCapacity): Res
     nodeLabels: labelList(b.nodeLabels),
     debugMinutes: Math.min(intField(b.debugMinutes, "debugMinutes", 0, 0), MAX_DEBUG_MINUTES),
     sizeCaps: parseSizeCaps(b),
+    egressAudit: b.egressAudit === true,
   };
 }
 
@@ -728,6 +732,11 @@ export function createHandler(d: ServerDeps) {
     }
 
     // ---- jobs ----
+    if (path === "/api/egress" && method === "GET") {
+      const repo = url.searchParams.get("repo") || undefined;
+      const domains = d.egress?.domains(repo) ?? [];
+      return json({ domains, allowlist: generateAllowlist(domains.map((x) => x.domain)) });
+    }
     if (path === "/api/debug" && method === "GET") return json(d.debug?.list() ?? []);
     const dbg = /^\/api\/debug\/([a-f0-9]+)\/release$/.exec(path);
     if (dbg && method === "POST") {

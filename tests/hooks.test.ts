@@ -226,6 +226,17 @@ describe("docker-tmp-wrapper.sh", () => {
     expect(readFileSync(log, "utf8").trim().split("\n")[2]).toBe("https://gh/|exec -e ACTIONS_RESULTS_URL ctr true");
   });
 
+  test("egress audit (#61): siblings resolve via GHAAR unless they set DNS or use the host network", async () => {
+    const env = { GHAAR_SIBLING_DNS: "172.17.0.1" };
+    expect(await run(["run", "img"], env)).toEqual(["run", "--dns", "172.17.0.1", "img"]);
+    expect(await run(["create", "--dns", "8.8.8.8", "img"], env)).toEqual(["create", "--dns", "8.8.8.8", "img"]);
+    expect(await run(["run", "--dns=1.1.1.1", "img"], env)).toEqual(["run", "--dns=1.1.1.1", "img"]);
+    expect(await run(["run", "--network", "host", "img"], env)).toEqual(["run", "--network", "host", "img"]);
+    expect(await run(["run", "--net=host", "img"], env)).toEqual(["run", "--net=host", "img"]);
+    expect(await run(["run", "--network", "mynet", "img"], env)).toEqual(["run", "--dns", "172.17.0.1", "--network", "mynet", "img"]);
+    expect(await run(["run", "img"])).toEqual(["run", "img"]); // not audited
+  });
+
   test("rewrites -v only before the image; injects parent label", async () => {
     expect(await run(["run", "-v", "/tmp:/x", "img", "cmd", "-v", "/tmp:/y"], { RUNNER_CONTAINER_NAME: "ghaar-a" })).toEqual([
       "run", "--label", "ghaar.parent=ghaar-a", "-v", "/host/t:/x", "img", "cmd", "-v", "/tmp:/y",

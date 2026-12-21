@@ -24,6 +24,7 @@ import { CacheServer } from "./cache-server.ts";
 import { SloMonitor, sloSetting } from "./slo.ts";
 import { EnergiDataService, EntsoE, entsoeToken, PriceFeed, refreshPrices } from "./energy.ts";
 import { auditPrune, DiskGuard, dockerDiskOps } from "./disk.ts";
+import { EgressAudit, EgressLog, egressNotice } from "./egress.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -82,6 +83,7 @@ export async function startApp(opts: AppOptions) {
     diskHighPct: Number(opts.env.DISK_HIGH_PCT || 25),
     diskCriticalPct: Number(opts.env.DISK_CRITICAL_PCT || 5),
     diskPruneBuildCache: opts.env.DISK_PRUNE_BUILD_CACHE === "true",
+    egressAlertNew: opts.env.EGRESS_ALERT_NEW === "true",
     webhookSecret: opts.env.WEBHOOK_SECRET ?? "",
     autoAddNewRepos: opts.env.AUTO_ADD_NEW_REPOS === "true",
     publicBadge: opts.env.PUBLIC_BADGE === "true",
@@ -111,6 +113,9 @@ export async function startApp(opts: AppOptions) {
   const orch = new Orchestrator(orchDeps);
   const debug = new DebugSessions({ docker, dockerBin: cfg.dockerBin, cleanup: orch.local.cleanup.bind(orch.local), log: logs.publish.bind(logs, "orchestrator") });
   orchDeps.debug = debug;
+  const egressLog = new EgressLog(join(cfg.dataDir, "egress", "db"));
+  const egress = new EgressAudit({ dir: join(cfg.dataDir, "egress"), hostDir: join(cfg.hostDataDir, "egress"), log: egressLog, owner: orch.egressOwner.bind(orch), siblingOwner: docker.siblingOwner.bind(docker), onNew: egressNotice.bind(null, { logs, alert, settings: store.getSettings.bind(store) }) });
+  orchDeps.egress = egress;
   const cache = new CacheServer({ dir: join(cfg.dataDir, "actions-cache"), settings: store.getSettings.bind(store), scope: orch.cacheScope.bind(orch), log: logs.publish.bind(logs, "orchestrator") });
   const prices = new PriceFeed([new EnergiDataService(fetchFn), new EntsoE(fetchFn, entsoeToken.bind(null, store))]);
   const watcher = new Watcher({ store, gh, orch, logs, alert, tokens, prices });
@@ -128,6 +133,7 @@ export async function startApp(opts: AppOptions) {
     debug,
     cache,
     disk: diskRef,
+    egress: egressLog,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
@@ -152,6 +158,7 @@ export async function startApp(opts: AppOptions) {
   const disk = new DiskGuard({ paths: [cfg.dataDir, cfg.hostTmpDir], ops: dockerDiskOps(docker), settings: store.getSettings.bind(store), inUse: orch.inUseImages.bind(orch), pause: orch.setDiskPaused.bind(orch), alert, log: logs.publish.bind(logs, "orchestrator"), audit: auditPrune.bind(null, store) });
   diskRef.guard = disk;
   const diskTimer = setInterval(disk.tick.bind(disk), 60_000);
+  const egressTimer = setInterval(egress.poll.bind(egress), 3000);
   nodes.start();
   const debugSweep = setInterval(debug.sweep.bind(debug), 30_000);
 
@@ -166,6 +173,7 @@ export async function startApp(opts: AppOptions) {
     clearInterval(sloTimer);
     clearInterval(priceTimer);
     clearInterval(diskTimer);
+    clearInterval(egressTimer);
     if (signalled > 1) {
       logs.publish("orchestrator", "[ghaar] second signal: force-killing all runners");
       await debug.releaseAll();

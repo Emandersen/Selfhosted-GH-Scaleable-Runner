@@ -66,6 +66,7 @@ const COLUMN_MIGRATIONS: [string, string, string][] = [
   ["sessions", "login", "TEXT NOT NULL DEFAULT 'admin'"], // users + roles (#24)
   ["sessions", "role", "TEXT NOT NULL DEFAULT 'admin'"],
   ["profiles", "size_caps", "TEXT NOT NULL DEFAULT '{}'"], // label-based sizing caps (#53)
+  ["profiles", "egress_audit", "INTEGER NOT NULL DEFAULT 0"], // egress audit (#61)
   ["targets", "node_affinity", `TEXT NOT NULL DEFAULT '{"prefer":[],"avoid":[]}'`], // prefer / avoid nodes (#16)
 ];
 
@@ -88,6 +89,7 @@ function toProfile(r: Row): Profile {
     nodeLabels: JSON.parse(r.node_labels),
     debugMinutes: r.debug_minutes,
     sizeCaps: JSON.parse(r.size_caps),
+    egressAudit: !!r.egress_audit,
   };
 }
 
@@ -129,7 +131,7 @@ function toJob(r: Row): JobRecord {
   };
 }
 
-export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits" | "isolated" | "nodeLabels" | "debugMinutes" | "sizeCaps"> & { limits?: ResourceLimits; isolated?: boolean; nodeLabels?: string[]; debugMinutes?: number; sizeCaps?: Profile["sizeCaps"] };
+export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits" | "isolated" | "nodeLabels" | "debugMinutes" | "sizeCaps" | "egressAudit"> & { limits?: ResourceLimits; isolated?: boolean; nodeLabels?: string[]; debugMinutes?: number; sizeCaps?: Profile["sizeCaps"]; egressAudit?: boolean };
 export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches" | "dailyMinutes" | "preferNodes" | "avoidNodes"> & Partial<Pick<Target, "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches" | "dailyMinutes" | "preferNodes" | "avoidNodes">>;
 
 export interface Outcome {
@@ -242,7 +244,7 @@ export class Store {
   constructor(
     path: string,
     private key: Buffer,
-    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap">> & { minStandbyRunners: number; maxJobMinutes: number },
+    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap">> & { minStandbyRunners: number; maxJobMinutes: number },
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
@@ -304,6 +306,7 @@ export class Store {
       diskHighPct: num("diskHighPct", d.diskHighPct ?? 25),
       diskCriticalPct: num("diskCriticalPct", d.diskCriticalPct ?? 5),
       diskPruneBuildCache: (this.getRaw("diskPruneBuildCache") ?? String(d.diskPruneBuildCache ?? false)) === "true",
+      egressAlertNew: (this.getRaw("egressAlertNew") ?? String(d.egressAlertNew ?? false)) === "true",
       webhookSecret: str("webhookSecret", d.webhookSecret),
       autoAddNewRepos: (this.getRaw("autoAddNewRepos") ?? String(d.autoAddNewRepos ?? false)) === "true",
       maintenanceWindows: str("maintenanceWindows", d.maintenanceWindows ?? ""),
@@ -465,18 +468,18 @@ export class Store {
   createProfile(p: ProfileInput): Profile {
     const r = this.db
       .query(
-        "INSERT INTO profiles (name, image, entrypoint, extra_flags, labels, auto_commit_cache, min_standby, max_job_minutes, limits, isolated, node_labels, debug_minutes, size_caps) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO profiles (name, image, entrypoint, extra_flags, labels, auto_commit_cache, min_standby, max_job_minutes, limits, isolated, node_labels, debug_minutes, size_caps, egress_audit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0, JSON.stringify(p.nodeLabels ?? []), p.debugMinutes ?? 0, JSON.stringify(p.sizeCaps ?? {})) as Row;
+      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0, JSON.stringify(p.nodeLabels ?? []), p.debugMinutes ?? 0, JSON.stringify(p.sizeCaps ?? {}), p.egressAudit ? 1 : 0) as Row;
     return toProfile(r);
   }
 
   updateProfile(id: number, p: ProfileInput): Profile | null {
     const r = this.db
       .query(
-        "UPDATE profiles SET name = ?, image = ?, entrypoint = ?, extra_flags = ?, labels = ?, auto_commit_cache = ?, min_standby = ?, max_job_minutes = ?, limits = ?, isolated = ?, node_labels = ?, debug_minutes = ?, size_caps = ? WHERE id = ? RETURNING *",
+        "UPDATE profiles SET name = ?, image = ?, entrypoint = ?, extra_flags = ?, labels = ?, auto_commit_cache = ?, min_standby = ?, max_job_minutes = ?, limits = ?, isolated = ?, node_labels = ?, debug_minutes = ?, size_caps = ?, egress_audit = ? WHERE id = ? RETURNING *",
       )
-      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0, JSON.stringify(p.nodeLabels ?? []), p.debugMinutes ?? 0, JSON.stringify(p.sizeCaps ?? {}), id) as Row | null;
+      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0, JSON.stringify(p.nodeLabels ?? []), p.debugMinutes ?? 0, JSON.stringify(p.sizeCaps ?? {}), p.egressAudit ? 1 : 0, id) as Row | null;
     return r ? toProfile(r) : null;
   }
 

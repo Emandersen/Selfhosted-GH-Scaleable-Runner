@@ -99,6 +99,30 @@ export class Docker {
     await this.ok(["builder", "prune", "-f"]);
   }
 
+  /** The runner (ghaar.parent label) a sibling container with this IP belongs to (#61). */
+  async siblingOwner(ip: string): Promise<string | null> {
+    const ids = await this.ok(["ps", "-q", "--filter", "label=ghaar.parent"]);
+    if (!ids) return null;
+    const out = await this.ok(["inspect", "--format", '{{index .Config.Labels "ghaar.parent"}}{{range .NetworkSettings.Networks}} {{.IPAddress}}{{end}}', ...ids.split("\n")]);
+    for (const line of out.split("\n")) {
+      const [parent, ...ips] = line.split(" ");
+      if (ips.includes(ip)) return parent!;
+    }
+    return null;
+  }
+
+  /** Gateway of the default bridge: where sibling containers reach the egress resolver (#61). */
+  async bridgeGateway(): Promise<string | null> {
+    const r = await this.exec.run([this.bin, "network", "inspect", "bridge", "--format", "{{range .IPAM.Config}}{{.Gateway}}{{end}}"]);
+    return r.code === 0 && /^\d+\.\d+\.\d+\.\d+$/.test(r.stdout.trim()) ? r.stdout.trim() : null;
+  }
+
+  /** Whether a container can resolve a name through `dns` (egress audit pre-flight, #61). */
+  async probeDns(dns: string, image: string): Promise<boolean> {
+    const r = await this.exec.run([this.bin, "run", "--rm", "--dns", dns, "--entrypoint", "timeout", image, "5", "getent", "hosts", "github.com"]);
+    return r.code === 0;
+  }
+
   /** Exited GHAAR runner containers (#60); never anything else. */
   stoppedRunners(): Promise<string[]> {
     return this.ps(["name=^ghaar-", "status=exited"]);

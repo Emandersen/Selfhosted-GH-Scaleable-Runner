@@ -35,6 +35,8 @@ export interface ContainerSpec {
   resultsUrl?: string;
   /** `name:ip` for the runner's /etc/hosts (the LAN cache host name, #21). */
   addHost?: string;
+  /** Egress audit (#61): the runner's own resolv.conf (host path) and the resolver its siblings use. */
+  egress?: { resolvConf: string; siblingDns: string | null };
 }
 
 export interface HostInventory {
@@ -294,6 +296,8 @@ export class LocalHost implements RunnerHost {
           hostDataDir: this.d.cfg.hostDataDir,
           ...(s.resultsUrl ? { env: { ACTIONS_RESULTS_URL: s.resultsUrl } } : {}),
           ...(s.addHost ? { addHosts: [s.addHost] } : {}),
+          ...(s.egress ? { resolvConf: s.egress.resolvConf } : {}),
+          ...(s.egress?.siblingDns ? { env: { ...(s.resultsUrl ? { ACTIONS_RESULTS_URL: s.resultsUrl } : {}), GHAAR_SIBLING_DNS: s.egress.siblingDns } } : {}),
         }),
       );
       return { fromCache };

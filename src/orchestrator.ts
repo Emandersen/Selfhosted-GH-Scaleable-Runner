@@ -13,6 +13,7 @@ import { splitSized, sizedLimits, type SizeCaps } from "./runner-spec.ts";
 import { parseSize } from "./shared.ts";
 import { cpus, totalmem } from "node:os";
 import type { DebugSessions } from "./debug.ts";
+import type { EgressAudit, Owner } from "./egress.ts";
 import { CACHE_HOST } from "./cache-server.ts";
 import type { LogBus } from "./logs.ts";
 import { AUTOSCALE_LABEL, type JobStatus, type Profile, type ResourceLimits, type Target } from "./types.ts";
@@ -30,6 +31,8 @@ export interface OrchestratorDeps {
   metrics?: Metrics;
   /** Debug mode (#20): keeps failed containers when a profile opts in. */
   debug?: DebugSessions;
+  /** Egress audit (#61): resolver addresses for audited runners. */
+  egress?: EgressAudit;
   now?: () => number;
 }
 
@@ -444,6 +447,42 @@ export class Orchestrator {
     return { image: base, fromCache: false };
   }
 
+  // ---------- egress audit (#61) ----------
+  /** The helper container answering DNS for audited runners (host network; not reaped as a runner). */
+  static readonly EGRESS_HELPER = "ghaar_egress_dns";
+  private siblingDns: string | null | undefined;
+
+  /** Audited local runners get their own resolver address; the helper is started on first use. */
+  private async egressSpec(name: string, profile: Profile, host: RunnerHost): Promise<{ egress?: { resolvConf: string; siblingDns: string | null } }> {
+    if (!this.d.egress || !profile.egressAudit || profile.isolated || host.id !== "local") return {};
+    await this.ensureEgressHelper();
+    return { egress: { resolvConf: this.d.egress.assign(name).resolvConf, siblingDns: this.siblingDns ?? null } };
+  }
+
+  async ensureEgressHelper(): Promise<void> {
+    if (!(await this.d.docker.ps([`name=^${Orchestrator.EGRESS_HELPER}$`, "status=running"])).length) {
+      await this.d.docker.rm([Orchestrator.EGRESS_HELPER]);
+      await this.d.docker.run(["-d", "--name", Orchestrator.EGRESS_HELPER, "--restart", "unless-stopped", "--network", "host", "--no-healthcheck", "--label", "ghaar.kind=egress-dns", "-v", `${this.d.cfg.hostDataDir}/egress:/egress`, "--entrypoint", "bun", this.d.cfg.agentImage, "/app/src/egress-helper.ts", "/egress", "53", "/etc/resolv.conf"]);
+      this.d.logs.publish("orchestrator", `[ghaar] egress audit: started ${Orchestrator.EGRESS_HELPER}`);
+    }
+    if (this.siblingDns === undefined) {
+      // Siblings only get the gateway resolver if it really answers from a container: a host firewall that drops
+      // bridge → host DNS would otherwise break their lookups, and audit mode must never block anything.
+      const gw = await this.d.docker.bridgeGateway();
+      this.d.egress!.setSiblingDns(gw);
+      const ok = gw !== null && (await this.d.docker.probeDns(gw, this.d.cfg.agentImage));
+      this.siblingDns = ok ? gw : null;
+      this.d.egress!.setSiblingDns(this.siblingDns);
+      if (!ok) this.d.logs.publish("orchestrator", `[ghaar] egress audit: containers can't reach the resolver on ${gw ?? "the bridge gateway"} (host firewall?); sibling-container lookups are not audited`);
+    }
+  }
+
+  /** Repo + job a runner is working on, for egress attribution. */
+  egressOwner(runner: string): Owner | null {
+    const r = this.runners.get(runner);
+    return r?.target && r.jobName ? { repo: r.target, job: r.jobName } : null;
+  }
+
   // ---------- LAN actions/cache (#21) ----------
   /**
    * Runners on the controller (host network, not isolated) get a per-runner cache URL when LOCAL_CACHE_URL is set; the
@@ -507,10 +546,12 @@ export class Orchestrator {
         isolated: profile.isolated,
         ...(assign ? { jit: assign.jit } : {}),
         ...this.cacheEnv(r, profile, host),
+        ...(await this.egressSpec(name, profile, host)),
       });
       r.fromCache = started.fromCache;
     } catch (e) {
       this.runners.delete(name);
+      this.d.egress?.release(name);
       throw e;
     }
     r.ready = true;
@@ -642,6 +683,7 @@ export class Orchestrator {
       }
     }
     this.runners.delete(r.name);
+    this.d.egress?.release(r.name);
     if (r.kind === "active" && r.target) {
       const status = this.jobStatus(r, code, oom);
       const finishedAt = this.now();

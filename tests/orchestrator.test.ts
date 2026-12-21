@@ -58,7 +58,7 @@ describe("helpers", () => {
   test("slug / labels / matching", () => {
     expect(slug("My PHP Profile!")).toBe("my-php-profile");
     expect(slug("!!!")).toBe("profile");
-    const p = { id: 1, name: "x", image: "", entrypoint: "", extraFlags: "", labels: ["gpu", "self-hosted"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, isUniversal: false, limits: {}, isolated: false, nodeLabels: [], debugMinutes: 0, sizeCaps: {} };
+    const p = { id: 1, name: "x", image: "", entrypoint: "", extraFlags: "", labels: ["gpu", "self-hosted"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, isUniversal: false, limits: {}, isolated: false, nodeLabels: [], debugMinutes: 0, sizeCaps: {}, egressAudit: false };
     expect(runnerLabels(p)).toEqual(["self-hosted", "linux", "x64", "self-hosted-autoscale", "gpu"]);
     expect(profileMatches(p, ["self-hosted-autoscale", "GPU"])).toBe(true);
     expect(profileMatches(p, ["self-hosted-autoscale", "arm64"])).toBe(false);
@@ -542,6 +542,64 @@ describe("Orchestrator", () => {
     expect(c.alerts.at(-1)!.title).toBe("Disk space recovered");
     await until(() => c.orch.counts().standby === 1);
     expect(await c.orch.dispatch(t, 2)).toBe(true);
+  });
+
+  test("egress audit: audited runners get their own resolver, siblings the bridge gateway; helper started once (#61)", async () => {
+    const c = setup();
+    const p = c.store.universalProfile();
+    c.store.updateProfile(p.id, { ...p, minStandby: 0, egressAudit: true });
+    const dir = (await import("./helpers.ts")).tempDir();
+    const { EgressAudit, EgressLog } = await import("../src/egress.ts");
+    const egress = new EgressAudit({ dir, hostDir: "/host/egress", log: new EgressLog(`${dir}/db`), owner: c.orch.egressOwner.bind(c.orch), siblingOwner: async () => null, onNew: () => {} });
+    (c.orch as any).d.egress = egress;
+    let helperUp = false;
+    c.exec.on((x) => (x[1] === "network" ? { stdout: "172.17.0.1" } : x[1] === "ps" && x.join(" ").includes("ghaar_egress_dns") ? { stdout: helperUp ? "ghaar_egress_dns" : "" } : x[1] === "run" && x.includes("ghaar_egress_dns") ? ((helperUp = true), { stdout: "id" }) : undefined));
+    await c.orch.init();
+    const t = c.store.updateTarget(c.target.id, { ...c.target, maxConcurrency: 8 })!;
+    await c.orch.dispatch(t, 1);
+    await c.orch.dispatch(t, 2);
+    const r1 = [...c.orch.runners.values()].find((r) => r.jobId === 1)!;
+    const run = c.exec.calls.find((x) => x[1] === "run" && x.includes(r1.name))!.join(" ");
+    expect(run).toContain(`-v /host/egress/resolv/${r1.name}.conf:/etc/resolv.conf:ro`);
+    expect(run).toContain("GHAAR_SIBLING_DNS=172.17.0.1");
+    const helper = c.exec.calls.filter((x) => x[1] === "run" && x.includes("ghaar_egress_dns"));
+    expect(helper).toHaveLength(1); // started once, reused
+    expect(helper[0]!.join(" ")).toContain("--network host");
+    expect(egress.audited()).toBe(2);
+    expect(c.orch.egressOwner(r1.name)).toBeNull(); // no job running yet
+    c.exec.log(r1.name, "2024-01-01 Running job: build");
+    expect(c.orch.egressOwner(r1.name)).toEqual({ repo: "o/r", job: "build" });
+    c.exec.exit(r1.name, 0);
+    await r1.exited;
+    expect(egress.audited()).toBe(1);
+    // isolated profiles aren't audited (bridge network, no host resolver)
+    const iso = c.store.createProfile({ ...p, name: "iso", labels: [], isolated: true, egressAudit: true });
+    await c.orch.dispatch(t, 3, iso.id);
+    expect(egress.audited()).toBe(1);
+    // a failing runner start releases its address
+    c.exec.on((x) => (x[1] === "run" && x.includes("-d") && !x.includes("ghaar_egress_dns") ? { code: 1, stderr: "no space" } : undefined));
+    await expect(c.orch.dispatch(t, 4)).rejects.toThrow();
+    expect(egress.audited()).toBe(1);
+  });
+
+  test("egress audit: siblings keep their own DNS when the gateway resolver is unreachable (#61)", async () => {
+    const c = setup();
+    const p = c.store.universalProfile();
+    c.store.updateProfile(p.id, { ...p, minStandby: 0, egressAudit: true });
+    const dir = (await import("./helpers.ts")).tempDir();
+    const { EgressAudit, EgressLog } = await import("../src/egress.ts");
+    const egress = new EgressAudit({ dir, hostDir: "/h", log: new EgressLog(`${dir}/db`), owner: () => null, siblingOwner: async () => null, onNew: () => {} });
+    (c.orch as any).d.egress = egress;
+    c.exec.on((x) => (x[1] === "network" ? { stdout: "172.17.0.1" } : x.includes("getent") ? { code: 1, stderr: "timeout" } : undefined));
+    await c.orch.init();
+    await c.orch.dispatch(c.target, 1);
+    const r = [...c.orch.runners.values()].find((x) => x.jobId === 1)!;
+    const run = c.exec.calls.find((x) => x[1] === "run" && x.includes(r.name))!.join(" ");
+    expect(run).toContain("/etc/resolv.conf:ro"); // the runner itself is still audited
+    expect(run).not.toContain("GHAAR_SIBLING_DNS");
+    expect(c.exec.calls.find((x) => x.includes("getent"))!.join(" ")).toContain("--dns 172.17.0.1");
+    expect(c.logs.recent().some((l) => l.line.includes("sibling-container lookups are not audited"))).toBe(true);
+    expect(JSON.parse((await Bun.file(`${dir}/map.json`).text())).siblingDns).toBeNull();
   });
 
   test("burst runner gets the job id", async () => {

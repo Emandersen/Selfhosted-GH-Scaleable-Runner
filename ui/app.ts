@@ -162,6 +162,16 @@ export function renderDebug(sessions: Json[], term: { id: string; out: string } 
 /** A list field that may come back from a form as a string. */
 const csv = (v: unknown): string => (Array.isArray(v) ? v.join(", ") : String(v ?? ""));
 
+/** Domains audited jobs looked up, newest first; new ones flagged; the generated allowlist (#61). */
+export function renderEgress(e: Json | null, now: number): string {
+  if (!e?.domains?.length) return "";
+  const rows = (e.domains as Json[])
+    .map((d) => `<tr><td class="hi">${h(d.domain)}${now - d.firstSeen < 86_400_000 ? ' <span class="tag warn">new</span>' : ""}</td><td>${h(d.repo)}</td><td class="r">${d.count}</td><td class="dim">${h((d.jobs as string[])[0] ?? "")}</td><td class="dim">${ago(d.lastSeen, now)}</td></tr>`)
+    .join("");
+  return `<h2>egress (audit) <span class="dim">· DNS lookups by audited profiles; nothing is blocked</span></h2>${table(["domain", "repo", ">lookups", "last job", "last seen"], rows, "")}
+    <details data-allowlist><summary>generated allowlist (${(e.allowlist as string[]).length})</summary><pre class="logs" style="height:auto">${(e.allowlist as string[]).map(h).join("\n")}</pre></details>`;
+}
+
 /** Power price now, the next 24 h and jobs held for cheaper power (#57). */
 export function renderEnergy(e: Json | null, now: number): string {
   if (!e) return "";
@@ -206,6 +216,7 @@ export function renderProfiles(profiles: Json[], editing: Json | null): string {
     ${field("max cpu-N", `<input name="maxCpu" type="number" min="1" value="${p.sizeCaps?.cpus ?? ""}" placeholder="machine size">`, "largest cpu-<n> label a job may ask for (SIZED_LABELS)")}
     ${field("max mem-Ng", `<input name="maxMemoryGb" type="number" min="1" value="${p.sizeCaps?.memoryGb ?? ""}" placeholder="machine size">`, "largest mem-<n>g label a job may ask for (SIZED_LABELS)")}
     ${field("keep failed for (min)", `<input name="debugMinutes" type="number" min="0" max="240" value="${p.debugMinutes ?? 0}">`, "0 = off; a failed job's container stays for a debug shell (admins only, audited)")}
+    <label class="check" title="logs the domains each job looks up (History tab); never blocks"><input type="checkbox" name="egressAudit" ${p.egressAudit ? "checked" : ""}> egress audit (log DNS lookups)</label>
     <label class="check" title="for untrusted code such as fork PRs"><input type="checkbox" name="isolated" ${p.isolated ? "checked" : ""}> isolated (no docker socket or shared caches)</label>
     <div class="wide row"><button class="btn pri">save</button>${p.id ? `<button type="button" data-action="profile-cancel" class="btn">cancel</button>` : ""}</div>
   </form>`;
@@ -772,7 +783,7 @@ export class App {
           this.api("GET", "/api/github-app"),
         ]);
       }
-      if (tab === "jobs") [this.data.jobs, this.data.usage, this.data.flaky, this.data.slow] = await Promise.all([this.api("GET", "/api/jobs?limit=200"), this.api("GET", "/api/usage?days=30"), this.api("GET", "/api/flaky"), this.api("GET", "/api/slow-steps")]);
+      if (tab === "jobs") [this.data.jobs, this.data.usage, this.data.flaky, this.data.slow, this.data.egress] = await Promise.all([this.api("GET", "/api/jobs?limit=200"), this.api("GET", "/api/usage?days=30"), this.api("GET", "/api/flaky"), this.api("GET", "/api/slow-steps"), this.api("GET", "/api/egress").catch(() => null)]);
       if (tab === "cache") this.data.cache = await this.api("GET", "/api/cache");
       if (tab === "settings") [this.data.settings, this.data.tokens] = await Promise.all([this.api("GET", "/api/settings/schema"), this.api("GET", "/api/tokens")]);
     } catch (e) {
@@ -790,7 +801,7 @@ export class App {
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
       nodes: () => (this.data.nodes ? renderNodes(this.data.nodes, this.editingNode, this.joinInfo, now) : ""),
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
-      jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderFlaky(this.data.flaky ?? null) + renderSlowSteps(this.data.slow ?? null) + renderUsage(this.data.usage ?? null),
+      jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderEgress(this.data.egress ?? null, now) + renderFlaky(this.data.flaky ?? null) + renderSlowSteps(this.data.slow ?? null) + renderUsage(this.data.usage ?? null),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
       settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderConfigIO(this.data.configResult ?? null, this.configText) + renderTokens(this.data.tokens ?? [], this.newToken) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
     };
