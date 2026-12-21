@@ -111,6 +111,9 @@ export interface Settings {
   hostedPricePerMinute: string;
   /** UTC HH:MM for the daily image pre-pull; blank = off (#35). */
   prepullAt: string;
+  /** Origin runners use to reach the LAN actions/cache server; blank = GitHub's cache (#21). */
+  localCacheUrl: string;
+  localCacheMaxGb: number;
 }
 
 export interface QueuedJob {

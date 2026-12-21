@@ -405,6 +405,35 @@ describe("Orchestrator", () => {
     expect(kept).toHaveLength(2);
   });
 
+  test("LAN cache: local non-isolated runners get a per-runner cache URL whose token resolves to their target (#21)", async () => {
+    const c = setup();
+    const p = c.store.universalProfile();
+    c.store.updateProfile(p.id, { ...p, minStandby: 0 });
+    await c.orch.init();
+    // off by default: no env, no patch
+    await c.orch.dispatch(c.target, 1);
+    const off = [...c.orch.runners.values()].find((r) => r.jobId === 1)!;
+    expect(off.cacheToken).toBeUndefined();
+    const runOf = (name: string) => c.exec.calls.find((x) => x[1] === "run" && x.includes(name))!;
+    expect(runOf(off.name).some((a) => a.startsWith("ACTIONS_RESULTS_URL="))).toBe(false);
+    // on: token in the URL; scope = the runner's target while it lives
+    c.store.updateSettings({ localCacheUrl: "http://127.0.0.1:18080/" });
+    await c.orch.dispatch(c.target, 2);
+    const on = [...c.orch.runners.values()].find((r) => r.jobId === 2)!;
+    expect(on.cacheToken).toMatch(/^[a-f0-9]{32}$/);
+    expect(runOf(on.name)).toContain(`ACTIONS_RESULTS_URL=http://${on.cacheToken}.ghaar-cache:18080/`);
+    expect(runOf(on.name).join(" ")).toContain(`--add-host ${on.cacheToken}.ghaar-cache:127.0.0.1`);
+    expect(c.orch.cacheScope(on.cacheToken!)).toBe("o/r");
+    expect(c.orch.cacheScope("f".repeat(32))).toBeNull();
+    c.exec.exit(on.name, 0);
+    await on.exited;
+    expect(c.orch.cacheScope(on.cacheToken!)).toBeNull(); // gone with the runner
+    // isolated profiles never get it (bridge network, untrusted code)
+    const iso = c.store.createProfile({ ...p, name: "iso", labels: [], isolated: true, minStandby: 0 });
+    await c.orch.dispatch(c.target, 3, iso.id);
+    expect([...c.orch.runners.values()].find((r) => r.jobId === 3)!.cacheToken).toBeUndefined();
+  });
+
   test("burst runner gets the job id", async () => {
     const c = setup();
     c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });

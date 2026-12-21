@@ -27,6 +27,20 @@ function hhmm(v: string): void {
   if (v && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw new Error("prepullAt must be HH:MM (UTC) or blank");
 }
 
+/** Blank, or an origin like http://127.0.0.1:18080 (no path, query or credentials). */
+function origin(v: string): void {
+  if (!v) return;
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    throw new Error("localCacheUrl must be a URL like http://127.0.0.1:18080");
+  }
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash || u.pathname !== "/") throw new Error("localCacheUrl must be just scheme://host:port, e.g. http://127.0.0.1:18080");
+  // Runners map <token>.ghaar-cache to this host in /etc/hosts, which needs an address, not a name.
+  if (!/^(\d{1,3}\.){3}\d{1,3}$|^\[[0-9a-f:]+\]$/i.test(u.hostname)) throw new Error("localCacheUrl must use an IP address (runners map a per-runner host name to it), e.g. http://127.0.0.1:18080");
+}
+
 function price(v: string): void {
   if (!/^\d+(\.\d+)?$/.test(v)) throw new Error("hostedPricePerMinute must be a number like 0.008");
 }
@@ -43,6 +57,8 @@ export const SETTINGS: SettingDef[] = [
   { key: "maintenanceLeadMinutes", env: "MAINTENANCE_LEAD_MINUTES", type: "int", min: 0, editable: true, hint: "stop taking new jobs this many minutes before a window" },
   { key: "hostedPricePerMinute", env: "HOSTED_PRICE_PER_MINUTE", type: "string", editable: true, hint: "USD per minute of the GitHub-hosted runner your jobs would otherwise use, for the usage report", validate: price },
   { key: "prepullAt", env: "PREPULL_AT", type: "string", editable: true, placeholder: "04:00", hint: "UTC time to pull every profile's image daily, so the first job of the day doesn't wait; blank = off", validate: hhmm },
+  { key: "localCacheUrl", env: "LOCAL_CACHE_URL", type: "string", editable: true, placeholder: "http://127.0.0.1:18080", hint: "serve actions/cache from this controller: the URL runners on this host reach GHAAR at (its published port); blank = GitHub's cache", validate: origin },
+  { key: "localCacheMaxGb", env: "LOCAL_CACHE_MAX_GB", type: "int", min: 1, editable: true, hint: "LAN cache size cap; least recently used entries are evicted" },
   { key: "publicBadge", env: "PUBLIC_BADGE", type: "bool", editable: true, hint: "serve /badge.svg (busy/total runners) without signing in" },
 
   { key: "minStandbyRunners", env: "MIN_STANDBY_RUNNERS", type: "int", min: 0, editable: false, hint: "warm runners for the universal profile (initial value; then edit the profile)" },

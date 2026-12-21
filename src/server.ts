@@ -21,6 +21,7 @@ import { badgeState, badgeSvg, Metrics } from "./metrics.ts";
 import { summarize, usageCsv } from "./usage.ts";
 import { BASELINE_DAYS, RECENT_DAYS, slowdowns, stepDurations, type WebhookStep } from "./steps.ts";
 import { SETTINGS } from "./settings-schema.ts";
+import { cacheToken, type CacheServer } from "./cache-server.ts";
 import { MAX_DEBUG_MINUTES, type DebugSessions, type TermSocket, type Terminals } from "./debug.ts";
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
@@ -41,6 +42,8 @@ export interface ServerDeps {
   maintenance?: Maintenance;
   nodes?: NodeRegistry;
   debug?: DebugSessions;
+  /** LAN actions/cache server (#21); authenticated by per-runner URL tokens, not sessions. */
+  cache?: CacheServer;
   /** Env vars that were set when GHAAR started (to label setting sources). */
   envSet?: Set<string>;
   fetch: FetchFn;
@@ -873,7 +876,7 @@ export function createHandler(d: ServerDeps) {
         ...i,
         expiresAt: i.createdAt + ttlDays * 86_400_000,
       }));
-      return json({ images, disk: await diskUsage(), ttlDays });
+      return json({ images, disk: await diskUsage(), ttlDays, actionsCache: d.cache ? { enabled: !!store.getSettings().localCacheUrl, ...d.cache.stats() } : null });
     }
     if (path === "/api/cache/clear" && method === "POST") {
       const b = await body<{ image?: string; all?: boolean; disk?: boolean }>(req);
@@ -928,6 +931,8 @@ export function createHandler(d: ServerDeps) {
       server.upgrade(req, { data });
       return undefined as unknown as Response;
     }
+    // LAN actions/cache (#21): addressed by host name (<runner token>.ghaar-cache), never the UI or the API.
+    if (cacheToken(url.host)) return (await d.cache?.handle(req, url)) ?? new Response("not found\n", { status: 404 });
     const term = /^\/api\/debug\/([a-f0-9]+)\/terminal$/.exec(url.pathname);
     if (term) {
       // A shell can reach the docker socket: browser sessions only (no API tokens), same origin only (no cross-site

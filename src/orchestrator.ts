@@ -10,6 +10,7 @@ import { GitHubError, type FetchFn, type GitHub } from "./github.ts";
 import { LocalHost, type LineStream, type RunnerHost } from "./host.ts";
 import { schedule, type NodeView, type PlacementRequest } from "./scheduler.ts";
 import type { DebugSessions } from "./debug.ts";
+import { CACHE_HOST } from "./cache-server.ts";
 import type { LogBus } from "./logs.ts";
 import { AUTOSCALE_LABEL, type JobStatus, type Profile, type Target } from "./types.ts";
 
@@ -66,6 +67,8 @@ export interface RunnerState {
   lost: boolean;
   /** Spawned straight for a job (no warm standby): its start latency is a cold start (#17). */
   cold: boolean;
+  /** Secret in this runner's LAN cache URL (#21). */
+  cacheToken?: string;
   tail: string[];
   logHandle: LineStream | null;
   exited: Promise<void>;
@@ -403,6 +406,26 @@ export class Orchestrator {
     return { image: base, fromCache: false };
   }
 
+  // ---------- LAN actions/cache (#21) ----------
+  /**
+   * Runners on the controller (host network, not isolated) get a per-runner cache URL when LOCAL_CACHE_URL is set; the
+   * token in it resolves to the runner's target, which scopes the cache.
+   */
+  private cacheEnv(r: RunnerState, profile: Profile, host: RunnerHost): { resultsUrl?: string; addHost?: string } {
+    const base = this.d.store.getSettings().localCacheUrl;
+    if (!base || host.id !== "local" || profile.isolated) return {};
+    const u = new URL(base);
+    r.cacheToken = randomId(16);
+    const name = `${r.cacheToken}.${CACHE_HOST}`;
+    return { resultsUrl: `${u.protocol}//${name}${u.port ? `:${u.port}` : ""}/`, addHost: `${name}:${u.hostname.replace(/^\[|\]$/g, "")}` };
+  }
+
+  /** Cache scope (target name) for a live runner's token; null while it has no job yet or once it's gone. */
+  cacheScope(token: string): string | null {
+    for (const r of this.runners.values()) if (r.cacheToken === token) return r.target;
+    return null;
+  }
+
   // ---------- spawning ----------
   async spawn(profile: Profile, kind: "standby" | "active", assign?: { target: Target; jit: string; name: string; jobId?: number }, host: RunnerHost = this.local): Promise<RunnerState> {
     const name = assign?.name ?? `ghaar-${randomId()}`;
@@ -445,6 +468,7 @@ export class Orchestrator {
         limits: profile.limits,
         isolated: profile.isolated,
         ...(assign ? { jit: assign.jit } : {}),
+        ...this.cacheEnv(r, profile, host),
       });
       r.fromCache = started.fromCache;
     } catch (e) {

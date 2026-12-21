@@ -19,6 +19,10 @@ export interface RunnerSpec extends RunnerPaths {
   limits?: ResourceLimits;
   /** Untrusted code: no docker socket, no docker wrapper, no shared host caches. */
   isolated?: boolean;
+  /** Extra container environment (e.g. ACTIONS_RESULTS_URL for the LAN cache, #21). */
+  env?: Record<string, string>;
+  /** docker --add-host entries (`name:ip`). */
+  addHosts?: string[];
 }
 
 /** docker run flags for a profile's resource limits. */
@@ -56,6 +60,7 @@ export function buildRunArgs(s: RunnerSpec): string[] {
     GOMODCACHE: "/cache/pkg/go",
   };
   if (s.entrypoint) env.RUNNER_ENTRYPOINT = s.entrypoint;
+  Object.assign(env, s.env);
   const siblingLimits = limitFlags(s.limits);
   if (siblingLimits.length && !s.isolated) env.GHAAR_SIBLING_LIMITS = siblingLimits.join(" ");
   const volumes = [
@@ -88,6 +93,7 @@ export function buildRunArgs(s: RunnerSpec): string[] {
     ...limitFlags(s.limits),
     // Like GitHub-hosted runners, steps reach published service/sibling ports on localhost.
     ...(s.isolated ? [] : ["--network", "host"]),
+    ...(s.addHosts ?? []).flatMap((h) => ["--add-host", h]),
     ...shellSplit(s.extraFlags),
     "--entrypoint",
     "/bin/bash",

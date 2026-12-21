@@ -20,6 +20,7 @@ import { Orchestrator, type OrchestratorDeps } from "./orchestrator.ts";
 import { Maintenance } from "./maintenance.ts";
 import { createHandler, websocketHandlers } from "./server.ts";
 import { DebugSessions, Terminals, type TermSocket } from "./debug.ts";
+import { CacheServer } from "./cache-server.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -74,6 +75,8 @@ export async function startApp(opts: AppOptions) {
     maintenanceWindows: opts.env.MAINTENANCE_WINDOWS ?? "",
     hostedPricePerMinute: opts.env.HOSTED_PRICE_PER_MINUTE || "0.008",
     prepullAt: opts.env.PREPULL_AT ?? "",
+    localCacheUrl: opts.env.LOCAL_CACHE_URL ?? "",
+    localCacheMaxGb: Number(opts.env.LOCAL_CACHE_MAX_GB || 10),
     maintenanceLeadMinutes: Number(opts.env.MAINTENANCE_LEAD_MINUTES || 30),
     minStandbyRunners: cfg.minStandbyRunners,
     maxJobMinutes: cfg.maxJobMinutes,
@@ -93,6 +96,7 @@ export async function startApp(opts: AppOptions) {
   const orch = new Orchestrator(orchDeps);
   const debug = new DebugSessions({ docker, dockerBin: cfg.dockerBin, cleanup: orch.local.cleanup.bind(orch.local), log: logs.publish.bind(logs, "orchestrator") });
   orchDeps.debug = debug;
+  const cache = new CacheServer({ dir: join(cfg.dataDir, "actions-cache"), settings: store.getSettings.bind(store), scope: orch.cacheScope.bind(orch), log: logs.publish.bind(logs, "orchestrator") });
   const watcher = new Watcher({ store, gh, orch, logs, alert, tokens });
   const nodes = new NodeRegistry({ store, orch, logs, alert, version: pkg.version });
   const maintenance = new Maintenance({ orch, settings: () => store.getSettings(), logs, alert });
@@ -104,6 +108,7 @@ export async function startApp(opts: AppOptions) {
     maintenance,
     nodes,
     debug,
+    cache,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
