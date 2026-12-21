@@ -3,6 +3,7 @@ import { SETTINGS, storedValue } from "./settings-schema.ts";
 import { decrypt, encrypt, randomId } from "./crypto.ts";
 import type { AppConfig } from "./github-app.ts";
 import type { Role } from "./auth.ts";
+import type { ScanResult } from "./workflow-scan.ts";
 import type { StepTiming } from "./steps.ts";
 import type { HostInventory } from "./host.ts";
 import { DEFAULT_PRIORITY_BRANCHES, type Credential, type ForkPolicy, type JobRecord, type JobStatus, type Profile, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
@@ -246,7 +247,7 @@ export class Store {
   constructor(
     path: string,
     private key: Buffer,
-    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap">> & { minStandbyRunners: number; maxJobMinutes: number },
+    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap">> & { minStandbyRunners: number; maxJobMinutes: number },
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
@@ -309,6 +310,7 @@ export class Store {
       diskCriticalPct: num("diskCriticalPct", d.diskCriticalPct ?? 5),
       diskPruneBuildCache: (this.getRaw("diskPruneBuildCache") ?? String(d.diskPruneBuildCache ?? false)) === "true",
       egressAlertNew: (this.getRaw("egressAlertNew") ?? String(d.egressAlertNew ?? false)) === "true",
+      scanAlertNew: (this.getRaw("scanAlertNew") ?? String(d.scanAlertNew ?? false)) === "true",
       webhookSecret: str("webhookSecret", d.webhookSecret),
       autoAddNewRepos: (this.getRaw("autoAddNewRepos") ?? String(d.autoAddNewRepos ?? false)) === "true",
       maintenanceWindows: str("maintenanceWindows", d.maintenanceWindows ?? ""),
@@ -542,6 +544,16 @@ export class Store {
   deleteCredential(id: number): void {
     if (this.db.query("SELECT 1 FROM targets WHERE credential_id = ?").get(id)) throw new Error("credential is in use by a target");
     this.db.query("DELETE FROM credentials WHERE id = ?").run(id);
+  }
+
+  // ---- workflow risk scan (#63) ----
+  scanResult(targetId: number): ScanResult | null {
+    const raw = this.getRaw(`scan:${targetId}`);
+    return raw ? (JSON.parse(raw) as ScanResult) : null;
+  }
+
+  saveScan(targetId: number, r: ScanResult): void {
+    this.setRaw(`scan:${targetId}`, JSON.stringify(r));
   }
 
   // ---- GitHub App ----

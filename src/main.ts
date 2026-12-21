@@ -25,6 +25,7 @@ import { SloMonitor, sloSetting } from "./slo.ts";
 import { EnergiDataService, EntsoE, entsoeToken, PriceFeed, refreshPrices } from "./energy.ts";
 import { auditPrune, DiskGuard, dockerDiskOps } from "./disk.ts";
 import { EgressAudit, EgressLog, egressNotice } from "./egress.ts";
+import { scanNotice, scanStaleTargets, WorkflowScanner } from "./workflow-scan.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -84,6 +85,7 @@ export async function startApp(opts: AppOptions) {
     diskCriticalPct: Number(opts.env.DISK_CRITICAL_PCT || 5),
     diskPruneBuildCache: opts.env.DISK_PRUNE_BUILD_CACHE === "true",
     egressAlertNew: opts.env.EGRESS_ALERT_NEW === "true",
+    scanAlertNew: opts.env.SCAN_ALERT_NEW === "true",
     webhookSecret: opts.env.WEBHOOK_SECRET ?? "",
     autoAddNewRepos: opts.env.AUTO_ADD_NEW_REPOS === "true",
     publicBadge: opts.env.PUBLIC_BADGE === "true",
@@ -123,6 +125,7 @@ export async function startApp(opts: AppOptions) {
   const maintenance = new Maintenance({ orch, settings: () => store.getSettings(), logs, alert });
   const slo = new SloMonitor({ slo: sloSetting.bind(null, store), waits: metrics.waitSamples.bind(metrics), pools: orch.pools.bind(orch), saturated: orch.saturated.bind(orch), alert });
 
+  const scanner = new WorkflowScanner({ get: gh.request.bind(gh), repos: gh.reposFor.bind(gh), token: tokens.get.bind(tokens), load: store.scanResult.bind(store), save: store.saveScan.bind(store), onNew: scanNotice.bind(null, { logs, alert, settings: store.getSettings.bind(store) }) });
   const diskRef: { guard?: DiskGuard } = {};
   const handler = createHandler({
     cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app, detected,
@@ -134,6 +137,7 @@ export async function startApp(opts: AppOptions) {
     cache,
     disk: diskRef,
     egress: egressLog,
+    scanner,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
@@ -159,6 +163,7 @@ export async function startApp(opts: AppOptions) {
   diskRef.guard = disk;
   const diskTimer = setInterval(disk.tick.bind(disk), 60_000);
   const egressTimer = setInterval(egress.poll.bind(egress), 3000);
+  const scanTimer = setInterval(scanStaleTargets.bind(null, scanner, store), 10 * 60_000);
   nodes.start();
   const debugSweep = setInterval(debug.sweep.bind(debug), 30_000);
 
@@ -174,6 +179,7 @@ export async function startApp(opts: AppOptions) {
     clearInterval(priceTimer);
     clearInterval(diskTimer);
     clearInterval(egressTimer);
+    clearInterval(scanTimer);
     if (signalled > 1) {
       logs.publish("orchestrator", "[ghaar] second signal: force-killing all runners");
       await debug.releaseAll();

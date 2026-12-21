@@ -335,8 +335,8 @@ export function renderVerify(name: string, v: Json | null): string {
     .map(
       (x) => `<tr><td class="hi">${h(x.name)} <span class="tag">${x.kind}</span>${x.forkPolicy && x.forkPolicy !== "block" ? ` <span class="tag warn">forks: ${x.forkPolicy}</span>` : ""}${x.acceptUnlabelled ? ' <span class="tag">any labels</span>' : ""}${x.labelAliases?.length ? ` <span class="tag">+${h(x.labelAliases.join(", "))}</span>` : ""}${x.dailyMinutes ? ` <span class="tag${x.usedMinutesToday >= x.dailyMinutes ? " warn" : ""}" title="runner-minutes used today (UTC) / daily quota">${x.usedMinutesToday ?? 0}/${x.dailyMinutes} min${x.usedMinutesToday >= x.dailyMinutes ? " · over quota" : ""}</span>` : ""}${x.disabledReason ? `<div class="warn">${h(x.disabledReason)}</div>` : ""}${x.error ? `<div class="err">${h(x.error)}</div>` : ""}</td>
       <td>${h(profName(x.profileId))}</td><td>${credName(x.credentialId) ? h(credName(x.credentialId)!) : DASH}</td><td class="r">${x.active ?? 0}/${x.maxConcurrency}</td><td class="r">${x.minWarm}</td>
-      <td>${x.enabled ? '<span class="ok">enabled</span>' : '<span class="dim">disabled</span>'}</td>
-      <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="target-verify" data-id="${x.id}" class="btn">verify</button><button data-action="target-toggle" data-id="${x.id}" class="btn">${x.enabled ? "disable" : "enable"}</button><button data-action="target-edit" data-id="${x.id}" class="btn">edit</button><button data-action="target-delete" data-id="${x.id}" class="btn bad">delete</button></span></td></tr>`,
+      <td>${x.enabled ? '<span class="ok">enabled</span>' : '<span class="dim">disabled</span>'}${scanTag(x.scan)}</td>
+      <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="target-verify" data-id="${x.id}" class="btn">verify</button><button data-action="target-scan" data-id="${x.id}" class="btn" title="workflow risk scan">scan</button><button data-action="target-toggle" data-id="${x.id}" class="btn">${x.enabled ? "disable" : "enable"}</button><button data-action="target-edit" data-id="${x.id}" class="btn">edit</button><button data-action="target-delete" data-id="${x.id}" class="btn bad">delete</button></span></td></tr>`,
     )
     .join("");
   const form = `<form data-form="target" data-id="${t.id ?? ""}" class="form">
@@ -405,6 +405,31 @@ export function renderUsage(u: Json | null): string {
   const total = u.totals.length ? `<tr><td class="dim">total</td><td class="r">${u.total.jobs}</td><td class="r">${u.total.minutes}</td><td class="r ok">${usd(u.total.hostedCost)}</td></tr>` : "";
   return `<h2>usage · last ${u.days} days <a class="btn" href="/api/usage.csv?days=${u.days}" download>csv</a></h2>
     ${table(["target", ">jobs", ">runner-minutes", `>hosted equivalent @ $${u.pricePerMinute}/min`], rows + total, "no finished jobs yet")}`;
+}
+
+/** Workflow risk scan summary for a target (#63): counts by severity; details expand below the table. */
+export function scanTag(s: Json | null | undefined): string {
+  if (!s) return ' <span class="dim" data-scan>· not scanned yet</span>';
+  if (s.error) return ` <span class="warn" data-scan title="${h(s.error)}">· scan failed</span>`;
+  if (!s.findings.length) return ' <span class="ok" data-scan>· workflows ok</span>';
+  const by = (sev: string) => (s.findings as Json[]).filter((f) => f.severity === sev).length;
+  const parts = [["high", "err"], ["medium", "warn"], ["low", "dim"]].filter(([sev]) => by(sev!) > 0).map(([sev, cls]) => `<span class="${cls}">${by(sev!)} ${sev}</span>`);
+  return ` <button data-action="scan-open" data-scan class="tab" title="workflow risk findings">· ${parts.join(" · ")}</button>`;
+}
+
+/** The open target's findings, if any. */
+export function renderScanFor(targets: Json[], open: number | null): string {
+  const t = targets.find((x) => x.id === open);
+  return t ? renderScan(t.name, t.scan ?? null) : "";
+}
+
+/** The findings of one target's scan, with file:line and how to fix each (#63). */
+export function renderScan(name: string, s: Json | null): string {
+  if (!s?.findings?.length) return "";
+  const rows = (s.findings as Json[])
+    .map((f) => `<tr><td class="${f.severity === "high" ? "err" : f.severity === "medium" ? "warn" : "dim"}">${h(f.severity)}</td><td class="hi">${h(f.repo)} ${h(f.file)}:${f.line}</td><td>${h(f.message)}<div class="dim">fix: ${h(f.fix)}</div></td></tr>`)
+    .join("");
+  return `<section data-scan-findings><h2>workflow risk · ${h(name)} <span class="dim">· scanned ${new Date(s.at).toLocaleString()}</span> <button data-action="scan-close" class="btn">close</button></h2>${table(["", "where", "finding"], rows, "")}</section>`;
 }
 
 /** A warning tag when the post-job cleanup check had to remove something or refused a cache commit (#62). */
@@ -618,6 +643,8 @@ export class App {
   editingNode: Json | null = null;
   /** Join command for a node just added or rotated (contains a one-time token; shown once). */
   joinInfo: Json | null = null;
+  /** Target whose workflow-scan findings are shown (#63). */
+  scanOpen: number | null = null;
   /** Who is signed in and as what (#24). */
   user: { name: string; role: string } | null = null;
   /** Open debug terminal (#20): output is appended in place so typing survives status polls. */
@@ -808,7 +835,7 @@ export class App {
       dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) + renderDebug(this.status.debug ?? [], this.term, now) : ""),
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
       nodes: () => (this.data.nodes ? renderNodes(this.data.nodes, this.editingNode, this.joinInfo, now) : ""),
-      targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
+      targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify) + renderScanFor(this.data.targets ?? [], this.scanOpen),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderEgress(this.data.egress ?? null, now) + renderFlaky(this.data.flaky ?? null) + renderSlowSteps(this.data.slow ?? null) + renderUsage(this.data.usage ?? null),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
       settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderConfigIO(this.data.configResult ?? null, this.configText) + renderTokens(this.data.tokens ?? [], this.newToken) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
@@ -895,6 +922,15 @@ export class App {
         return this.run(() => this.api("DELETE", `/api/nodes/${id}`, {}), "Node removed.");
       case "target-edit":
         this.editingTarget = this.data.targets.find((t: Json) => t.id === id);
+        return this.render();
+      case "target-scan":
+        this.scanOpen = id;
+        return this.run(() => this.api("POST", `/api/targets/${id}/scan`, {}), "Workflow scan finished.");
+      case "scan-open":
+        this.scanOpen = Number(el.closest("tr")?.querySelector<HTMLElement>('[data-action="target-scan"]')?.dataset.id);
+        return this.render();
+      case "scan-close":
+        this.scanOpen = null;
         return this.render();
       case "target-verify":
         this.verify = { targetId: id, since: Date.now(), data: null };

@@ -24,6 +24,7 @@ import { SETTINGS } from "./settings-schema.ts";
 import { parseSize } from "./shared.ts";
 import { cacheToken, type CacheServer } from "./cache-server.ts";
 import type { DiskStatus } from "./disk.ts";
+import type { WorkflowScanner } from "./workflow-scan.ts";
 import { generateAllowlist, type EgressLog } from "./egress.ts";
 import { atLeast, GitHubLogin, parseRoleMap, requiredRole, roleFor, sameSecret, type GitHubIdentity, type Role } from "./auth.ts";
 import { MAX_DEBUG_MINUTES, type DebugSessions, type TermSocket, type Terminals } from "./debug.ts";
@@ -46,6 +47,8 @@ export interface ServerDeps {
   maintenance?: Maintenance;
   nodes?: NodeRegistry;
   debug?: DebugSessions;
+  /** Workflow risk scan (#63). */
+  scanner?: WorkflowScanner<Target>;
   /** Egress audit records (#61). */
   egress?: EgressLog;
   /** Disk-pressure guard (#60), filled in once started. */
@@ -696,12 +699,21 @@ export function createHandler(d: ServerDeps) {
     if (path === "/api/targets" && method === "GET") {
       const errors = d.watcher.status().targetErrors;
       const now = Date.now();
-      return json(store.listTargets().map((t) => ({ ...t, error: errors[t.id] ?? null, active: orch.activeForTarget(t.id), usedMinutesToday: Math.round(store.usageSeconds(t.name, now) / 60) })));
+      return json(store.listTargets().map((t) => ({ ...t, error: errors[t.id] ?? null, active: orch.activeForTarget(t.id), usedMinutesToday: Math.round(store.usageSeconds(t.name, now) / 60), scan: store.scanResult(t.id) })));
     }
     if (path === "/api/targets" && method === "POST") {
       const t = store.createTarget(parseTargetInput(await body(req), globalMax));
       void orch.reconcile();
+      // risk scan in the background: it never blocks or fails the add (#63)
+      d.scanner?.scan(t).catch((e: Error) => d.logs.publish("orchestrator", `[ghaar] workflow scan of ${t.name} failed: ${e.message}`));
       return json(t, 201);
+    }
+    const scanM = /^\/api\/targets\/(\d+)\/scan$/.exec(path);
+    if (scanM) {
+      const t = store.getTarget(Number(scanM[1]));
+      if (!t) throw new HttpError(404, "target not found");
+      if (method === "POST") return json(await d.scanner!.scan(t));
+      return json(store.scanResult(t.id));
     }
     if (path === "/api/targets/test-token" && method === "POST") {
       const b = await body<{ kind: TargetKind; name: string; token?: string; credentialId?: number }>(req);
