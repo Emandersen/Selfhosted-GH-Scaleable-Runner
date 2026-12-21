@@ -18,7 +18,6 @@ import {
   capBar,
   standbyText,
   renderActionsCache,
-  renderEnergy,
   renderEgress,
   cleanupTag,
   scanTag,
@@ -1251,27 +1250,6 @@ describe("users and roles UI (#24)", () => {
     H.confirmAnswer = true;
     await H.click('[data-action="oauth-secret-clear"]');
     expect(H.last("/api/github-app/oauth-secret")!.body).toEqual({});
-  });
-});
-
-describe("energy panel (#57)", () => {
-  test("price, 24h curve with over-limit bars, held jobs; unknown price says nothing is held", () => {
-    expect(renderEnergy(null, NOW)).toBe("");
-    const e = { zone: "DK1", maxEurPerMwh: 100, price: 250, error: null, curve: [{ start: NOW, eurPerMwh: 250 }, { start: NOW + 3600_000, eurPerMwh: 50 }, { start: NOW + 7200_000, eurPerMwh: -5 }], held: [{ jobId: 1, repo: "o/<r>", name: "build", since: NOW, reason: "power 250 €/MWh > 100 (DK1)", until: NOW + 30 * 60_000 }, { jobId: 2, repo: "o/r", name: "x", since: NOW, reason: "r", until: null }] };
-    const html = renderEnergy(e, NOW);
-    expect(html).toContain('<span class="warn">250 €/MWh</span>');
-    expect(html).toContain('class="a" style="height:100%"');
-    expect(html).toContain('class="s" style="height:20%"');
-    expect(html).toContain('style="height:2%"'); // negative prices still get a sliver
-    expect(html).toContain("o/&lt;r&gt; › build · power 250 €/MWh &gt; 100 (DK1) · up to 30m 0s more");
-    expect(html).not.toContain("x · r · up to");
-    const cheap = renderEnergy({ ...e, price: 40, held: [], curve: [] }, NOW);
-    expect(cheap).toContain('<span class="ok">40 €/MWh</span>');
-    expect(cheap).not.toContain("data-curve");
-    expect(cheap).not.toContain("data-held");
-    expect(renderEnergy({ ...e, price: null, error: "Energi Data Service: HTTP 503", held: [], curve: [] }, NOW)).toContain("no current price (Energi Data Service: HTTP 503): nothing is held");
-    expect(renderEnergy({ ...e, price: null, error: null, held: [], curve: [] }, NOW)).toContain("no current price: nothing is held");
-    expect(renderDashboard(status({ watcher: { ...status().watcher, energy: e } }), [], null, NOW)).toContain("data-energy");
   });
 });
 

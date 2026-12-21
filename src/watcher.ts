@@ -4,7 +4,6 @@ import { utcDay, type Store } from "./db.ts";
 import { GitHubAuthError, rateKey, type GitHub, type RateLimit } from "./github.ts";
 import type { LogBus } from "./logs.ts";
 import { splitSized } from "./runner-spec.ts";
-import { holdReason, type PriceFeed } from "./energy.ts";
 import { profileMatches, type Orchestrator } from "./orchestrator.ts";
 import { AUTOSCALE_LABEL, type Profile, type QueuedJob, type Target } from "./types.ts";
 
@@ -65,14 +64,7 @@ export interface WatcherDeps {
   logs: LogBus;
   tokens: TokenSource;
   alert: (a: Alert) => Promise<unknown>;
-  /** Day-ahead prices (#57); absent = never hold for price. */
-  prices?: PriceFeed;
   now?: () => number;
-}
-
-/** Low-priority lane (#19) and scheduled runs may wait for cheap power; everything else never does (#57). */
-export function deferrable(target: Target, job: QueuedJob): boolean {
-  return jobPriority(target, job) === 0 || job.event === "schedule";
 }
 
 export class Watcher {
@@ -93,7 +85,6 @@ export class Watcher {
   /** High-priority jobs the last poll could not place; webhook jobs of lower priority wait behind them. */
   private backlog = new Set<number>();
   /** Jobs held for expensive power (#57): job id → when first seen + why (shown on the dashboard). */
-  readonly held = new Map<number, { repo: string; name: string; since: number; reason: string; until: number | null }>();
   /** "targetId:day" of targets held over their daily quota (alerted once per day). */
   private quotaHeld = new Set<string>();
 
@@ -170,7 +161,6 @@ export class Watcher {
   private async pollAll(only?: (t: Target) => boolean): Promise<void> {
     if (this.d.orch.draining || this.d.orch.stopping) return;
     const targets = this.d.store.listTargets().filter((t) => t.enabled && (!only || only(t)));
-    void this.d.prices?.ensure(this.d.store.getSettings().priceZone);
     const found = await Promise.all(targets.map((t) => this.fetchTarget(t)));
     this.backlog = await this.offer(found.flat());
     const cutoff = this.now() - DISPATCH_TTL_MS;
@@ -229,7 +219,6 @@ export class Watcher {
         if (jobPriority(target, job)) backlog.add(job.id);
         continue;
       }
-      if (deferrable(target, job) && this.holdForPrice(job)) continue;
       const profile = job.fork ? this.forkProfile(target, base) : base;
       if (!profile) {
         // Remember it so the block is logged once, not on every poll.
@@ -327,23 +316,6 @@ export class Watcher {
     }
   }
 
-  /** Holds a deferrable job while power is above PRICE_MAX_EUR, up to PRICE_MAX_DELAY_MIN (#57); unknown price ⇒ run. */
-  private holdForPrice(job: QueuedJob): boolean {
-    const s = this.d.store.getSettings();
-    const policy = { zone: s.priceZone, maxEurPerMwh: s.priceMaxEur, maxDelayMin: s.priceMaxDelayMin };
-    const since = this.held.get(job.id)?.since ?? job.createdAt ?? this.now();
-    const reason = holdReason(policy, this.d.prices?.current(policy.zone) ?? null, since, this.now());
-    if (!reason) {
-      if (this.held.delete(job.id)) this.d.logs.publish("orchestrator", `[ghaar] energy: releasing ${job.repo} › ${job.name}`);
-      return false;
-    }
-    if (!this.held.has(job.id)) this.d.logs.publish("orchestrator", `[ghaar] energy: holding ${job.repo} › ${job.name}: ${reason}`);
-    const cheap = this.d.prices!.nextAtOrBelow(policy.zone, policy.maxEurPerMwh);
-    const deadline = since + policy.maxDelayMin * 60_000;
-    this.held.set(job.id, { repo: job.repo, name: job.name, since, reason, until: cheap === null ? deadline : Math.min(cheap, deadline) });
-    return true;
-  }
-
   /** Whether the target used up today's runner-minutes; alerts once per target and day. */
   private async overQuota(target: Target): Promise<boolean> {
     if (!target.dailyMinutes) return false;
@@ -414,23 +386,7 @@ export class Watcher {
       webhook: { lastAt: this.webhookAt, count: this.webhookCount, healthy: this.webhooksHealthy() },
       pollSeconds: this.pollSeconds(),
       rateLimits: this.rateLimits(),
-      energy: this.energyStatus(),
     };
   }
 
-  /** Price now, the next 24 h and the held jobs, for the dashboard (#57). */
-  energyStatus() {
-    const s = this.d.store.getSettings();
-    if (!s.priceZone) return null;
-    const cut = this.now() - 3600_000;
-    for (const [id, h] of this.held) if (h.since < cut - s.priceMaxDelayMin * 60_000) this.held.delete(id); // long gone
-    return {
-      zone: s.priceZone,
-      maxEurPerMwh: s.priceMaxEur,
-      price: this.d.prices?.current(s.priceZone) ?? null,
-      curve: this.d.prices?.curve(s.priceZone) ?? [],
-      error: this.d.prices?.lastError ?? null,
-      held: [...this.held].map(([jobId, h]) => ({ jobId, ...h })),
-    };
-  }
 }

@@ -6,7 +6,6 @@
 import { parseWindows } from "./maintenance.ts";
 import { parseRoleMap } from "./auth.ts";
 import { parseSlo } from "./slo.ts";
-import { ENTSOE_ZONES } from "./energy.ts";
 
 export type SettingType = "int" | "string" | "secret" | "bool";
 
@@ -51,10 +50,6 @@ function httpUrl(key: string): (v: string) => void {
   };
 }
 
-function zone(v: string): void {
-  if (v && !(v in ENTSOE_ZONES)) throw new Error(`priceZone must be one of ${Object.keys(ENTSOE_ZONES).join(", ")} (or blank)`);
-}
-
 function price(v: string): void {
   if (!/^\d+(\.\d+)?$/.test(v)) throw new Error("hostedPricePerMinute must be a number like 0.008");
 }
@@ -77,10 +72,6 @@ export const SETTINGS: SettingDef[] = [
   { key: "localCacheMaxGb", env: "LOCAL_CACHE_MAX_GB", type: "int", min: 1, editable: true, hint: "LAN cache size cap; least recently used entries are evicted" },
   { key: "githubRoleMap", env: "GITHUB_ROLE_MAP", type: "string", editable: true, placeholder: "alice=admin, acme/sre=operator, acme=viewer", hint: "who may sign in with GitHub and as what: login, org or org/team = viewer | operator | admin; everyone else is refused", validate: (v) => void parseRoleMap(v) },
   { key: "sizedLabels", env: "SIZED_LABELS", type: "bool", editable: true, hint: "jobs may size their runner with labels: runs-on: [self-hosted-autoscale, cpu-4, mem-8g] (within each profile's caps)" },
-  { key: "priceZone", env: "PRICE_ZONE", type: "string", editable: true, placeholder: "DK1", hint: "hold low-priority and scheduled jobs while day-ahead power is expensive; DK1/DK2 need no key, other EU zones an ENTSO-E token; blank = off", validate: zone },
-  { key: "priceMaxEur", env: "PRICE_MAX_EUR", type: "int", min: 0, editable: true, hint: "EUR/MWh: deferrable jobs wait while the price is above this" },
-  { key: "priceMaxDelayMin", env: "PRICE_MAX_DELAY_MIN", type: "int", min: 1, editable: true, hint: "…but never longer than this many minutes" },
-  { key: "entsoeToken", env: "ENTSOE_TOKEN", type: "secret", editable: true, hint: "ENTSO-E Transparency Platform security token (free; for non-Danish zones)" },
   { key: "diskLowPct", env: "DISK_LOW_PCT", type: "int", min: 1, editable: true, hint: "free-space % below which GHAAR prunes (dangling images, stopped runners, build cache, oldest unused cache images)" },
   { key: "diskHighPct", env: "DISK_HIGH_PCT", type: "int", min: 1, editable: true, hint: "…and stops pruning once free space is back above this %" },
   { key: "diskPruneBuildCache", env: "DISK_PRUNE_BUILD_CACHE", type: "bool", editable: true, hint: "also prune Docker's build cache when disk is low (host-wide: affects builds outside GHAAR too)" },
