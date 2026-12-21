@@ -22,7 +22,6 @@ import { createHandler, websocketHandlers } from "./server.ts";
 import { DebugSessions, Terminals, type TermSocket } from "./debug.ts";
 import { CacheServer } from "./cache-server.ts";
 import { SloMonitor, sloSetting } from "./slo.ts";
-import { EnergiDataService, EntsoE, entsoeToken, PriceFeed, refreshPrices } from "./energy.ts";
 import { auditPrune, DiskGuard, dockerDiskOps } from "./disk.ts";
 import { EgressAudit, EgressLog, egressNotice } from "./egress.ts";
 import { scanNotice, scanStaleTargets, WorkflowScanner } from "./workflow-scan.ts";
@@ -76,10 +75,6 @@ export async function startApp(opts: AppOptions) {
     ntfyUrl: opts.env.NTFY_URL ?? "",
     slackWebhook: opts.env.SLACK_WEBHOOK ?? "",
     queueWaitSlo: opts.env.QUEUE_WAIT_SLO ?? "",
-    priceZone: opts.env.PRICE_ZONE ?? "",
-    priceMaxEur: Number(opts.env.PRICE_MAX_EUR || 100),
-    priceMaxDelayMin: Number(opts.env.PRICE_MAX_DELAY_MIN || 360),
-    entsoeToken: opts.env.ENTSOE_TOKEN ?? "",
     diskLowPct: Number(opts.env.DISK_LOW_PCT || 15),
     diskHighPct: Number(opts.env.DISK_HIGH_PCT || 25),
     diskCriticalPct: Number(opts.env.DISK_CRITICAL_PCT || 5),
@@ -121,8 +116,7 @@ export async function startApp(opts: AppOptions) {
   const egress = new EgressAudit({ dir: join(cfg.dataDir, "egress"), hostDir: join(cfg.hostDataDir, "egress"), log: egressLog, owner: orch.egressOwner.bind(orch), siblingOwner: docker.siblingOwner.bind(docker), onNew: egressNotice.bind(null, { logs, alert, settings: store.getSettings.bind(store) }) });
   orchDeps.egress = egress;
   const cache = new CacheServer({ dir: join(cfg.dataDir, "actions-cache"), settings: store.getSettings.bind(store), scope: orch.cacheScope.bind(orch), log: logs.publish.bind(logs, "orchestrator") });
-  const prices = new PriceFeed([new EnergiDataService(fetchFn), new EntsoE(fetchFn, entsoeToken.bind(null, store))]);
-  const watcher = new Watcher({ store, gh, orch, logs, alert, tokens, prices });
+  const watcher = new Watcher({ store, gh, orch, logs, alert, tokens });
   const nodes = new NodeRegistry({ store, orch, logs, alert, version: pkg.version });
   const maintenance = new Maintenance({ orch, settings: () => store.getSettings(), logs, alert });
   const slo = new SloMonitor({ slo: sloSetting.bind(null, store), waits: metrics.waitSamples.bind(metrics), pools: orch.pools.bind(orch), saturated: orch.saturated.bind(orch), alert });
@@ -159,8 +153,6 @@ export async function startApp(opts: AppOptions) {
   watcher.start();
   maintenance.start();
   const sloTimer = setInterval(slo.tick.bind(slo), 30_000);
-  void refreshPrices(prices, store);
-  const priceTimer = setInterval(refreshPrices.bind(null, prices, store), 3600_000);
   const disk = new DiskGuard({ paths: [cfg.dataDir, cfg.hostTmpDir], ops: dockerDiskOps(docker), settings: store.getSettings.bind(store), inUse: orch.inUseImages.bind(orch), pause: orch.setDiskPaused.bind(orch), alert, log: logs.publish.bind(logs, "orchestrator"), audit: auditPrune.bind(null, store) });
   diskRef.guard = disk;
   const diskTimer = setInterval(disk.tick.bind(disk), 60_000);
@@ -178,7 +170,6 @@ export async function startApp(opts: AppOptions) {
     nodes.stop();
     clearInterval(debugSweep);
     clearInterval(sloTimer);
-    clearInterval(priceTimer);
     clearInterval(diskTimer);
     clearInterval(egressTimer);
     clearInterval(scanTimer);

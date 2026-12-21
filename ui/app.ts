@@ -124,7 +124,6 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
     ${s.maintenance ? `<div class="warn" data-maintenance>maintenance window ${s.maintenance.phase === "active" ? "in progress" : "starting soon"}: ${new Date(s.maintenance.start).toISOString().slice(0, 16).replace("T", " ")} – ${new Date(s.maintenance.end).toISOString().slice(11, 16)} UTC${s.maintenance.autoDrained ? " · drained automatically, resumes after" : s.draining ? "" : " · resumed by hand"}</div>` : ""}
     ${s.waiting?.length ? `<div class="warn" data-waiting>${(s.waiting as Json[]).map((w) => `waiting: ${h(w.target)} job ${w.jobId} · ${h(w.reason)}`).join("<br>")}</div>` : ""}
     ${s.watcher.lastError ? `<div class="err">watcher: ${h(s.watcher.lastError)}</div>` : ""}
-    ${renderEnergy(s.watcher.energy ?? null, now)}
     ${s.disk?.paused ? `<div class="err" data-disk-paused>disk almost full (${s.disk.freePct}% free on ${h(s.disk.path)}): not starting new runners until space is freed</div>` : ""}
     ${s.lastError ? `<div class="err">${h(s.lastError)}</div>` : ""}
     <div class="split">
@@ -176,18 +175,6 @@ export function renderEgress(e: Json | null, now: number): string {
     .join("");
   return `<h2>egress (audit) <span class="dim">· DNS lookups by audited profiles; nothing is blocked</span></h2>${table(["domain", "repo", ">lookups", "last job", "last seen"], rows, "")}
     <details data-allowlist><summary>generated allowlist (${(e.allowlist as string[]).length})</summary><pre class="logs" style="height:auto">${(e.allowlist as string[]).map(h).join("\n")}</pre></details>`;
-}
-
-/** Power price now, the next 24 h and jobs held for cheaper power (#57). */
-export function renderEnergy(e: Json | null, now: number): string {
-  if (!e) return "";
-  const max = Math.max(e.maxEurPerMwh, ...(e.curve as Json[]).map((c) => c.eurPerMwh), 1);
-  const bars = (e.curve as Json[])
-    .map((c) => `<i title="${new Date(c.start).toISOString().slice(11, 16)} UTC · ${c.eurPerMwh} €/MWh" class="${c.eurPerMwh > e.maxEurPerMwh ? "a" : "s"}" style="height:${Math.max(2, Math.round((Math.max(0, c.eurPerMwh) / max) * 100))}%"></i>`)
-    .join("");
-  const held = (e.held as Json[]).map((x) => `<li>${h(x.repo)} › ${h(x.name)} · ${h(x.reason)}${x.until ? ` · up to ${formatDuration(Math.max(0, Math.round((x.until - now) / 1000)))} more` : ""}</li>`).join("");
-  const price = e.price === null ? `<span class="dim">no current price${e.error ? ` (${h(e.error)})` : ""}: nothing is held</span>` : `<span class="${e.price > e.maxEurPerMwh ? "warn" : "ok"}">${Math.round(e.price)} €/MWh</span> <span class="dim">limit ${e.maxEurPerMwh}</span>`;
-  return `<div class="energy" data-energy><span class="dim">POWER ${h(e.zone)}</span> ${price}${bars ? `<span class="spark" data-curve>${bars}</span>` : ""}${held ? `<ul class="held" data-held>${held}</ul>` : ""}</div>`;
 }
 
 /** "used/max" with a small meter (#16). */

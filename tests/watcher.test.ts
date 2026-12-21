@@ -4,7 +4,7 @@ import { GitHub, GitHubAuthError } from "../src/github.ts";
 import { LogBus } from "../src/logs.ts";
 import type { Orchestrator } from "../src/orchestrator.ts";
 import type { QueuedJob, Target } from "../src/types.ts";
-import { branchMatches, deferrable, jobPriority, nextDelay, wants, Watcher } from "../src/watcher.ts";
+import { branchMatches, jobPriority, nextDelay, wants, Watcher } from "../src/watcher.ts";
 import { patTokens, testStore, until } from "./helpers.ts";
 
 describe("nextDelay", () => {
@@ -50,10 +50,7 @@ function setup() {
   } as unknown as Orchestrator;
   const alerts: string[] = [];
   const logs = new LogBus();
-  // day-ahead price stub (#57): null = unknown
-  const power = { price: null as number | null, cheapAt: null as number | null };
-  const prices = { ensure: () => null, current: () => power.price, nextAtOrBelow: () => power.cheapAt, curve: () => (power.price === null ? [] : [{ start: now, eurPerMwh: power.price }]), lastError: null } as never;
-  const w = new Watcher({ store, gh, orch, logs, alert: async (a) => alerts.push(a.title), tokens: patTokens(store), now: () => now, prices });
+  const w = new Watcher({ store, gh, orch, logs, alert: async (a) => alerts.push(a.title), tokens: patTokens(store), now: () => now });
   return {
     store, gh, orch, w, logs, alerts, dispatched, target, jobIds,
     lose: (id: number) => lostHandlers.forEach((f) => f(id)),
@@ -62,7 +59,6 @@ function setup() {
     setFail: (e: Error | null) => (fail = e),
     setAccept: (a: boolean) => (accept = a),
     advance: (ms: number) => (now += ms),
-    power,
     now: () => now,
   };
 }
@@ -129,72 +125,6 @@ describe("GitHub rate limits (#68)", () => {
     expect(c.w.status().rateLimits[0]!.exhaustAt).toBe(c.now() + 8 * 60_000);
     c.gh.rates.set(key, { remaining: 800, limit: 5000, resetAt: c.now() + 60_000, seenAt: c.now() });
     expect(c.w.status().rateLimits[0]!.exhaustAt).toBeNull(); // resets first
-  });
-});
-
-describe("electricity price (#57)", () => {
-  const expensive = (c: ReturnType<typeof setup>) => {
-    c.store.updateSettings({ priceZone: "DK1", priceMaxEur: 100, priceMaxDelayMin: 60 });
-    c.power.price = 250;
-  };
-
-  test("low-priority job held while price above threshold", async () => {
-    const c = setup();
-    expensive(c);
-    c.power.cheapAt = c.now() + 30 * 60_000;
-    c.setJobs([{ ...job(1), branch: "feature/x", event: "push", createdAt: c.now() }]);
-    await c.w.tick();
-    expect(c.dispatched).toEqual([]);
-    const e = c.w.status().energy!;
-    expect(e).toMatchObject({ zone: "DK1", maxEurPerMwh: 100, price: 250, error: null });
-    expect(e.held).toEqual([{ jobId: 1, repo: "o/r", name: "j1", since: c.now(), reason: "power 250 €/MWh > 100 (DK1)", until: c.now() + 30 * 60_000 }]);
-    expect(c.logs.recent().some((l) => l.line.includes("energy: holding o/r › j1"))).toBe(true);
-    // price drops → released and dispatched
-    c.power.price = 90;
-    c.advance(30 * 60_000);
-    await c.w.tick();
-    expect(c.dispatched).toEqual(["o/r"]);
-    expect(c.w.status().energy!.held).toEqual([]);
-    expect(c.logs.recent().some((l) => l.line.includes("energy: releasing o/r › j1"))).toBe(true);
-    // unknown price (API down) never holds; zone off → no energy status
-    c.power.price = null;
-    c.setJobs([{ ...job(2), branch: "feature/y" }]);
-    await c.w.tick();
-    expect(c.dispatched).toHaveLength(2);
-    c.store.updateSettings({ priceZone: "" });
-    expect(c.w.status().energy).toBeNull();
-  });
-
-  test("held job released at max delay", async () => {
-    const c = setup();
-    expensive(c);
-    c.power.cheapAt = null; // not cheap within the known curve
-    c.setJobs([{ ...job(1), event: "schedule", branch: "main" }]); // scheduled runs are deferrable even on main
-    await c.w.tick();
-    expect(c.w.status().energy!.held[0]).toMatchObject({ jobId: 1, until: c.now() + 60 * 60_000 });
-    c.advance(59 * 60_000);
-    await c.w.tick();
-    expect(c.dispatched).toEqual([]);
-    c.advance(60_000);
-    await c.w.tick();
-    expect(c.dispatched).toEqual(["o/r"]); // waited its maximum: runs even though power is still expensive
-    // entries of jobs that vanished (cancelled) are dropped eventually
-    c.setJobs([{ ...job(3), branch: "x" }]);
-    await c.w.tick();
-    c.setJobs([]);
-    c.advance(3 * 3600_000);
-    expect(c.w.status().energy!.held).toEqual([]);
-  });
-
-  test("high-priority job never held", async () => {
-    const c = setup();
-    expensive(c);
-    c.setJobs([{ ...job(1), branch: "main", event: "push" }, { ...job(2), branch: "release/1.0", event: "workflow_dispatch" }]);
-    await c.w.tick();
-    expect(c.dispatched).toEqual(["o/r", "o/r"]);
-    expect(c.w.status().energy!.held).toEqual([]);
-    expect(deferrable(c.target, { ...job(9), branch: "main", event: "push" })).toBe(false);
-    expect(deferrable(c.target, { ...job(9), branch: "main", event: "pull_request" })).toBe(true);
   });
 });
 
