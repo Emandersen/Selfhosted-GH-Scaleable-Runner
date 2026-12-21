@@ -384,6 +384,14 @@ export function renderJobs(jobs: Json[], detail: Json | null): string {
   return `${detailHtml}<h2>job history</h2>${table(["repo", "job", "profile", ">duration", "status", "finished"], rows, "no jobs yet")}`;
 }
 
+/** LAN actions/cache server stats (#21). */
+export function renderActionsCache(a: Json | null | undefined): string {
+  if (!a) return "";
+  if (!a.enabled) return `<h2>actions/cache</h2><p class="dim" data-actions-cache>using GitHub's cache · set LOCAL_CACHE_URL in Settings to serve it from this controller</p>`;
+  const lookups = a.hits + a.misses;
+  return `<h2>actions/cache · LAN server</h2><p data-actions-cache>${a.entries} entries · ${formatBytes(a.bytes)} of ${formatBytes(a.maxBytes)} · ${lookups ? `${Math.round((a.hits / lookups) * 100)}% hit rate (${a.hits}/${lookups})` : "no lookups yet"}</p>`;
+}
+
 export function renderCache(c: Json, now: number): string {
   const rows = c.images
     .map(
@@ -397,6 +405,7 @@ export function renderCache(c: Json, now: number): string {
     .join("");
   return `<h2>cached images <span class="dim">· ttl ${c.ttlDays}d</span></h2>${table(["image", ">size", "age", "ttl", ""], rows, "no cached images")}
     <h2>shared host caches</h2>${table(["dir", ">size"], disk, "none")}
+    ${renderActionsCache(c.actionsCache)}
     <p class="row"><button data-action="cache-clear-disk" class="btn">clear disk caches</button><button data-action="cache-clear-all" class="btn bad">clear all caches</button></p>`;
 }
 

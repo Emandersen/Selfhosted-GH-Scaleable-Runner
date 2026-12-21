@@ -11,6 +11,7 @@ import type { Docker } from "./docker.ts";
 import type { Exec } from "./exec.ts";
 import { latestRunnerAsset, type FetchFn } from "./github.ts";
 import { buildRunArgs } from "./runner-spec.ts";
+import { patchResultsUrl } from "./cache-server.ts";
 import type { ResourceLimits } from "./types.ts";
 
 /** What the controller asks a host to start. Paths are the host's business. */
@@ -30,6 +31,8 @@ export interface ContainerSpec {
   isolated?: boolean;
   /** JIT config for an active runner (written to the .jit handoff file before the container starts). */
   jit?: string;
+  /** LAN actions/cache (#21): ACTIONS_RESULTS_URL for the runner; its worker is patched so the value reaches actions. */
+  resultsUrl?: string;
 }
 
 export interface HostInventory {
@@ -271,6 +274,7 @@ export class LocalHost implements RunnerHost {
       await this.updating;
       const cp = await this.d.exec.run(["cp", "-a", "--reflink=auto", `${this.runnerDistDir}/.`, runnerDir]);
       if (cp.code !== 0) throw new Error(`copying actions-runner failed: ${cp.stderr}`);
+      if (s.resultsUrl) patchResultsUrl(join(runnerDir, "bin", "Runner.Worker.dll"));
       if (s.jit) await this.writeJit(s.name, s.jit);
       const fromCache = s.useCache && (await this.cacheValid(s.cacheRef, s.cacheTtlDays));
       await this.d.docker.run(
@@ -286,6 +290,7 @@ export class LocalHost implements RunnerHost {
           hostTmp: join(this.d.cfg.hostTmpDir, s.name, "tmp"),
           hostRunnerDir: this.hostRunnerDir(s.name),
           hostDataDir: this.d.cfg.hostDataDir,
+          ...(s.resultsUrl ? { env: { ACTIONS_RESULTS_URL: s.resultsUrl } } : {}),
         }),
       );
       return { fromCache };

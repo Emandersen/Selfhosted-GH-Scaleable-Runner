@@ -8,8 +8,9 @@ import { LogBus } from "../src/logs.ts";
 import { Orchestrator } from "../src/orchestrator.ts";
 import { createHandler, hostCapacity, parseCookies, parseProfileInput, parseSize, redact, websocketHandlers } from "../src/server.ts";
 import { DebugSessions, Terminals, type SpawnPty, type TermSocket } from "../src/debug.ts";
+import { CacheServer } from "../src/cache-server.ts";
 import { Watcher } from "../src/watcher.ts";
-import { FakeExec, FakeFetch, jsonRes, pat, seedRunnerDist, testConfig, testStore, until } from "./helpers.ts";
+import { FakeExec, FakeFetch, jsonRes, pat, seedRunnerDist, tempDir, testConfig, testStore, until } from "./helpers.ts";
 import { GitHubApp, Tokens } from "../src/github-app.ts";
 
 const HOOKS = new URL("../hooks", import.meta.url).pathname;
@@ -1132,5 +1133,43 @@ describe("debug terminal (#20)", () => {
     } finally {
       server.stop(true);
     }
+  });
+});
+
+describe("LAN actions/cache (#21)", () => {
+  test("/_cache is token-authenticated (no session), 404 when disabled; /api/cache reports stats; URL setting validated", async () => {
+    const c = setup();
+    // no cache server wired → 404, never the UI or the session check
+    const none = await c.call("GET", "/_cache/tokenAAAAAAAAAAAAAAAA/blob/1");
+    expect(none.status).toBe(404);
+    const cfg = testConfig({ HOOKS_DIR: HOOKS });
+    const store = testStore();
+    const exec = new FakeExec();
+    const fetch = new FakeFetch();
+    const gh = new GitHub(fetch.fn, "https://api");
+    const app = new GitHubApp(store, gh, fetch.fn, Date.now, "https://api", "https://gh");
+    const tokens = new Tokens(store, app);
+    const logs = new LogBus();
+    const orch = new Orchestrator({ cfg, store, docker: new Docker(exec), gh, logs, exec, fetch: fetch.fn, alert: async () => {}, tokens });
+    const cache = new CacheServer({ dir: tempDir(), settings: store.getSettings.bind(store), scope: (t) => (t === "tokenAAAAAAAAAAAAAAAA" ? "o/r" : null), log: () => {} });
+    const watcher = new Watcher({ store, gh, orch, logs, alert: async () => {}, tokens });
+    const handle = createHandler({ cfg, store, orch, watcher, gh, docker: new Docker(exec), logs, exec, fetch: fetch.fn, tokens, app, cache, indexHtml: "", appJs: "", detected: null });
+    const srv = { timeout: () => {} };
+    const rpc = (token: string) =>
+      handle(new Request(`http://ghaar.lan/_cache/${token}/twirp/github.actions.results.api.v1.CacheService/GetCacheEntryDownloadURL`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "k", version: "v" }) }), srv);
+    expect(await (await rpc("tokenAAAAAAAAAAAAAAAA")).json()).toEqual({ ok: false, signed_download_url: "", matched_key: "" });
+    expect((await rpc("tokenZZZZZZZZZZZZZZZZ")).status).toBe(404);
+    expect((await handle(new Request("http://ghaar.lan/_cache/x/blob/1"), srv)).status).toBe(404); // malformed token
+    // stats on the Cache tab (session required)
+    const session = `ghaar_session=${store.createSession()}`;
+    exec.on((x) => (x[0] === "du" ? { stdout: "0\tx" } : undefined));
+    const stats = async () => (await (await handle(new Request("http://ghaar.lan/api/cache", { headers: { cookie: session } }), srv)).json()).actionsCache;
+    expect(await stats()).toMatchObject({ enabled: false, entries: 0, misses: 1, maxBytes: 10 * 1024 ** 3 });
+    store.updateSettings({ localCacheUrl: "http://127.0.0.1:18080" });
+    expect((await stats()).enabled).toBe(true);
+    // the URL setting must be a bare origin (it's put in front of runner tokens)
+    for (const bad of ["ftp://x", "not a url", "http://u:p@x", "http://x/path", "http://x?q=1", "http://x#f"]) expect(() => store.updateSettings({ localCacheUrl: bad })).toThrow("localCacheUrl must be");
+    store.updateSettings({ localCacheUrl: "" });
+    expect(store.getSettings().localCacheUrl).toBe("");
   });
 });

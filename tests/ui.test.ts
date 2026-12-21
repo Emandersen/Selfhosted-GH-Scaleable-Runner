@@ -17,6 +17,7 @@ import {
   renderNodes,
   capBar,
   standbyText,
+  renderActionsCache,
   renderDebug,
   renderLogLines,
   renderGitHubApp,
@@ -345,6 +346,12 @@ describe("pure helpers", () => {
     expect(d).toContain('class="">weird');
     expect(renderJobs([{ ...jobs[0], status: "infra" }], null)).toContain('class="warn">infra');
     expect(renderCache({ ttlDays: 0, images: [], disk: {} }, NOW)).toContain("no cached images");
+    // LAN actions/cache stats (#21)
+    expect(renderActionsCache(null)).toBe("");
+    expect(renderActionsCache({ enabled: false })).toContain("using GitHub's cache");
+    expect(renderActionsCache({ enabled: true, entries: 3, bytes: 2048, maxBytes: 10 * 1024 ** 3, hits: 3, misses: 1 })).toContain("3 entries · 2.0 KB of 10.0 GB · 75% hit rate (3/4)");
+    expect(renderActionsCache({ enabled: true, entries: 0, bytes: 0, maxBytes: 1024, hits: 0, misses: 0 })).toContain("no lookups yet");
+    expect(renderCache({ ttlDays: 0, images: [], disk: {}, actionsCache: { enabled: false } }, NOW)).toContain("data-actions-cache");
     const c = renderCache(cache, NOW);
     expect(c).toContain("expired");
     expect(c).toContain("left");

@@ -237,7 +237,7 @@ export class Store {
   constructor(
     path: string,
     private key: Buffer,
-    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt">> & { minStandbyRunners: number; maxJobMinutes: number },
+    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb">> & { minStandbyRunners: number; maxJobMinutes: number },
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
@@ -295,6 +295,8 @@ export class Store {
       maintenanceLeadMinutes: num("maintenanceLeadMinutes", d.maintenanceLeadMinutes ?? 30),
       hostedPricePerMinute: str("hostedPricePerMinute", d.hostedPricePerMinute ?? "0.008"),
       prepullAt: str("prepullAt", d.prepullAt ?? ""),
+      localCacheUrl: str("localCacheUrl", d.localCacheUrl ?? "").replace(/\/+$/, ""),
+      localCacheMaxGb: num("localCacheMaxGb", d.localCacheMaxGb ?? 10),
       publicBadge: (this.getRaw("publicBadge") ?? String(d.publicBadge ?? false)) === "true",
     };
   }
