@@ -243,7 +243,7 @@ export function createHandler(d: ServerDeps) {
   const { store, orch } = d;
   const metrics = d.metrics ?? new Metrics();
 
-  function parseTargetInput(b: Record<string, unknown>, globalMax: number): TargetInput {
+  function parseTargetInput(b: Record<string, unknown>): TargetInput {
     const kind = b.kind as TargetKind;
     if (kind !== "org" && kind !== "repo") throw new HttpError(400, "kind must be org or repo");
     const name = String(b.name ?? "").trim();
@@ -273,7 +273,9 @@ export function createHandler(d: ServerDeps) {
     if (labelAliases.some((l) => !/^[\w.-]+$/.test(l))) throw new HttpError(400, "labels may only contain letters, digits, . _ and -");
     const priorityBranches = b.priorityBranches === undefined ? DEFAULT_PRIORITY_BRANCHES : list(b.priorityBranches);
     if (priorityBranches.some((p) => !/^[\w./*-]+$/.test(p))) throw new HttpError(400, "branch patterns may only contain letters, digits, . _ / - and *");
-    const maxConcurrency = Math.min(intField(b.maxConcurrency, "maxConcurrency", 1, 2), globalMax);
+    // Not clamped to GLOBAL_MAX_RUNNERS: remote nodes add capacity, and dispatch enforces real per-node limits (#73).
+    const maxConcurrency = intField(b.maxConcurrency, "maxConcurrency", 1, 2);
+    if (maxConcurrency > 1000) throw new HttpError(400, "maxConcurrency must be at most 1000");
     return {
       kind,
       name,
@@ -695,14 +697,13 @@ export function createHandler(d: ServerDeps) {
     }
 
     // ---- targets ----
-    const globalMax = store.getSettings().globalMaxRunners;
     if (path === "/api/targets" && method === "GET") {
       const errors = d.watcher.status().targetErrors;
       const now = Date.now();
       return json(store.listTargets().map((t) => ({ ...t, error: errors[t.id] ?? null, active: orch.activeForTarget(t.id), usedMinutesToday: Math.round(store.usageSeconds(t.name, now) / 60), scan: store.scanResult(t.id) })));
     }
     if (path === "/api/targets" && method === "POST") {
-      const t = store.createTarget(parseTargetInput(await body(req), globalMax));
+      const t = store.createTarget(parseTargetInput(await body(req)));
       void orch.reconcile();
       // risk scan in the background: it never blocks or fails the add (#63)
       d.scanner?.scan(t).catch((e: Error) => d.logs.publish("orchestrator", `[ghaar] workflow scan of ${t.name} failed: ${e.message}`));
@@ -732,7 +733,7 @@ export function createHandler(d: ServerDeps) {
     if (m) {
       const id = Number(m[1]);
       if (method === "PUT") {
-        const t = store.updateTarget(id, parseTargetInput(await body(req), globalMax));
+        const t = store.updateTarget(id, parseTargetInput(await body(req)));
         if (!t) throw new HttpError(404, "target not found");
         void orch.reconcile();
         return json(t);
@@ -787,7 +788,7 @@ export function createHandler(d: ServerDeps) {
       }
       // Settings first: a new globalMaxRunners in the same file bounds its targets.
       try {
-        const changes = importConfig(store, doc, { profile: (b) => parseProfileInput(b), target: (b) => parseTargetInput(b, store.getSettings().globalMaxRunners) }, dryRun);
+        const changes = importConfig(store, doc, { profile: (b) => parseProfileInput(b), target: (b) => parseTargetInput(b) }, dryRun);
         if (!dryRun && changes.length) void orch.reconcile();
         return json({ dryRun, changes });
       } catch (e) {

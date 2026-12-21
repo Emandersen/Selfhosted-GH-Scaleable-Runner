@@ -347,7 +347,7 @@ export function renderVerify(name: string, v: Json | null): string {
     ${field("credential", `<select name="credentialId"><option value="">— new PAT below —</option>${creds.map((c) => `<option value="${c.id}" ${t.credentialId === c.id ? "selected" : ""}>${h(c.name)}</option>`).join("")}</select>`)}
     ${field("github pat", `<input name="token" type="text" class="secret" autocomplete="off" spellcheck="false" placeholder="${t.id ? "blank = keep" : "ghp_… / github_pat_…"}">`, "stored encrypted, never shown again")}
     ${field("credential name", `<input name="credentialName" placeholder="defaults to target name">`)}
-    ${field("max concurrency", `<input name="maxConcurrency" type="number" min="1" value="${t.maxConcurrency ?? 2}">`, "bounded by GLOBAL_MAX_RUNNERS")}
+    ${field("max concurrency", `<input name="maxConcurrency" type="number" min="1" value="${t.maxConcurrency ?? 2}">`, "jobs at once for this target; the controller (GLOBAL_MAX_RUNNERS) and each node's max runners still apply")}
     ${field("MIN_WARM_RUNNERS", `<input name="minWarm" type="number" min="0" value="${t.minWarm ?? 0}">`)}
     ${field("daily runner-minutes", `<input name="dailyMinutes" type="number" min="0" value="${t.dailyMinutes ?? 0}">`, "0 = unlimited; over quota, jobs wait until the next UTC day")}
     ${field("prefer nodes", `<input name="preferNodes" value="${h(csv(t.preferNodes))}" placeholder="gpu-box">`, "node names (local = this controller) used first while they have room")}
