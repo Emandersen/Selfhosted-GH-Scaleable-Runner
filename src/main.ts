@@ -21,6 +21,7 @@ import { Maintenance } from "./maintenance.ts";
 import { createHandler, websocketHandlers } from "./server.ts";
 import { DebugSessions, Terminals, type TermSocket } from "./debug.ts";
 import { CacheServer } from "./cache-server.ts";
+import { SloMonitor, sloSetting } from "./slo.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -69,6 +70,8 @@ export async function startApp(opts: AppOptions) {
     cacheTtlDays: cfg.cacheTtlDays,
     discordWebhook: opts.env.DISCORD_WEBHOOK ?? "",
     ntfyUrl: opts.env.NTFY_URL ?? "",
+    slackWebhook: opts.env.SLACK_WEBHOOK ?? "",
+    queueWaitSlo: opts.env.QUEUE_WAIT_SLO ?? "",
     webhookSecret: opts.env.WEBHOOK_SECRET ?? "",
     autoAddNewRepos: opts.env.AUTO_ADD_NEW_REPOS === "true",
     publicBadge: opts.env.PUBLIC_BADGE === "true",
@@ -102,6 +105,7 @@ export async function startApp(opts: AppOptions) {
   const watcher = new Watcher({ store, gh, orch, logs, alert, tokens });
   const nodes = new NodeRegistry({ store, orch, logs, alert, version: pkg.version });
   const maintenance = new Maintenance({ orch, settings: () => store.getSettings(), logs, alert });
+  const slo = new SloMonitor({ slo: sloSetting.bind(null, store), waits: metrics.waitSamples.bind(metrics), pools: orch.pools.bind(orch), saturated: orch.saturated.bind(orch), alert });
 
   const handler = createHandler({
     cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app, detected,
@@ -129,6 +133,7 @@ export async function startApp(opts: AppOptions) {
   orch.start();
   watcher.start();
   maintenance.start();
+  const sloTimer = setInterval(slo.tick.bind(slo), 30_000);
   nodes.start();
   const debugSweep = setInterval(debug.sweep.bind(debug), 30_000);
 
@@ -140,6 +145,7 @@ export async function startApp(opts: AppOptions) {
     maintenance.stop();
     nodes.stop();
     clearInterval(debugSweep);
+    clearInterval(sloTimer);
     if (signalled > 1) {
       logs.publish("orchestrator", "[ghaar] second signal: force-killing all runners");
       await debug.releaseAll();

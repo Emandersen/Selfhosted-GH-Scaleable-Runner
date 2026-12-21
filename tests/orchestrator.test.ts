@@ -473,6 +473,41 @@ describe("Orchestrator", () => {
     expect(await c.orch.dispatch(t)).toBe(true);
   });
 
+  test("job alerts carry severity, fields and a GitHub link; SLO inputs: pools and saturation (#55)", async () => {
+    const c = setup();
+    c.store.updateProfile(c.store.universalProfile().id, { ...c.store.universalProfile(), minStandby: 0 });
+    await c.orch.init();
+    expect(c.orch.pools()).toEqual([{ profile: "universal", wanted: 0, ready: 0 }]);
+    expect(c.orch.saturated()).toBe(false);
+    const fail = async (jobId: number) => {
+      await c.orch.dispatch(c.target, jobId);
+      const r = [...c.orch.runners.values()].find((x) => x.jobId === jobId)!;
+      c.exec.log(r.name, "2024-01-01 Running job: build");
+      c.exec.log(r.name, "2024-01-01 Job build completed with result: Failed");
+      c.exec.exit(r.name, 1);
+      await r.exited;
+      return r.name;
+    };
+    // GitHub says which job the runner ran → direct link
+    c.fetch.on("GET", /\/actions\/runs\?per_page=10$/, () => jsonRes({ workflow_runs: [{ id: 5 }] }));
+    c.fetch.on("GET", /\/actions\/runs\/5\/jobs/, (u) => jsonRes({ jobs: [{ id: 777, status: "completed", runner_name: lastName }] }));
+    let lastName = "";
+    c.exec.on((x) => (x[1] === "run" && x.includes("-d") ? ((lastName = x[x.indexOf("--name") + 1]!), undefined) : undefined));
+    await fail(1);
+    const a = c.alerts.at(-1) as any;
+    expect(a).toMatchObject({ title: "Job failed: build", severity: "error", links: [{ label: "Open job on GitHub", url: "https://github.com/o/r/runs/777" }] });
+    expect(a.fields.map((f: any) => f.name)).toEqual(["target", "job", "runner"]);
+    // GitHub can't say → the repo's Actions page
+    c.fetch.on("GET", /\/actions\/runs\?per_page=10$/, () => jsonRes({}, 500));
+    await fail(2);
+    expect((c.alerts.at(-1) as any).links).toEqual([{ label: "GitHub Actions", url: "https://github.com/o/r/actions" }]);
+    // saturated when every slot is taken
+    c.store.updateSettings({ globalMaxRunners: 1 });
+    await c.orch.manualSpawn(c.store.universalProfile().id);
+    expect(c.orch.saturated()).toBe(true);
+    expect(c.orch.pools()[0]).toMatchObject({ profile: "universal", ready: 1 });
+  });
+
   test("burst runner gets the job id", async () => {
     const c = setup();
     c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });

@@ -5,6 +5,7 @@
  */
 import { parseWindows } from "./maintenance.ts";
 import { parseRoleMap } from "./auth.ts";
+import { parseSlo } from "./slo.ts";
 
 export type SettingType = "int" | "string" | "secret" | "bool";
 
@@ -42,6 +43,13 @@ function origin(v: string): void {
   if (!/^(\d{1,3}\.){3}\d{1,3}$|^\[[0-9a-f:]+\]$/i.test(u.hostname)) throw new Error("localCacheUrl must use an IP address (runners map a per-runner host name to it), e.g. http://127.0.0.1:18080");
 }
 
+/** Blank or an http(s) URL. */
+function httpUrl(key: string): (v: string) => void {
+  return (v) => {
+    if (v && !/^https?:\/\/[^\s]+$/.test(v)) throw new Error(`${key} must be an http(s) URL`);
+  };
+}
+
 function price(v: string): void {
   if (!/^\d+(\.\d+)?$/.test(v)) throw new Error("hostedPricePerMinute must be a number like 0.008");
 }
@@ -53,6 +61,8 @@ export const SETTINGS: SettingDef[] = [
   { key: "webhookSecret", env: "WEBHOOK_SECRET", type: "secret", editable: true, hint: "enables POST /api/webhooks/github" },
   { key: "discordWebhook", env: "DISCORD_WEBHOOK", type: "string", editable: true, placeholder: "https://discord.com/api/webhooks/…" },
   { key: "ntfyUrl", env: "NTFY_URL", type: "string", editable: true, placeholder: "https://ntfy.sh/my-topic" },
+  { key: "slackWebhook", env: "SLACK_WEBHOOK", type: "string", editable: true, placeholder: "https://hooks.slack.com/services/…", validate: httpUrl("slackWebhook") },
+  { key: "queueWaitSlo", env: "QUEUE_WAIT_SLO", type: "string", editable: true, placeholder: "p95 < 60s over 15m", hint: "alert once when jobs wait longer than this, and once when it recovers; blank = off", validate: (v) => void parseSlo(v) },
   { key: "autoAddNewRepos", env: "AUTO_ADD_NEW_REPOS", type: "bool", editable: true, hint: "serve repos newly granted to the GitHub App automatically" },
   { key: "maintenanceWindows", env: "MAINTENANCE_WINDOWS", type: "string", editable: true, placeholder: "Sun 03:00-05:00; Mon-Fri 23:30-00:15", hint: "UTC; drains before each window and resumes after", validate: parseWindows },
   { key: "maintenanceLeadMinutes", env: "MAINTENANCE_LEAD_MINUTES", type: "int", min: 0, editable: true, hint: "stop taking new jobs this many minutes before a window" },

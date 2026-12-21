@@ -752,12 +752,14 @@ describe("App", () => {
     await H.submit('[data-form="settings"]');
     expect(H.last("/api/settings")!.body.webhookSecret).toBe("newsecret");
     expect(H.app.flash).toBe("Settings saved.");
-    H.on("POST /api/settings/test-alert", { ok: true, errors: [] });
-    await H.click('[data-action="test-alert"]');
-    expect(H.app.flash).toBe("Test alert sent.");
-    H.on("POST /api/settings/test-alert", { ok: false, errors: ["discord: HTTP 404", "ntfy: x"] });
-    await H.click('[data-action="test-alert"]');
-    expect(H.app.flash).toBe("Alert errors: discord: HTTP 404; ntfy: x");
+    H.on("POST /api/settings/test-alert", (b: any) => ({ body: { ok: true, errors: [], results: [{ channel: b.channel, ok: true, error: null }] } }));
+    await H.click('[data-action="test-alert"][data-channel="slack"]');
+    expect(H.last("/api/settings/test-alert")!.body).toEqual({ channel: "slack" });
+    expect(H.app.flash).toBe("Test alert · slack: sent ✔");
+    H.on("POST /api/settings/test-alert", { ok: false, errors: ["discord: HTTP 404"], results: [{ channel: "discord", ok: false, error: "HTTP 404" }] });
+    await H.click('[data-action="test-alert"][data-channel="discord"]');
+    expect(H.app.flash).toBe("Test alert · discord: HTTP 404");
+    expect(H.q('[data-action="test-alert"][data-channel="ntfy"]')).toBeTruthy();
   });
 
   test("github app: post-install hash opens targets with a flash; sync; disconnect", async () => {
