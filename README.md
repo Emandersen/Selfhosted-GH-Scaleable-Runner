@@ -94,7 +94,7 @@ Open `http://<host>:8080` and set the admin password. A setup wizard then walks 
 
 The orchestrator mints short-lived installation tokens on demand, so nothing expires or needs rotating. To grant access to more repos or orgs later, click **install / change repo access**, then **sync targets**. This works from `localhost` or a LAN address, because GitHub only redirects your browser. Tick *deliver workflow_job webhooks* only if the URL is reachable from GitHub (for example through a Cloudflare Tunnel); the webhook secret is set up automatically.
 
-App permissions: repository *Administration: write* (repo runners), organization *Self-hosted runners: write*, *Actions: read*, *Metadata: read*.
+App permissions: repository *Administration: write* (repo runners), organization *Self-hosted runners: write*, *Actions: write* (re-run a job after an infrastructure failure), *Metadata: read*. Apps created before this change have *Actions: read*: GHAAR alerts on the first refused re-run; grant *Actions: Read and write* in the App settings and accept the update on the installation.
 
 What GitHub shows you (checked against github.com, 2026-12):
 

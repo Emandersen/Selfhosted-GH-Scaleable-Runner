@@ -25,6 +25,13 @@ function setup(opts: { configured?: boolean; autoAdd?: boolean } = {}) {
 const decode = (s: string) => JSON.parse(Buffer.from(s, "base64url").toString());
 
 describe("appManifest", () => {
+  test("manifest requests actions: write so infra re-runs work (#70)", () => {
+    // POST /repos/{repo}/actions/jobs/{id}/rerun is "Resource not accessible by integration" with actions: read
+    expect(appManifest("http://localhost:8080").default_permissions).toMatchObject({ actions: "write" });
+    // least privilege otherwise: no contents, secrets or workflows access
+    expect(Object.keys(APP_PERMISSIONS).sort()).toEqual(["actions", "administration", "metadata", "organization_self_hosted_runners"]);
+  });
+
   test("points GitHub back at this orchestrator and always subscribes to workflow_job", () => {
     const m = appManifest("https://ghr.example.com/");
     expect(m).toMatchObject({
