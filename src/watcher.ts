@@ -88,6 +88,7 @@ export class Watcher {
   constructor(private d: WatcherDeps) {
     this.now = d.now ?? Date.now;
     d.orch.onJobLost?.((jobId) => this.jobLost(jobId));
+    d.orch.onJobReleased?.((jobId) => this.jobReleased(jobId));
   }
 
   /** A runner died before picking up this job: make it eligible again (bounded). */
@@ -99,6 +100,15 @@ export class Watcher {
     }
     this.dispatched.delete(jobId);
     this.d.logs.publish("orchestrator", `[ghaar] runner for job ${jobId} exited before starting it; will retry`);
+  }
+
+  /**
+   * The runner spawned for this job ran some job and exited. If GitHub gave it another one, this job is still
+   * queued and must be dispatchable again now, not after DISPATCH_TTL_MS (#69). Not a lost attempt.
+   */
+  jobReleased(jobId: number): void {
+    this.dispatched.delete(jobId);
+    this.attempts.delete(jobId);
   }
 
   webhookReceived(): void {

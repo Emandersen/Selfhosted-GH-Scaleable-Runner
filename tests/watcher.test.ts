@@ -34,6 +34,7 @@ function setup() {
   const dispatched: string[] = [];
   let accept = true;
   const lostHandlers: ((id: number) => void)[] = [];
+  const releasedHandlers: ((id: number) => void)[] = [];
   const jobIds: (number | undefined)[] = [];
   const orch = {
     draining: false,
@@ -44,6 +45,7 @@ function setup() {
       return accept;
     },
     onJobLost: (fn: (id: number) => void) => lostHandlers.push(fn),
+    onJobReleased: (fn: (id: number) => void) => releasedHandlers.push(fn),
   } as unknown as Orchestrator;
   const alerts: string[] = [];
   const logs = new LogBus();
@@ -51,6 +53,7 @@ function setup() {
   return {
     store, gh, orch, w, logs, alerts, dispatched, target, jobIds,
     lose: (id: number) => lostHandlers.forEach((f) => f(id)),
+    release: (id: number) => releasedHandlers.forEach((f) => f(id)),
     setJobs: (j: QueuedJob[]) => (jobs = j),
     setFail: (e: Error | null) => (fail = e),
     setAccept: (a: boolean) => (accept = a),
@@ -189,6 +192,31 @@ describe("Watcher", () => {
     await c.w.tick();
     await c.w.tick();
     expect(c.dispatched).toHaveLength(4);
+  });
+
+  test("re-dispatches a still-queued job whose runner ran a different job (#69)", async () => {
+    const c = setup();
+    c.setJobs([job(1)]);
+    await c.w.tick();
+    await c.w.tick();
+    expect(c.jobIds).toEqual([1]); // deduped while its runner lives
+    c.release(1); // that runner exited after running some other job; job 1 is still queued
+    await c.w.tick();
+    expect(c.jobIds).toEqual([1, 1]);
+  });
+
+  test("release does not count toward MAX_DISPATCH_ATTEMPTS (#69)", async () => {
+    const c = setup();
+    c.setJobs([job(1)]);
+    for (let i = 0; i < 5; i++) {
+      await c.w.tick();
+      c.release(1);
+    }
+    c.lose(1);
+    c.lose(1);
+    expect(c.logs.recent().some((l) => l.line.includes("not retrying"))).toBe(false);
+    await c.w.tick();
+    expect(c.jobIds).toHaveLength(6);
   });
 
   test("a refused dispatch is not remembered, so the job is retried next poll", async () => {

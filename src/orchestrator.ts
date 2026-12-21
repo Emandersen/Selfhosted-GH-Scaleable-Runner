@@ -94,6 +94,7 @@ export class Orchestrator {
   /** Remote nodes (#15), by name. Set by the node registry. */
   private remotes = new Map<string, PlacedHost>();
   private jobLostHandlers = new Set<(jobId: number) => void>();
+  private jobReleasedHandlers = new Set<(jobId: number) => void>();
   private reconcileRunning: Promise<void> | null = null;
   private reconcileAgain = false;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
@@ -518,6 +519,8 @@ export class Orchestrator {
       this.d.metrics?.jobDuration.observe(job.durationSec);
       this.d.logs.publish(r.name, `[ghaar] ${status === "succeeded" ? "✔ succeeded" : `✖ ${status}`}: ${job.jobName}`);
       if (!r.jobName && r.jobId !== null && !r.cancelled) for (const fn of this.jobLostHandlers) fn(r.jobId);
+      // GitHub may have handed this runner a different queued job: free the one it was spawned for (#69).
+      if (r.jobName && r.jobId !== null) for (const fn of this.jobReleasedHandlers) fn(r.jobId);
       if (status === "infra") {
         const why = r.lost ? `node ${r.node} lost` : oom ? "OOM-killed" : `exit ${code}`;
         await this.d.alert({ title: `Job hit an infrastructure failure: ${job.jobName}`, message: `${r.target} · ${r.name} · ${why} — re-running` });
@@ -560,6 +563,11 @@ export class Orchestrator {
   /** Called with the GitHub job id when a dispatched runner exits without ever running its job. */
   onJobLost(fn: (jobId: number) => void): void {
     this.jobLostHandlers.add(fn);
+  }
+
+  /** Called with the dispatched GitHub job id when its runner exits after running a job (maybe another one). */
+  onJobReleased(fn: (jobId: number) => void): void {
+    this.jobReleasedHandlers.add(fn);
   }
 
   jobStatus(r: RunnerState, code: number, oom = false): JobStatus {
