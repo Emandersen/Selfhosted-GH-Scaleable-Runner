@@ -22,6 +22,7 @@ import { createHandler, websocketHandlers } from "./server.ts";
 import { DebugSessions, Terminals, type TermSocket } from "./debug.ts";
 import { CacheServer } from "./cache-server.ts";
 import { SloMonitor, sloSetting } from "./slo.ts";
+import { EnergiDataService, EntsoE, entsoeToken, PriceFeed, refreshPrices } from "./energy.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -72,6 +73,10 @@ export async function startApp(opts: AppOptions) {
     ntfyUrl: opts.env.NTFY_URL ?? "",
     slackWebhook: opts.env.SLACK_WEBHOOK ?? "",
     queueWaitSlo: opts.env.QUEUE_WAIT_SLO ?? "",
+    priceZone: opts.env.PRICE_ZONE ?? "",
+    priceMaxEur: Number(opts.env.PRICE_MAX_EUR || 100),
+    priceMaxDelayMin: Number(opts.env.PRICE_MAX_DELAY_MIN || 360),
+    entsoeToken: opts.env.ENTSOE_TOKEN ?? "",
     webhookSecret: opts.env.WEBHOOK_SECRET ?? "",
     autoAddNewRepos: opts.env.AUTO_ADD_NEW_REPOS === "true",
     publicBadge: opts.env.PUBLIC_BADGE === "true",
@@ -102,7 +107,8 @@ export async function startApp(opts: AppOptions) {
   const debug = new DebugSessions({ docker, dockerBin: cfg.dockerBin, cleanup: orch.local.cleanup.bind(orch.local), log: logs.publish.bind(logs, "orchestrator") });
   orchDeps.debug = debug;
   const cache = new CacheServer({ dir: join(cfg.dataDir, "actions-cache"), settings: store.getSettings.bind(store), scope: orch.cacheScope.bind(orch), log: logs.publish.bind(logs, "orchestrator") });
-  const watcher = new Watcher({ store, gh, orch, logs, alert, tokens });
+  const prices = new PriceFeed([new EnergiDataService(fetchFn), new EntsoE(fetchFn, entsoeToken.bind(null, store))]);
+  const watcher = new Watcher({ store, gh, orch, logs, alert, tokens, prices });
   const nodes = new NodeRegistry({ store, orch, logs, alert, version: pkg.version });
   const maintenance = new Maintenance({ orch, settings: () => store.getSettings(), logs, alert });
   const slo = new SloMonitor({ slo: sloSetting.bind(null, store), waits: metrics.waitSamples.bind(metrics), pools: orch.pools.bind(orch), saturated: orch.saturated.bind(orch), alert });
@@ -134,6 +140,8 @@ export async function startApp(opts: AppOptions) {
   watcher.start();
   maintenance.start();
   const sloTimer = setInterval(slo.tick.bind(slo), 30_000);
+  void refreshPrices(prices, store);
+  const priceTimer = setInterval(refreshPrices.bind(null, prices, store), 3600_000);
   nodes.start();
   const debugSweep = setInterval(debug.sweep.bind(debug), 30_000);
 
@@ -146,6 +154,7 @@ export async function startApp(opts: AppOptions) {
     nodes.stop();
     clearInterval(debugSweep);
     clearInterval(sloTimer);
+    clearInterval(priceTimer);
     if (signalled > 1) {
       logs.publish("orchestrator", "[ghaar] second signal: force-killing all runners");
       await debug.releaseAll();
