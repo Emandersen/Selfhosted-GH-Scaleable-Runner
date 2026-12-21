@@ -10,6 +10,10 @@ on:
         description: 'fail on purpose (tests debug mode / failure alerts)'
         type: boolean
         default: false
+      leak:
+        description: 'leave a network, volume, sibling and a credentials file behind (tests the cleanup check)'
+        type: boolean
+        default: false
 
 jobs:
   smoke:
@@ -21,6 +25,12 @@ jobs:
           uname -a
           ls -la
           docker version --format '{{.Client.Version}}' || true
+      - if: ${{ inputs.leak }}
+        run: |
+          docker network create "leak-net-$GITHUB_RUN_ID"
+          docker volume create "leak-vol-$GITHUB_RUN_ID"
+          docker run -d --name "leak-ctr-$GITHUB_RUN_ID" alpine:3 sleep 600
+          mkdir -p ~/.docker && echo '{"auths":{}}' > ~/.docker/config.json
       - if: ${{ inputs.fail }}
         run: |
           echo "debug-marker-$GITHUB_RUN_ID" > failed-here.txt
