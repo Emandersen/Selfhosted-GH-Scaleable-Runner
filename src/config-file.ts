@@ -43,6 +43,7 @@ function exportProfile(p: Profile) {
     limits: p.limits,
     isolated: p.isolated,
     nodeLabels: p.nodeLabels,
+    debugMinutes: p.debugMinutes,
   };
 }
 

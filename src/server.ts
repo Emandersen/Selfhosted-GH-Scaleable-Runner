@@ -21,6 +21,7 @@ import { badgeState, badgeSvg, Metrics } from "./metrics.ts";
 import { summarize, usageCsv } from "./usage.ts";
 import { BASELINE_DAYS, RECENT_DAYS, slowdowns, stepDurations, type WebhookStep } from "./steps.ts";
 import { SETTINGS } from "./settings-schema.ts";
+import { MAX_DEBUG_MINUTES, type DebugSessions, type TermSocket, type Terminals } from "./debug.ts";
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
 
@@ -39,6 +40,7 @@ export interface ServerDeps {
   metrics?: Metrics;
   maintenance?: Maintenance;
   nodes?: NodeRegistry;
+  debug?: DebugSessions;
   /** Env vars that were set when GHAAR started (to label setting sources). */
   envSet?: Set<string>;
   fetch: FetchFn;
@@ -50,8 +52,19 @@ export interface ServerDeps {
 export interface ServerLike {
   timeout(req: Request, seconds: number): void;
   requestIP?(req: Request): { address: string } | null;
-  /** WebSocket upgrade (agents, #15). */
-  upgrade?(req: Request, opts: { data: NodeSocket["data"] }): boolean;
+  /** WebSocket upgrade (agents #15, debug terminals #20). */
+  upgrade?(req: Request, opts: { data: NodeSocket["data"] | TermSocket["data"] }): boolean;
+}
+
+/** One Bun websocket handler set for both socket kinds. */
+export function websocketHandlers(nodes: Pick<NodeRegistry, "open" | "message" | "close">, terminals: Pick<Terminals, "open" | "message" | "close">) {
+  type Ws = NodeSocket | TermSocket;
+  const term = (ws: Ws): ws is TermSocket => (ws.data as TermSocket["data"]).kind === "terminal";
+  return {
+    open: (ws: Ws) => (term(ws) ? terminals.open(ws) : nodes.open(ws)),
+    message: (ws: Ws, m: string | Buffer) => (term(ws) ? terminals.message(ws, String(m)) : nodes.message(ws, String(m))),
+    close: (ws: Ws) => (term(ws) ? terminals.close(ws) : nodes.close(ws)),
+  };
 }
 
 export class HttpError extends Error {
@@ -198,6 +211,7 @@ export function parseLimits(b: Record<string, unknown>, host: HostCapacity): Res
     limits: parseLimits(b, host),
     isolated: b.isolated === true,
     nodeLabels: labelList(b.nodeLabels),
+    debugMinutes: Math.min(intField(b.debugMinutes, "debugMinutes", 0, 0), MAX_DEBUG_MINUTES),
   };
 }
 
@@ -527,6 +541,7 @@ export function createHandler(d: ServerDeps) {
         versions: { ghaar: pkg.version, runner: orch.runnerVersion(), schema: Store.schemaVersion },
         queueWait: metrics.recentWaits(),
         maintenance: d.maintenance?.status() ?? null,
+        debug: d.debug?.list() ?? [],
       });
     }
     if (path === "/api/logs/stream" && method === "GET") return sse(req, server, url.searchParams.get("runner"), url.searchParams.get("once") === "1");
@@ -646,6 +661,12 @@ export function createHandler(d: ServerDeps) {
     }
 
     // ---- jobs ----
+    if (path === "/api/debug" && method === "GET") return json(d.debug?.list() ?? []);
+    const dbg = /^\/api\/debug\/([a-f0-9]+)\/release$/.exec(path);
+    if (dbg && method === "POST") {
+      if (!(await d.debug?.release(dbg[1]!))) throw new HttpError(404, "no such debug session");
+      return json({ ok: true });
+    }
     if (path === "/api/jobs" && method === "GET") return json(store.listJobs(intField(url.searchParams.get("limit"), "limit", 1, 100)));
     m = /^\/api\/jobs\/(\d+)$/.exec(path);
     if (m && method === "GET") {
@@ -905,6 +926,25 @@ export function createHandler(d: ServerDeps) {
       if (!data) return new Response("unauthorized\n", { status: 401 });
       // Bun answers the upgrade itself; the returned value is ignored.
       server.upgrade(req, { data });
+      return undefined as unknown as Response;
+    }
+    const term = /^\/api\/debug\/([a-f0-9]+)\/terminal$/.exec(url.pathname);
+    if (term) {
+      // A shell can reach the docker socket: browser sessions only (no API tokens), same origin only (no cross-site
+      // WebSocket hijacking), and only for sessions debug mode created (#20).
+      if (req.headers.get("upgrade")?.toLowerCase() !== "websocket" || !server.upgrade) return new Response("WebSocket upgrade required\n", { status: 426 });
+      if (!store.validSession(parseCookies(req.headers.get("cookie"))[COOKIE])) return new Response("unauthorized\n", { status: 401 });
+      const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
+      let origin: string | null = null;
+      try {
+        origin = new URL(req.headers.get("origin") ?? "").host;
+      } catch {
+        origin = null;
+      }
+      if (!origin || origin !== host) return new Response("cross-origin terminal refused\n", { status: 403 });
+      if (!d.debug?.get(term[1]!)) return new Response("no such debug session\n", { status: 404 });
+      const ip = req.headers.get("x-forwarded-for")?.split(",")[0]!.trim() ?? server.requestIP?.(req)?.address ?? "";
+      server.upgrade(req, { data: { kind: "terminal", session: term[1]!, actor: "admin", ip } });
       return undefined as unknown as Response;
     }
     if (url.pathname === "/badge.svg") {
