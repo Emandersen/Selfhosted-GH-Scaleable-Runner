@@ -86,6 +86,7 @@ export async function startApp(opts: AppOptions) {
     diskPruneBuildCache: opts.env.DISK_PRUNE_BUILD_CACHE === "true",
     egressAlertNew: opts.env.EGRESS_ALERT_NEW === "true",
     scanAlertNew: opts.env.SCAN_ALERT_NEW === "true",
+    rateAlertPct: Number(opts.env.RATE_ALERT_PCT || 10),
     webhookSecret: opts.env.WEBHOOK_SECRET ?? "",
     autoAddNewRepos: opts.env.AUTO_ADD_NEW_REPOS === "true",
     publicBadge: opts.env.PUBLIC_BADGE === "true",

@@ -138,3 +138,10 @@ describe("metrics wait samples (#55)", () => {
     expect(m.waitSamples()).toEqual([[now, 2]]);
   });
 });
+
+test("per-credential GitHub quota gauges (#68)", () => {
+  const out = new Metrics().render({ runners: { active: 0, standby: 0 }, capacityMax: 1, jobsByStatus: {}, github: { requests: 0, notModified: 0, rateRemaining: null }, rateLimits: [{ name: 'app "x"', remaining: 4000, limit: 5000 }, { name: "unused", remaining: null, limit: null }] });
+  expect(out).toContain('ghaar_github_credential_rate_remaining{credential="app _x_"} 4000');
+  expect(out).toContain('ghaar_github_credential_rate_limit{credential="app _x_"} 5000');
+  expect(out).not.toContain("unused");
+});

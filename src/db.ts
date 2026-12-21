@@ -247,7 +247,7 @@ export class Store {
   constructor(
     path: string,
     private key: Buffer,
-    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap">> & { minStandbyRunners: number; maxJobMinutes: number },
+    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "rateAlertPct" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "rateAlertPct" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap">> & { minStandbyRunners: number; maxJobMinutes: number },
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
@@ -311,6 +311,7 @@ export class Store {
       diskPruneBuildCache: (this.getRaw("diskPruneBuildCache") ?? String(d.diskPruneBuildCache ?? false)) === "true",
       egressAlertNew: (this.getRaw("egressAlertNew") ?? String(d.egressAlertNew ?? false)) === "true",
       scanAlertNew: (this.getRaw("scanAlertNew") ?? String(d.scanAlertNew ?? false)) === "true",
+      rateAlertPct: num("rateAlertPct", d.rateAlertPct ?? 10),
       webhookSecret: str("webhookSecret", d.webhookSecret),
       autoAddNewRepos: (this.getRaw("autoAddNewRepos") ?? String(d.autoAddNewRepos ?? false)) === "true",
       maintenanceWindows: str("maintenanceWindows", d.maintenanceWindows ?? ""),

@@ -86,6 +86,7 @@ export const SETTINGS: SettingDef[] = [
   { key: "diskPruneBuildCache", env: "DISK_PRUNE_BUILD_CACHE", type: "bool", editable: true, hint: "also prune Docker's build cache when disk is low (host-wide: affects builds outside GHAAR too)" },
   { key: "egressAlertNew", env: "EGRESS_ALERT_NEW", type: "bool", editable: true, hint: "alert when an egress-audited repo looks up a domain it never contacted before" },
   { key: "scanAlertNew", env: "SCAN_ALERT_NEW", type: "bool", editable: true, hint: "alert when the daily workflow risk scan finds something new (script injection, self-hosted in a public repo, …)" },
+  { key: "rateAlertPct", env: "RATE_ALERT_PCT", type: "int", min: 1, editable: true, hint: "alert when a credential has less than this % of its GitHub API quota left (polling also slows below 20%)" },
   { key: "diskCriticalPct", env: "DISK_CRITICAL_PCT", type: "int", min: 0, editable: true, hint: "below this % free the controller starts no new runners and alerts; 0 = never" },
   { key: "publicBadge", env: "PUBLIC_BADGE", type: "bool", editable: true, hint: "serve /badge.svg (busy/total runners) without signing in" },
 

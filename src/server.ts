@@ -1024,6 +1024,7 @@ export function createHandler(d: ServerDeps) {
         capacityMax: st.capacity.max,
         jobsByStatus,
         github: { requests: d.gh.stats.requests, notModified: d.gh.stats.notModified, rateRemaining: d.gh.rate.remaining },
+        rateLimits: d.watcher.rateLimits(),
       });
       return new Response(body, { headers: { "Content-Type": "text/plain; version=0.0.4" } });
     }
