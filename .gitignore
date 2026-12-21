@@ -7,3 +7,4 @@ continue.md
 dist/
 test-results/
 playwright-report/
+.autorun/
