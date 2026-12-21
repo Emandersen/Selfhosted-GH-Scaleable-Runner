@@ -1344,3 +1344,27 @@ describe("egress audit API (#61)", () => {
     expect((await get("/api/egress")).domains).toHaveLength(5); // all repos; viewers may read
   });
 });
+
+describe("workflow risk scan API (#63)", () => {
+  test("adding a target scans it in the background and never fails because of the scan; results + rescan", async () => {
+    const c = setup();
+    await c.login();
+    const scans: number[] = [];
+    const scanner = { scan: async (t: { id: number }) => (scans.push(t.id), Promise.reject(new Error("GitHub down"))) };
+    const handle = createHandler({ ...(c as any), cfg: c.cfg, store: c.store, orch: c.orch, watcher: c.watcher, gh: new GitHub(c.fetch.fn, "https://api"), docker: new Docker(c.exec), logs: c.logs, exec: c.exec, fetch: c.fetch.fn, tokens: c.tokens, app: c.app, scanner: scanner as never, indexHtml: "", appJs: "", detected: null });
+    const call = async (m: string, p: string, b?: unknown) => {
+      const r = await handle(new Request(`http://localhost${p}`, { method: m, headers: { cookie: c.getCookie(), "content-type": "application/json" }, body: b === undefined ? undefined : JSON.stringify(b) }), c.server);
+      return { status: r.status, body: await r.json().catch(() => null) };
+    };
+    const cred = c.store.createCredential("x", "ghp_x");
+    const add = await call("POST", "/api/targets", { kind: "repo", name: "o/new", credentialId: cred.id });
+    expect(add.status).toBe(201); // the scan failing (asynchronously) doesn't matter
+    expect(scans).toEqual([add.body.id]);
+    expect((await call("GET", `/api/targets/${add.body.id}/scan`)).body).toBeNull();
+    c.store.saveScan(add.body.id, { at: 1, repos: 1, findings: [], error: null });
+    expect((await call("GET", `/api/targets/${add.body.id}/scan`)).body).toEqual({ at: 1, repos: 1, findings: [], error: null });
+    scanner.scan = async (t) => ({ at: 2, repos: 1, findings: [], error: null, id: t.id }) as never;
+    expect((await call("POST", `/api/targets/${add.body.id}/scan`, {})).body).toMatchObject({ at: 2 });
+    expect((await call("GET", "/api/targets/999/scan")).status).toBe(404);
+  });
+});

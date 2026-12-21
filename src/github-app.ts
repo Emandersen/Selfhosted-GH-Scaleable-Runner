@@ -59,6 +59,7 @@ export const APP_PERMISSIONS = {
   administration: "write",
   organization_self_hosted_runners: "write",
   actions: "write", // re-run a job after an infrastructure failure (#18, #70)
+  contents: "read", // read .github/workflows for the risk scan (#63)
   metadata: "read",
 };
 

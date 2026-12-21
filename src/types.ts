@@ -127,6 +127,8 @@ export interface Settings {
   diskPruneBuildCache: boolean;
   /** Alert when an audited repo looks up a domain it never did before (#61). */
   egressAlertNew: boolean;
+  /** Alert when a workflow risk scan finds something new (#63). */
+  scanAlertNew: boolean;
   webhookSecret: string;
   /** GitHub App sync adds newly accessible repos as targets automatically (otherwise the user picks). */
   autoAddNewRepos: boolean;

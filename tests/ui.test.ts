@@ -21,6 +21,9 @@ import {
   renderEnergy,
   renderEgress,
   cleanupTag,
+  scanTag,
+  renderScan,
+  renderScanFor,
   loginError,
   renderDebug,
   renderLogLines,
@@ -1303,5 +1306,41 @@ describe("cleanup check in history (#62)", () => {
     expect(t).toContain('data-cleanup title="left behind: 1 containers, 2 volumes (removed); cache not saved: /root/.npmrc"');
     expect(cleanupTag({ ok: true, commitRefused: ["/x/.jit"] })).toContain("cache not saved: /x/.jit");
     expect(renderJobs([{ id: 1, target: "o/r", jobName: "b", profile: "u", durationSec: 1, status: "succeeded", finishedAt: NOW, cleanup: { ok: false, leftover: { containers: 1 } } }], null)).toContain("data-cleanup");
+  });
+});
+
+describe("workflow risk UI (#63)", () => {
+  const scan = { at: NOW, repos: 1, error: null, findings: [
+    { repo: "o/r", file: ".github/workflows/x.yml", line: 7, rule: "script-injection", severity: "high", message: "<expr> in run", fix: "use env" },
+    { repo: "o/r", file: ".github/workflows/x.yml", line: 1, rule: "permissions", severity: "low", message: "no permissions", fix: "add" },
+  ] };
+  test("summary tag, findings with file:line and fix", () => {
+    expect(scanTag(null)).toContain("not scanned yet");
+    expect(scanTag({ error: "GitHub 500", findings: [] })).toContain('title="GitHub 500">· scan failed');
+    expect(scanTag({ error: null, findings: [] })).toContain("workflows ok");
+    expect(scanTag(scan)).toContain('<span class="err">1 high</span> · <span class="dim">1 low</span>');
+    const html = renderScan("o/r", scan);
+    expect(html).toContain("o/r .github/workflows/x.yml:7");
+    expect(html).toContain("&lt;expr&gt; in run<div class=\"dim\">fix: use env</div>");
+    expect(renderScan("o/r", null)).toBe("");
+    expect(renderScanFor([{ id: 1, name: "o/r", scan }], 1)).toContain("data-scan-findings");
+    expect(renderScanFor([{ id: 1, name: "o/r" }], 1)).toBe("");
+    expect(renderScanFor([], null)).toBe("");
+  });
+
+  test("scan button, open/close findings", async () => {
+    const H = new Harness();
+    const targets = [{ id: 1, kind: "repo", name: "o/r", profileId: 1, credentialId: null, maxConcurrency: 2, minWarm: 0, enabled: true, labelAliases: [], scan }];
+    H.authed().on("GET /api/targets", targets).on("GET /api/credentials", []).on("GET /api/github-app", { configured: false, suggestedBaseUrl: "x" }).on("POST /api/targets/1/scan", scan);
+    await H.app.boot();
+    await H.click('[data-tab="targets"]');
+    await H.click('[data-action="scan-open"]');
+    expect(H.q("[data-scan-findings]").textContent).toContain(".github/workflows/x.yml:7");
+    await H.click('[data-action="scan-close"]');
+    expect(H.q("[data-scan-findings]")).toBeNull();
+    await H.click('[data-action="target-scan"]');
+    expect(H.last("/api/targets/1/scan")).toBeTruthy();
+    expect(H.app.flash).toBe("Workflow scan finished.");
+    expect(H.q("[data-scan-findings]")).toBeTruthy(); // opens what was just scanned
   });
 });

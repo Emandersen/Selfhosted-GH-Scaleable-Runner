@@ -29,7 +29,8 @@ describe("appManifest", () => {
     // POST /repos/{repo}/actions/jobs/{id}/rerun is "Resource not accessible by integration" with actions: read
     expect(appManifest("http://localhost:8080").default_permissions).toMatchObject({ actions: "write" });
     // least privilege otherwise: no contents, secrets or workflows access
-    expect(Object.keys(APP_PERMISSIONS).sort()).toEqual(["actions", "administration", "metadata", "organization_self_hosted_runners"]);
+    expect(Object.keys(APP_PERMISSIONS).sort()).toEqual(["actions", "administration", "contents", "metadata", "organization_self_hosted_runners"]);
+    expect(APP_PERMISSIONS.contents).toBe("read"); // never write (#63)
   });
 
   test("points GitHub back at this orchestrator and always subscribes to workflow_job", () => {
