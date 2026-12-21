@@ -21,6 +21,7 @@ export class CommitRefused extends Error {
   }
 }
 import type { ResourceLimits } from "./types.ts";
+import { detectGpus, type Gpu } from "./gpu.ts";
 
 /** What the controller asks a host to start. Paths are the host's business. */
 export interface ContainerSpec {
@@ -53,6 +54,8 @@ export interface HostInventory {
   memBytes: number;
   diskFreeBytes: number;
   runnerVersion: string | null;
+  /** Detected at start (#72); absent on agents that predate it. */
+  gpus?: Gpu[];
 }
 
 export interface LineStream {
@@ -253,7 +256,14 @@ export class LocalHost implements RunnerHost {
     } catch {
       // unknown
     }
-    return { arch: this.arch, cpus: cpus().length, memBytes: totalmem(), diskFreeBytes, runnerVersion: this.runnerVersion() };
+    return { arch: this.arch, cpus: cpus().length, memBytes: totalmem(), diskFreeBytes, runnerVersion: this.runnerVersion(), gpus: this.gpus };
+  }
+
+  /** GPUs on this machine (#72); call once at start (tests don't, so they never see the test machine's GPUs). */
+  gpus: Gpu[] = [];
+  async detectGpus(sysDrm?: string): Promise<Gpu[]> {
+    this.gpus = await detectGpus(this.d.exec, sysDrm);
+    return this.gpus;
   }
 
   // ---------- caching ----------

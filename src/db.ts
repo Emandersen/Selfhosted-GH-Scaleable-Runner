@@ -69,6 +69,7 @@ const COLUMN_MIGRATIONS: [string, string, string][] = [
   ["profiles", "size_caps", "TEXT NOT NULL DEFAULT '{}'"], // label-based sizing caps (#53)
   ["profiles", "egress_audit", "INTEGER NOT NULL DEFAULT 0"], // egress audit (#61)
   ["jobs", "cleanup", "TEXT"], // post-job cleanup verification (#62)
+  ["nodes", "gpu_labels", "INTEGER NOT NULL DEFAULT 1"], // automatic GPU labels (#72)
   ["targets", "node_affinity", `TEXT NOT NULL DEFAULT '{"prefer":[],"avoid":[]}'`], // prefer / avoid nodes (#16)
 ];
 
@@ -176,6 +177,8 @@ export interface NodeRecord {
   joinPending: boolean;
   /** Opt-in warm standby: profile name → runners kept ready on this node (#17). Empty = on demand only. */
   standby: Record<string, number>;
+  /** Detected GPUs add `gpu` / `gpu-<vendor>` labels (#72); false opts out. */
+  gpuLabels: boolean;
 }
 
 const JOIN_TTL_MS = 24 * 3600 * 1000;
@@ -193,6 +196,7 @@ function toNode(r: Row): NodeRecord {
     version: r.version ?? null,
     joinPending: r.join_hash !== null,
     standby: JSON.parse(r.standby),
+    gpuLabels: !!r.gpu_labels,
   };
 }
 
@@ -394,10 +398,10 @@ export class Store {
     return r ? toNode(r) : null;
   }
 
-  updateNode(id: number, n: { labels: string[]; maxRunners: number; enabled: boolean; standby?: Record<string, number> }): NodeRecord | null {
+  updateNode(id: number, n: { labels: string[]; maxRunners: number; enabled: boolean; standby?: Record<string, number>; gpuLabels?: boolean }): NodeRecord | null {
     const r = this.db
-      .query("UPDATE nodes SET labels = ?, max_runners = ?, enabled = ?, standby = ? WHERE id = ? RETURNING *")
-      .get(JSON.stringify(n.labels), n.maxRunners, n.enabled ? 1 : 0, JSON.stringify(n.standby ?? {}), id) as Row | null;
+      .query("UPDATE nodes SET labels = ?, max_runners = ?, enabled = ?, standby = ?, gpu_labels = ? WHERE id = ? RETURNING *")
+      .get(JSON.stringify(n.labels), n.maxRunners, n.enabled ? 1 : 0, JSON.stringify(n.standby ?? {}), n.gpuLabels === false ? 0 : 1, id) as Row | null;
     return r ? toNode(r) : null;
   }
 

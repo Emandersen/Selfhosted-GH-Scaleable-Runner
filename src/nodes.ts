@@ -8,6 +8,7 @@ import type { Alert } from "./alerts.ts";
 import type { NodeRecord, Store } from "./db.ts";
 import type { ContainerSpec, LineStream, RunnerHost } from "./host.ts";
 import type { LogBus } from "./logs.ts";
+import { gpuLabels } from "./gpu.ts";
 import type { Orchestrator } from "./orchestrator.ts";
 
 export class NodeOfflineError extends Error {
@@ -261,7 +262,9 @@ export class NodeRegistry {
   private place(node: NodeRecord, host: RemoteHost, online: boolean): void {
     // its machine size, for label-sized jobs (#53); the stored record has the latest inventory
     const inv = this.d.store.listNodes().find((n) => n.id === node.id)?.inventory;
-    this.d.orch.setRemote({ host, max: node.maxRunners, labels: [host.arch, ...node.labels], online, standby: node.standby, ...(inv ? { cpus: inv.cpus, memBytes: inv.memBytes } : {}) });
+    // GPUs add `gpu` + `gpu-<vendor>` labels unless the node opted out (#72)
+    const gpu = node.gpuLabels ? gpuLabels(inv?.gpus) : [];
+    this.d.orch.setRemote({ host, max: node.maxRunners, labels: [...new Set([host.arch, ...node.labels, ...gpu])], online, standby: node.standby, ...(inv ? { cpus: inv.cpus, memBytes: inv.memBytes } : {}) });
   }
 
   close(ws: NodeSocket): void {

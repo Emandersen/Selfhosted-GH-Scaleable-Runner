@@ -21,6 +21,8 @@ export interface Config {
   metricsToken?: string;
   /** Image remote nodes run (shown in the join command). */
   agentImage: string;
+  /** Controller certificate fingerprint put in join commands so agents pin it (#72). */
+  agentTlsFingerprint: string;
 }
 
 function int(value: string | undefined, fallback: number, min = 0): number {
@@ -48,5 +50,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     wipeImage: env.WIPE_IMAGE || "alpine:3",
     metricsToken: env.METRICS_TOKEN || undefined,
     agentImage: env.AGENT_IMAGE || "ghcr.io/emandersen/ghaar:latest",
+    agentTlsFingerprint: env.AGENT_TLS_FINGERPRINT ?? "",
   };
 }

@@ -8,6 +8,9 @@ test("a joined node shows online with its inventory; adding one shows the join c
   await expect(row).toContainText("online");
   await expect(row).toContainText("CPU");
   await expect(row).toContainText("gpu");
+  // GPU column renders (#72): detected GPUs in the machine column, automatic gpu labels
+  await expect(row.locator("[data-gpus]")).toHaveText("GPU: E2E GPU 1.0 GB");
+  await expect(row).toContainText("gpu-nvidia");
   await page.locator('[data-form="node"] input[name="name"]').fill("second-box");
   await page.locator('[data-form="node"] button.pri').click();
   await expect(page.locator("[data-join]")).toContainText("ghaar agent --join http://127.0.0.1:18765 --token ghaarjoin_");

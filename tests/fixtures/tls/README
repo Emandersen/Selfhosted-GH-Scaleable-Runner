@@ -1,0 +1,1 @@
+# test-only self-signed cert for #72 TLS pinning tests (never used outside tests)

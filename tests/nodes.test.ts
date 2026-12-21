@@ -185,3 +185,21 @@ describe("sized jobs on nodes (#53)", () => {
     expect(schedule([{ ...nodes[2]!, used: 0 }], req(64, 512)).node?.id).toBe("unknown");
   });
 });
+
+describe("GPU labels on nodes (#72)", () => {
+  test("node with GPUs gets the gpu label unless opted out", async () => {
+    const c = controller();
+    const { node, joinToken } = c.store.createNode({ name: "gpu-box", labels: [], maxRunners: 1 });
+    const n = agent(c.url, joinToken);
+    (n.host as any).gpus = [{ vendor: "nvidia", name: "RTX" }];
+    n.a.start();
+    await until(() => c.nodes.status()[0]!.online);
+    expect(c.orch.hostById("gpu-box")!.labels).toEqual(expect.arrayContaining(["gpu", "gpu-nvidia"]));
+    expect(c.nodes.status()[0]!.inventory!.gpus).toEqual([{ vendor: "nvidia", name: "RTX" }]);
+    // opted out: only the node's own labels
+    c.store.updateNode(node.id, { labels: [], maxRunners: 1, enabled: true, gpuLabels: false });
+    c.nodes.refresh(node.id);
+    await until(() => !c.orch.hostById("gpu-box")!.labels.includes("gpu"));
+    expect(c.store.getNode(node.id)!.gpuLabels).toBe(false);
+  });
+});

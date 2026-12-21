@@ -137,6 +137,12 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
     ${s.versions ? `<p class="note" data-versions>ghaar ${h(s.versions.ghaar)} · runner ${h(s.versions.runner ?? "?")} · schema ${s.versions.schema}</p>` : ""}`;
 }
 
+/** " · GPU: AMD … 16.0 GB" for a node's detected GPUs (#72). */
+export function gpuText(gpus: Json[] | undefined): string {
+  if (!gpus?.length) return "";
+  return ` · <span data-gpus>GPU: ${gpus.map((g) => `${h(g.name)}${g.memBytes ? ` ${formatBytes(g.memBytes)}` : ""}`).join(", ")}</span>`;
+}
+
 /** "universal 1 · cuda 2" for a node's opt-in standby, or "on demand" (#17). */
 export function standbyText(s: Record<string, number> | undefined): string {
   const e = Object.entries(s ?? {});
@@ -519,11 +525,11 @@ export function renderNodes(data: Json, editing: Json | null, join: Json | null,
   const local = data.local;
   const status = (n: Json) =>
     n.online ? '<span class="ok dot">online</span>' : n.joinPending && !n.lastSeenAt ? '<span class="warn dot">waiting to join</span>' : !n.enabled ? '<span class="dim dot">disabled</span>' : '<span class="err dot">offline</span>';
-  const inv = (n: Json) => (n.inventory ? `${h(n.inventory.arch)} · ${n.inventory.cpus} CPU · ${formatBytes(n.inventory.memBytes)} · ${formatBytes(n.inventory.diskFreeBytes)} free` : DASH);
+  const inv = (n: Json) => (n.inventory ? `${h(n.inventory.arch)} · ${n.inventory.cpus} CPU · ${formatBytes(n.inventory.memBytes)} · ${formatBytes(n.inventory.diskFreeBytes)} free${gpuText(n.inventory.gpus)}` : DASH);
   const rows = (data.nodes as Json[])
     .map(
       (n) => `<tr><td class="hi">${h(n.name)}</td><td>${status(n)}</td><td>${inv(n)}</td><td class="r" data-node-capacity="${h(n.name)}">${capBar(n.runners, n.maxRunners)}</td><td data-node-standby="${h(n.name)}">${standbyText(n.standby)}</td><td class="r dim" data-cold-start="${h(n.name)}">${n.coldStartSec == null ? DASH : `${n.coldStartSec}s`}</td>
-      <td>${n.labels.map((l: string) => `<span class="tag">${h(l)}</span>`).join(" ") || DASH}</td><td class="dim">${n.version ? h(n.version) : DASH} · ${ago(n.lastSeenAt, now)}</td>
+      <td>${((n.effectiveLabels ?? n.labels) as string[]).map((l: string) => `<span class="tag">${h(l)}</span>`).join(" ") || DASH}</td><td class="dim">${n.version ? h(n.version) : DASH} · ${ago(n.lastSeenAt, now)}</td>
       <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="node-edit" data-id="${n.id}" class="btn">edit</button><button data-action="node-rejoin" data-id="${n.id}" class="btn">new join token</button><button data-action="node-delete" data-id="${n.id}" class="btn bad">remove</button></span></td></tr>`,
     )
     .join("");
@@ -535,6 +541,7 @@ export function renderNodes(data: Json, editing: Json | null, join: Json | null,
     ${field("max runners", `<input name="maxRunners" type="number" min="1" value="${e.maxRunners ?? 2}">`, "runners (active + standby) this node takes at once")}
     ${e.id ? field("warm standby", `<input name="standby" value="${h(Object.entries(e.standby ?? {}).map(([k, v]) => `${k}=${v}`).join(", "))}" placeholder="none (on demand)">`, "profile=count, e.g. universal=1; blank = runners start only when a job is placed here") : ""}
     ${e.id ? `<label class="check"><input type="checkbox" name="enabled" ${e.enabled === false ? "" : "checked"}> enabled</label>` : ""}
+    ${e.id ? `<label class="check" title="a node with an NVIDIA/AMD GPU advertises gpu and gpu-<vendor>"><input type="checkbox" name="gpuLabels" ${e.gpuLabels === false ? "" : "checked"}> automatic gpu labels</label>` : ""}
     <div class="wide row"><button class="btn pri">${e.id ? "save" : "add node"}</button>${e.id ? '<button type="button" data-action="node-cancel" class="btn">cancel</button>' : ""}</div>
   </form>`;
   const joinBox = join
@@ -1119,7 +1126,7 @@ export class App {
         (document.activeElement as HTMLElement | null)?.blur();
         if (id) {
           this.editingNode = null;
-          return this.run(() => this.api("PUT", `/api/nodes/${id}`, { labels: f.labels, maxRunners: Number(f.maxRunners), enabled: f.enabled, standby: f.standby }), "Node saved.");
+          return this.run(() => this.api("PUT", `/api/nodes/${id}`, { labels: f.labels, maxRunners: Number(f.maxRunners), enabled: f.enabled, standby: f.standby, gpuLabels: f.gpuLabels }), "Node saved.");
         }
         return this.run(async () => {
           this.joinInfo = await this.api("POST", "/api/nodes", { name: f.name, labels: f.labels, maxRunners: Number(f.maxRunners) });

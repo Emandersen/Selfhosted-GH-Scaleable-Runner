@@ -142,3 +142,43 @@ describe("ghaar agent (#15)", () => {
     expect(agentUrl("https://h/")).toBe("wss://h/api/agent/ws");
   });
 });
+
+describe("GPU inventory (#72)", () => {
+  test("inventory includes GPUs from nvidia-smi / rocm-smi via FakeExec; no GPU tools → empty list", async () => {
+    const { detectGpus, gpuLabels, sysfsGpus } = await import("../src/gpu.ts");
+    const { FakeExec, tempDir } = await import("./helpers.ts");
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    const nv = new FakeExec().on((x) => (x[0] === "nvidia-smi" ? { stdout: "NVIDIA RTX 4090, 24564\nNVIDIA T4, x\n" } : undefined));
+    expect(await detectGpus(nv, "/nope")).toEqual([{ vendor: "nvidia", name: "NVIDIA RTX 4090", memBytes: 24564 * 1024 ** 2 }, { vendor: "nvidia", name: "NVIDIA T4" }]);
+    const rocm = new FakeExec().on((x) => (x[0] === "nvidia-smi" ? { code: 127 } : x[0] === "rocm-smi" ? { stdout: "device,Card series,Card model,Card vendor\ncard0,Navi 32,AMD Radeon RX 7800 XT,AMD\n" } : undefined));
+    expect(await detectGpus(rocm, "/nope")).toEqual([{ vendor: "amd", name: "AMD Radeon RX 7800 XT" }]);
+    // neither tool: sysfs DRM devices (what a plain container sees)
+    const drm = tempDir();
+    const card = (n: string, files: Record<string, string>) => {
+      mkdirSync(`${drm}/${n}/device`, { recursive: true });
+      for (const [f, v] of Object.entries(files)) writeFileSync(`${drm}/${n}/device/${f}`, `${v}\n`);
+    };
+    card("card1", { vendor: "0x1002", device: "0x747e", mem_info_vram_total: "17163091968" });
+    card("card0", { vendor: "0x8086", device: "0x46a6", product_name: "Intel Iris Xe" });
+    card("card2", { vendor: "0x1af4" }); // virtio
+    card("card3", {}); // no vendor file
+    mkdirSync(`${drm}/card1-DP-1`);
+    const none = new FakeExec().on((x) => (x[0] === "nvidia-smi" || x[0] === "rocm-smi" ? { code: 127 } : undefined));
+    const gpus = await detectGpus(none, drm);
+    expect(gpus).toEqual([
+      { vendor: "intel", name: "Intel Iris Xe" },
+      { vendor: "amd", name: "AMD GPU 0x747e", memBytes: 17163091968 },
+      { vendor: "other", name: "OTHER GPU 0x1af4" },
+    ]);
+    expect(await detectGpus(none, "/does/not/exist")).toEqual([]);
+    const throwing = new FakeExec().on(() => {
+      throw new Error("ENOENT");
+    });
+    expect(await detectGpus(throwing, "/nope")).toEqual([]);
+    expect(sysfsGpus("/nope")).toEqual([]);
+    // labels: compute vendors only
+    expect(gpuLabels(gpus)).toEqual(["gpu", "gpu-amd"]);
+    expect(gpuLabels([{ vendor: "intel", name: "x" }])).toEqual([]);
+    expect(gpuLabels(undefined)).toEqual([]);
+  });
+});
