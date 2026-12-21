@@ -242,7 +242,7 @@ export class Store {
   constructor(
     path: string,
     private key: Buffer,
-    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap">> & { minStandbyRunners: number; maxJobMinutes: number },
+    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "priceZone" | "priceMaxEur" | "priceMaxDelayMin" | "entsoeToken" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap">> & { minStandbyRunners: number; maxJobMinutes: number },
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
@@ -300,6 +300,10 @@ export class Store {
       priceMaxEur: num("priceMaxEur", d.priceMaxEur ?? 100),
       priceMaxDelayMin: num("priceMaxDelayMin", d.priceMaxDelayMin ?? 360),
       entsoeToken: str("entsoeToken", d.entsoeToken ?? ""),
+      diskLowPct: num("diskLowPct", d.diskLowPct ?? 15),
+      diskHighPct: num("diskHighPct", d.diskHighPct ?? 25),
+      diskCriticalPct: num("diskCriticalPct", d.diskCriticalPct ?? 5),
+      diskPruneBuildCache: (this.getRaw("diskPruneBuildCache") ?? String(d.diskPruneBuildCache ?? false)) === "true",
       webhookSecret: str("webhookSecret", d.webhookSecret),
       autoAddNewRepos: (this.getRaw("autoAddNewRepos") ?? String(d.autoAddNewRepos ?? false)) === "true",
       maintenanceWindows: str("maintenanceWindows", d.maintenanceWindows ?? ""),

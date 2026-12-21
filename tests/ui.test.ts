@@ -1267,3 +1267,15 @@ describe("energy panel (#57)", () => {
     expect(renderDashboard(status({ watcher: { ...status().watcher, energy: e } }), [], null, NOW)).toContain("data-energy");
   });
 });
+
+describe("disk guard on the dashboard (#60)", () => {
+  test("free % in the capacity bar; paused banner", () => {
+    const ok = renderDashboard(status({ disk: { freePct: 42.5, path: "/data", paused: false, lastPrune: null } }), [], null, NOW);
+    expect(ok).toContain('data-disk title="/data">disk 42.5% free');
+    expect(ok).not.toContain("data-disk-paused");
+    const full = renderDashboard(status({ disk: { freePct: 2.1, path: "/data", paused: true, lastPrune: null } }), [], null, NOW);
+    expect(full).toContain('<span class="err" data-disk');
+    expect(full).toContain("disk almost full (2.1% free on /data): not starting new runners");
+    expect(renderDashboard(status({ disk: null }), [], null, NOW)).not.toContain("data-disk");
+  });
+});

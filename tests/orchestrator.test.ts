@@ -1,3 +1,4 @@
+import { DiskGuard } from "../src/disk.ts";
 import { describe, expect, test } from "bun:test";
 import { Metrics } from "../src/metrics.ts";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -506,6 +507,41 @@ describe("Orchestrator", () => {
     await c.orch.manualSpawn(c.store.universalProfile().id);
     expect(c.orch.saturated()).toBe(true);
     expect(c.orch.pools()[0]).toMatchObject({ profile: "universal", ready: 1 });
+  });
+
+  test("critical disk pauses dispatch and alerts (#60)", async () => {
+    const c = setup();
+    await c.orch.init(); // one standby
+    const busy = [...c.orch.runners.values()][0]!;
+    expect(c.orch.inUseImages().has(busy.cacheRef)).toBe(true);
+    const space = { free: 3, total: 100 };
+    const noop = async () => {};
+    const guard = new DiskGuard({
+      paths: ["/data"],
+      ops: { space: () => space, pruneDangling: noop, stoppedRunners: async () => [], rm: noop, pruneBuildCache: noop, cacheImages: async () => [], rmi: noop },
+      settings: () => ({ diskLowPct: 15, diskHighPct: 25, diskCriticalPct: 5, diskPruneBuildCache: false }),
+      inUse: c.orch.inUseImages.bind(c.orch),
+      pause: c.orch.setDiskPaused.bind(c.orch),
+      alert: c.orch["d"].alert,
+      log: () => {},
+      audit: () => {},
+    });
+    await guard.tick();
+    expect(c.alerts.at(-1)!.title).toBe("Disk critically full: not starting runners");
+    // the warm standby may still take a job? no: the controller is "offline" for new work, and nothing new starts
+    const t = c.store.updateTarget(c.target.id, { ...c.target, maxConcurrency: 8 })!;
+    expect(await c.orch.dispatch(t, 1)).toBe(false);
+    expect(c.orch.waiting.get(1)!.reason).toBe("every matching node is offline (local)");
+    busy.kind = "active"; // the standby gets used up elsewhere…
+    const before = c.exec.calls.filter((x) => x[1] === "run").length;
+    await c.orch.reconcile(); // …and is not replaced while paused
+    expect(c.exec.calls.filter((x) => x[1] === "run").length).toBe(before);
+    // space freed → resumes, tops the pool up again, dispatch works
+    space.free = 40;
+    await guard.tick();
+    expect(c.alerts.at(-1)!.title).toBe("Disk space recovered");
+    await until(() => c.orch.counts().standby === 1);
+    expect(await c.orch.dispatch(t, 2)).toBe(true);
   });
 
   test("burst runner gets the job id", async () => {
