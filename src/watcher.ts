@@ -170,6 +170,7 @@ export class Watcher {
   private async pollAll(only?: (t: Target) => boolean): Promise<void> {
     if (this.d.orch.draining || this.d.orch.stopping) return;
     const targets = this.d.store.listTargets().filter((t) => t.enabled && (!only || only(t)));
+    void this.d.prices?.ensure(this.d.store.getSettings().priceZone);
     const found = await Promise.all(targets.map((t) => this.fetchTarget(t)));
     this.backlog = await this.offer(found.flat());
     const cutoff = this.now() - DISPATCH_TTL_MS;

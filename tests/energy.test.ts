@@ -95,6 +95,21 @@ describe("price sources (#57)", () => {
     expect(feed.current("DK2")).toBeNull();
     await refreshPrices(feed, { getSettings: () => ({ priceZone: "", entsoeToken: "" }) });
     expect(feed.current("DK1")).toBeNull();
+    // ensure(): fetches a newly set zone right away, never twice at once, retries failures after 5 min
+    fail = false;
+    const calls: number[] = [];
+    const g = new PriceFeed([{ ...p, fetch: async (z, a, b) => (calls.push(now), p.fetch(z, a, b)) }], () => now);
+    expect(g.ensure("")).toBeNull();
+    const first = g.ensure("DK1");
+    expect(g.ensure("DK1")).toBeNull(); // in flight
+    await first;
+    expect(g.ensure("DK1")).toBeNull(); // has data
+    expect(calls).toHaveLength(1);
+    fail = true;
+    await g.ensure("XX"); // unknown zone: attempted, nothing to fetch
+    expect(g.ensure("XX")).toBeNull(); // within 5 min
+    now += 5 * 60_000;
+    expect(g.ensure("XX")).not.toBeNull();
     // policy: off, cheap, and the max delay always win over price
     expect(holdReason({ ...policy, zone: "" }, 999, now, now)).toBeNull();
     expect(holdReason(policy, 100, now, now)).toBeNull();

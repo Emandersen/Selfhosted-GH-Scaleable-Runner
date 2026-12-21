@@ -51,7 +51,7 @@ function setup() {
   const logs = new LogBus();
   // day-ahead price stub (#57): null = unknown
   const power = { price: null as number | null, cheapAt: null as number | null };
-  const prices = { current: () => power.price, nextAtOrBelow: () => power.cheapAt, curve: () => (power.price === null ? [] : [{ start: now, eurPerMwh: power.price }]), lastError: null } as never;
+  const prices = { ensure: () => null, current: () => power.price, nextAtOrBelow: () => power.cheapAt, curve: () => (power.price === null ? [] : [{ start: now, eurPerMwh: power.price }]), lastError: null } as never;
   const w = new Watcher({ store, gh, orch, logs, alert: async (a) => alerts.push(a.title), tokens: patTokens(store), now: () => now, prices });
   return {
     store, gh, orch, w, logs, alerts, dispatched, target, jobIds,

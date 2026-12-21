@@ -167,6 +167,21 @@ export class PriceFeed {
     }
   }
 
+  private pending: Promise<void> | null = null;
+  private attemptedAt = new Map<string, number>();
+
+  /**
+   * Fetches now if the zone has no data yet (e.g. it was just set in Settings); failed attempts retry after 5 min.
+   * Cheap to call on every poll.
+   */
+  ensure(zone: string): Promise<void> | null {
+    if (!zone || zone === this.zone || this.pending) return null;
+    if (this.now() - (this.attemptedAt.get(zone) ?? -Infinity) < 5 * 60_000) return null;
+    this.attemptedAt.set(zone, this.now());
+    this.pending = this.refresh(zone).finally(() => (this.pending = null));
+    return this.pending;
+  }
+
   /** The price right now, or null when unknown or stale (⇒ never hold). */
   current(zone: string): number | null {
     if (zone !== this.zone || this.now() - this.fetchedAt > STALE_MS) return null;
