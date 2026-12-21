@@ -59,6 +59,12 @@ export class Metrics {
   standbyHits = 0;
   coldStarts = 0;
   webhookDeliveries = 0;
+  cleanupLeftovers = 0;
+
+  /** A job left something behind that the cleanup check had to remove (#62). */
+  cleanupLeftover(): void {
+    this.cleanupLeftovers++;
+  }
   /** (timestamp, seconds) of recent queue waits, for dashboard percentiles. */
   private waits: [number, number][] = [];
 
@@ -109,6 +115,8 @@ export class Metrics {
       "# TYPE ghaar_dispatch_total counter",
       `ghaar_dispatch_total{path="standby"} ${this.standbyHits}`,
       `ghaar_dispatch_total{path="cold"} ${this.coldStarts}`,
+      "# TYPE ghaar_cleanup_leftovers_total counter",
+      `ghaar_cleanup_leftovers_total ${this.cleanupLeftovers}`,
       "# TYPE ghaar_webhook_deliveries_total counter",
       `ghaar_webhook_deliveries_total ${this.webhookDeliveries}`,
       "# TYPE ghaar_github_requests_total counter",

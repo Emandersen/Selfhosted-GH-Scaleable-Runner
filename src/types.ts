@@ -95,6 +95,15 @@ export interface JobRecord {
   status: JobStatus;
   exitCode: number;
   log: string;
+  /** Post-job cleanup verification (#62); null when not checked (remote node, debug-kept). */
+  cleanup?: JobCleanup | null;
+}
+
+export interface JobCleanup {
+  ok?: boolean;
+  leftover?: { containers: number; networks: number; volumes: number; dirs: number };
+  errors?: string[];
+  commitRefused?: string[];
 }
 
 export interface Settings {

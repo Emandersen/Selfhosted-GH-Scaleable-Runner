@@ -237,6 +237,14 @@ describe("docker-tmp-wrapper.sh", () => {
     expect(await run(["run", "img"])).toEqual(["run", "img"]); // not audited
   });
 
+  test("networks and volumes a job creates are labelled for the cleanup check (#62)", async () => {
+    const env = { RUNNER_CONTAINER_NAME: "ghaar-a" };
+    expect(await run(["network", "create", "github_network_1"], env)).toEqual(["network", "create", "--label", "ghaar.parent=ghaar-a", "github_network_1"]);
+    expect(await run(["volume", "create", "v1"], env)).toEqual(["volume", "create", "--label", "ghaar.parent=ghaar-a", "v1"]);
+    expect(await run(["network", "ls"], env)).toEqual(["network", "ls"]);
+    expect(await run(["volume", "create", "v2"])).toEqual(["volume", "create", "v2"]); // outside a runner: untouched
+  });
+
   test("rewrites -v only before the image; injects parent label", async () => {
     expect(await run(["run", "-v", "/tmp:/x", "img", "cmd", "-v", "/tmp:/y"], { RUNNER_CONTAINER_NAME: "ghaar-a" })).toEqual([
       "run", "--label", "ghaar.parent=ghaar-a", "-v", "/host/t:/x", "img", "cmd", "-v", "/tmp:/y",

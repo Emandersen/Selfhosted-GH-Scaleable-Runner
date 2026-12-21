@@ -170,7 +170,8 @@ describe("Orchestrator", () => {
     const r = [...c.orch.runners.values()][0]!;
     await c.orch.dispatch(c.target);
     await until(() => c.orch.counts().standby === 1);
-    c.exec.on((x) => (x[1] === "ps" && x.includes(`label=ghaar.parent=${r.name}`) ? { stdout: "leaked\n" } : undefined));
+    let reaped = false; // the reap removes it; the cleanup check then finds nothing (#62)
+    c.exec.on((x) => (x[1] === "ps" && x.includes(`label=ghaar.parent=${r.name}`) ? (reaped ? { stdout: "" } : ((reaped = true), { stdout: "leaked\n" })) : undefined));
     c.exec.log(r.name, "2024-01-01 Running job: build");
     expect(r.jobName).toBe("build");
     for (let i = 0; i < 510; i++) c.exec.log(r.name, `line ${i}`);
@@ -600,6 +601,48 @@ describe("Orchestrator", () => {
     expect(c.exec.calls.find((x) => x.includes("getent"))!.join(" ")).toContain("--dns 172.17.0.1");
     expect(c.logs.recent().some((l) => l.line.includes("sibling-container lookups are not audited"))).toBe(true);
     expect(JSON.parse((await Bun.file(`${dir}/map.json`).text())).siblingDns).toBeNull();
+  });
+
+  test("cleanup check: leftovers removed, recorded on the job, counted and alerted; credential diff refuses the cache commit (#62)", async () => {
+    const c = setup();
+    const metrics = new Metrics(() => c.clock.now);
+    (c.orch as any).d.metrics = metrics;
+    const p = c.store.universalProfile();
+    c.store.updateProfile(p.id, { ...p, minStandby: 0, autoCommitCache: true });
+    await c.orch.init();
+    let leftNet = true;
+    c.exec.on((x) => {
+      const s = x.join(" ");
+      if (x[1] === "network" && x[2] === "ls") return { stdout: leftNet ? "github_network_1" : "" };
+      if (x[1] === "volume" && x[2] === "ls") return { stdout: leftNet ? "cachevol" : "" };
+      if (x[1] === "diff") return { stdout: "A /root/.docker/config.json\nC /usr/lib" };
+      if (x[1] === "image" && x[2] === "inspect") return { code: 1 }; // no cache image yet
+      return s.includes("network rm") || s.includes("volume rm") ? { stdout: "" } : undefined;
+    });
+    await c.orch.dispatch(c.target, 1);
+    const r = [...c.orch.runners.values()].find((x) => x.jobId === 1)!;
+    c.exec.log(r.name, "2024-01-01 Running job: build");
+    c.exec.log(r.name, "2024-01-01 Job build completed with result: Succeeded");
+    c.exec.exit(r.name, 0);
+    await r.exited;
+    const job = c.store.listJobs()[0]!;
+    expect(job.cleanup).toEqual({ ok: false, leftover: { containers: 0, networks: 1, volumes: 1, dirs: 0 }, errors: [], commitRefused: ["/root/.docker/config.json"] });
+    expect(c.exec.calls.some((x) => x.join(" ") === "docker network rm github_network_1")).toBe(true);
+    expect(c.exec.calls.some((x) => x.join(" ") === "docker volume rm -f cachevol")).toBe(true);
+    expect(c.exec.calls.some((x) => x[1] === "commit")).toBe(false); // refused
+    expect(c.alerts.at(-1)).toMatchObject({ title: "Cleanup check: build", message: expect.stringContaining("left behind 1 networks, 1 volumes (removed); cache not saved: credential files /root/.docker/config.json") });
+    expect(metrics.render({ runners: { active: 0, standby: 0 }, capacityMax: 1, jobsByStatus: {}, github: { requests: 0, notModified: 0, rateRemaining: null } })).toContain("ghaar_cleanup_leftovers_total 1");
+    // a clean job records ok and alerts nothing
+    leftNet = false;
+    c.exec.on((x) => (x[1] === "diff" ? { stdout: "C /usr/lib" } : undefined));
+    const before = c.alerts.length;
+    await c.orch.dispatch(c.target, 2);
+    const r2 = [...c.orch.runners.values()].find((x) => x.jobId === 2)!;
+    c.exec.log(r2.name, "2024-01-01 Running job: test");
+    c.exec.exit(r2.name, 1);
+    await r2.exited;
+    expect(c.store.listJobs()[0]!.cleanup).toEqual({ ok: true, leftover: { containers: 0, networks: 0, volumes: 0, dirs: 0 }, errors: [] });
+    expect(c.alerts.slice(before).map((a) => a.title)).toEqual(["Job failed: test"]);
   });
 
   test("burst runner gets the job id", async () => {

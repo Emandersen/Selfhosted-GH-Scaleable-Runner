@@ -7,7 +7,7 @@ import type { Store } from "./db.ts";
 import type { Docker } from "./docker.ts";
 import type { Exec } from "./exec.ts";
 import { GitHubError, type FetchFn, type GitHub } from "./github.ts";
-import { LocalHost, type LineStream, type RunnerHost } from "./host.ts";
+import { CommitRefused, LocalHost, type LineStream, type RunnerHost } from "./host.ts";
 import { schedule, type NodeView, type PlacementRequest } from "./scheduler.ts";
 import { splitSized, sizedLimits, type SizeCaps } from "./runner-spec.ts";
 import { parseSize } from "./shared.ts";
@@ -16,7 +16,7 @@ import type { DebugSessions } from "./debug.ts";
 import type { EgressAudit, Owner } from "./egress.ts";
 import { CACHE_HOST } from "./cache-server.ts";
 import type { LogBus } from "./logs.ts";
-import { AUTOSCALE_LABEL, type JobStatus, type Profile, type ResourceLimits, type Target } from "./types.ts";
+import { AUTOSCALE_LABEL, type JobCleanup, type JobStatus, type Profile, type ResourceLimits, type Target } from "./types.ts";
 
 export interface OrchestratorDeps {
   cfg: Config;
@@ -78,6 +78,8 @@ export interface RunnerState {
   cold: boolean;
   /** Secret in this runner's LAN cache URL (#21). */
   cacheToken?: string;
+  /** Credential files that stopped its cache commit (#62). */
+  commitRefused?: string[];
   tail: string[];
   logHandle: LineStream | null;
   exited: Promise<void>;
@@ -672,6 +674,7 @@ export class Orchestrator {
     // Ask before removal: only a live container can tell whether the kernel OOM-killed it.
     const oom = !r.lost && r.kind === "active" && !!r.jobName && !r.result && (await host.oomKilled(r.name));
     const profile = this.d.store.getProfile(r.profileId);
+    let cleanup: JobCleanup | null = null;
     if (!r.lost) {
       await host.reapSiblings(r.name);
       if (code === 0 && r.result === "Succeeded" && r.kind === "active" && !r.timedOut && !r.cancelled && !r.fromCache && profile?.autoCommitCache) {
@@ -680,6 +683,8 @@ export class Orchestrator {
       if (!(await this.keepForDebug(r, code, oom, profile?.debugMinutes ?? 0, host))) {
         await host.rm([r.name]);
         await host.cleanup(r.name);
+        const verified = await host.verifyCleanup?.(r.name);
+        cleanup = verified || r.commitRefused ? { ...verified, ...(r.commitRefused ? { commitRefused: r.commitRefused } : {}) } : null;
       }
     }
     this.runners.delete(r.name);
@@ -698,12 +703,14 @@ export class Orchestrator {
         status,
         exitCode: code,
         log: r.tail.join("\n"),
+        cleanup,
       });
       this.d.metrics?.jobDuration.observe(job.durationSec);
       this.d.logs.publish(r.name, `[ghaar] ${status === "succeeded" ? "✔ succeeded" : `✖ ${status}`}: ${job.jobName}`);
       if (!r.jobName && r.jobId !== null && !r.cancelled) for (const fn of this.jobLostHandlers) fn(r.jobId);
       // GitHub may have handed this runner a different queued job: free the one it was spawned for (#69).
       if (r.jobName && r.jobId !== null) for (const fn of this.jobReleasedHandlers) fn(r.jobId);
+      if (cleanup && (cleanup.ok === false || cleanup.commitRefused)) await this.reportCleanup(r, job.jobName, cleanup);
       if (status === "infra") {
         const why = r.lost ? `node ${r.node} lost` : oom ? "OOM-killed" : `exit ${code}`;
         await this.d.alert({ title: `Job hit an infrastructure failure: ${job.jobName}`, message: `${r.target} · ${r.name} · ${why} — re-running`, severity: "warning", ...(await this.jobAlertDetails(r, job.jobName)) });
@@ -807,8 +814,20 @@ export class Orchestrator {
     try {
       if (await host.commitCache(r.name, r.cacheRef, this.d.store.getSettings().cacheTtlDays)) this.d.logs.publish(r.name, `[ghaar] cached image saved as ${r.cacheRef}`);
     } catch (e) {
-      this.recordError(`cache commit failed: ${(e as Error).message}`);
+      if (e instanceof CommitRefused) {
+        r.commitRefused = e.files;
+        this.d.logs.publish(r.name, `[ghaar] ${e.message}`);
+      } else this.recordError(`cache commit failed: ${(e as Error).message}`);
     }
+  }
+
+  /** Leftovers were found (and removed) or a cache commit was refused: count it, log it, alert (#62). */
+  private async reportCleanup(r: RunnerState, jobName: string, c: JobCleanup): Promise<void> {
+    const parts = c.leftover ? Object.entries(c.leftover).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`) : [];
+    if (parts.length) this.d.metrics?.cleanupLeftover();
+    const what = [...(parts.length ? [`left behind ${parts.join(", ")} (removed${c.errors?.length ? `, with errors: ${c.errors.join("; ")}` : ""})`] : []), ...(c.commitRefused ? [`cache not saved: credential files ${c.commitRefused.join(", ")}`] : [])].join("; ");
+    this.d.logs.publish(r.name, `[ghaar] cleanup check: ${what}`);
+    await this.d.alert({ title: `Cleanup check: ${jobName}`, message: `${r.target} · ${r.name}: ${what}`, severity: "warning", fields: [{ name: "target", value: r.target ?? "" }, { name: "runner", value: r.name }] });
   }
 
   async checkWatchdog(): Promise<void> {
