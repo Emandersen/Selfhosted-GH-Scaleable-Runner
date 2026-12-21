@@ -18,6 +18,8 @@ export interface Profile {
   nodeLabels: string[];
   /** Keep a failed job's container this many minutes for a debug shell; 0 = off (#20). */
   debugMinutes: number;
+  /** Log the domains this profile's jobs look up (egress audit, #61); never blocks. */
+  egressAudit: boolean;
   /** Most a sized job may ask for on this profile (#53); unset = the machine's size. */
   sizeCaps: { cpus?: number; memoryGb?: number };
 }
@@ -114,6 +116,8 @@ export interface Settings {
   diskHighPct: number;
   diskCriticalPct: number;
   diskPruneBuildCache: boolean;
+  /** Alert when an audited repo looks up a domain it never did before (#61). */
+  egressAlertNew: boolean;
   webhookSecret: string;
   /** GitHub App sync adds newly accessible repos as targets automatically (otherwise the user picks). */
   autoAddNewRepos: boolean;

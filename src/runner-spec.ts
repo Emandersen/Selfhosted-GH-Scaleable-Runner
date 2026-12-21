@@ -23,6 +23,8 @@ export interface RunnerSpec extends RunnerPaths {
   env?: Record<string, string>;
   /** docker --add-host entries (`name:ip`). */
   addHosts?: string[];
+  /** Mounted over /etc/resolv.conf (egress audit, #61). */
+  resolvConf?: string;
 }
 
 /** docker run flags for a profile's resource limits. */
@@ -75,6 +77,7 @@ export function buildRunArgs(s: RunnerSpec): string[] {
           "/var/run/docker.sock:/var/run/docker.sock",
           `${hooks}/docker-tmp-wrapper.sh:/usr/local/bin/docker:ro`,
         ]),
+    ...(s.resolvConf ? [`${s.resolvConf}:/etc/resolv.conf:ro`] : []),
     `${hooks}/cleanup-tmp.sh:/hooks/cleanup-tmp.sh:ro`,
     `${hooks}/runner-entrypoint.sh:/hooks/runner-entrypoint.sh:ro`,
   ];

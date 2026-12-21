@@ -73,6 +73,18 @@ while [ $i -lt ${#args[@]} ]; do
     if [ -n "$sub" ] && [ -n "${RUNNER_CONTAINER_NAME:-}" ]; then
       out+=(--label "ghaar.parent=$RUNNER_CONTAINER_NAME")
     fi
+    if [ -n "$sub" ] && [ -n "${GHAAR_SIBLING_DNS:-}" ]; then
+      # Egress audit (#61): siblings resolve through GHAAR's logging resolver, unless they bring their own DNS or
+      # share the host's network (which already goes through the runner's resolver).
+      own_dns=""
+      for x in "${args[@]}"; do
+        case "$x" in --dns|--dns=*|--network=host|--net=host) own_dns=1 ;; esac
+      done
+      for ((j = 0; j + 1 < ${#args[@]}; j++)); do
+        case "${args[$j]}" in --network|--net) [ "${args[$((j + 1))]}" = host ] && own_dns=1 ;; esac
+      done
+      [ -z "$own_dns" ] && out+=(--dns "$GHAAR_SIBLING_DNS")
+    fi
     if [ -n "$sub" ] && [ -n "${GHAAR_SIBLING_LIMITS:-}" ]; then
       # The profile's resource limits apply to siblings too, unless the command sets that flag itself.
       read -ra lim <<<"$GHAAR_SIBLING_LIMITS"

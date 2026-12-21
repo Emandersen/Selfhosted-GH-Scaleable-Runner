@@ -19,6 +19,7 @@ import {
   standbyText,
   renderActionsCache,
   renderEnergy,
+  renderEgress,
   loginError,
   renderDebug,
   renderLogLines,
@@ -1277,5 +1278,18 @@ describe("disk guard on the dashboard (#60)", () => {
     expect(full).toContain('<span class="err" data-disk');
     expect(full).toContain("disk almost full (2.1% free on /data): not starting new runners");
     expect(renderDashboard(status({ disk: null }), [], null, NOW)).not.toContain("data-disk");
+  });
+});
+
+describe("egress UI (#61)", () => {
+  test("domains with new flag and the allowlist; nothing when empty; profile checkbox", () => {
+    expect(renderEgress(null, NOW)).toBe("");
+    expect(renderEgress({ domains: [], allowlist: [] }, NOW)).toBe("");
+    const html = renderEgress({ domains: [{ repo: "o/r", domain: "x.ru", count: 3, firstSeen: NOW - 3600_000, lastSeen: NOW, jobs: ["build"] }, { repo: "o/r", domain: "github.com", count: 9, firstSeen: NOW - 9 * 86_400_000, lastSeen: NOW, jobs: [] }], allowlist: ["<github.com>", "x.ru"] }, NOW);
+    expect(html).toContain('x.ru <span class="tag warn">new</span>');
+    expect(html).not.toContain('github.com <span class="tag warn">new');
+    expect(html).toContain("generated allowlist (2)");
+    expect(html).toContain("&lt;github.com&gt;\nx.ru");
+    expect(renderProfiles([], { id: 1, name: "p", labels: [], limits: {}, egressAudit: true })).toContain('name="egressAudit" checked');
   });
 });

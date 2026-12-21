@@ -66,7 +66,7 @@ describe("helpers", () => {
   });
   test("parseProfileInput", () => {
     expect(parseProfileInput({ name: " p ", labels: "a, self-hosted-autoscale, ,b" })).toEqual({
-      name: "p", image: "", entrypoint: "", extraFlags: "", labels: ["a", "b"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, limits: {}, isolated: false, nodeLabels: [], debugMinutes: 0, sizeCaps: {},
+      name: "p", image: "", entrypoint: "", extraFlags: "", labels: ["a", "b"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, limits: {}, isolated: false, nodeLabels: [], debugMinutes: 0, sizeCaps: {}, egressAudit: false,
     });
     expect(parseProfileInput({ name: "p", labels: ["x"], autoCommitCache: false, minStandby: "2", maxJobMinutes: 5 })).toMatchObject({ labels: ["x"], autoCommitCache: false, minStandby: 2, maxJobMinutes: 5 });
     expect(() => parseProfileInput({})).toThrow("name is required");
@@ -1324,5 +1324,23 @@ describe("users and roles (#24)", () => {
     expect(c.store.getGitHubApp()!.clientSecret).toBeUndefined();
     // the setting is redacted in the audit log
     expect(c.store.listAudit().find((a) => a.action === "PUT /api/github-app/oauth-secret" && a.status === 200)!.detail).not.toContain("a".repeat(40));
+  });
+});
+
+describe("egress audit API (#61)", () => {
+  test("domains per repo and the generated allowlist; empty without audit", async () => {
+    const c = setup();
+    await c.login();
+    expect((await c.j("GET", "/api/egress")).body).toEqual({ domains: [], allowlist: [] });
+    const { EgressLog } = await import("../src/egress.ts");
+    const log = new EgressLog(tempDir());
+    for (const d of ["api.github.com", "objects.githubusercontent.com", "a.githubusercontent.com", "b.githubusercontent.com"]) log.record("o/r", "build", d);
+    log.record("o/other", "x", "evil.example");
+    const handle = createHandler({ ...(c as any), cfg: c.cfg, store: c.store, orch: c.orch, watcher: c.watcher, gh: new GitHub(c.fetch.fn, "https://api"), docker: new Docker(c.exec), logs: c.logs, exec: c.exec, fetch: c.fetch.fn, tokens: c.tokens, app: c.app, egress: log, indexHtml: "", appJs: "", detected: null });
+    const get = async (p: string) => (await handle(new Request(`http://localhost${p}`, { headers: { cookie: `ghaar_session=${c.store.createSession("v", "viewer")}` } }), c.server)).json();
+    const r = await get("/api/egress?repo=o/r");
+    expect(r.domains.map((d: any) => d.domain).sort()).toEqual(["a.githubusercontent.com", "api.github.com", "b.githubusercontent.com", "objects.githubusercontent.com"]);
+    expect(r.allowlist).toEqual(["*.githubusercontent.com", "api.github.com"]);
+    expect((await get("/api/egress")).domains).toHaveLength(5); // all repos; viewers may read
   });
 });
