@@ -21,7 +21,7 @@ import { badgeState, badgeSvg, Metrics } from "./metrics.ts";
 import { summarize, usageCsv } from "./usage.ts";
 import { BASELINE_DAYS, RECENT_DAYS, slowdowns, stepDurations, type WebhookStep } from "./steps.ts";
 import { SETTINGS } from "./settings-schema.ts";
-import type { CacheServer } from "./cache-server.ts";
+import { cacheToken, type CacheServer } from "./cache-server.ts";
 import { MAX_DEBUG_MINUTES, type DebugSessions, type TermSocket, type Terminals } from "./debug.ts";
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
@@ -931,7 +931,8 @@ export function createHandler(d: ServerDeps) {
       server.upgrade(req, { data });
       return undefined as unknown as Response;
     }
-    if (url.pathname.startsWith("/_cache/")) return (await d.cache?.handle(req, url)) ?? new Response("not found\n", { status: 404 });
+    // LAN actions/cache (#21): addressed by host name (<runner token>.ghaar-cache), never the UI or the API.
+    if (cacheToken(url.host)) return (await d.cache?.handle(req, url)) ?? new Response("not found\n", { status: 404 });
     const term = /^\/api\/debug\/([a-f0-9]+)\/terminal$/.exec(url.pathname);
     if (term) {
       // A shell can reach the docker socket: browser sessions only (no API tokens), same origin only (no cross-site

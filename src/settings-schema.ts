@@ -37,6 +37,8 @@ function origin(v: string): void {
     throw new Error("localCacheUrl must be a URL like http://127.0.0.1:18080");
   }
   if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash || u.pathname !== "/") throw new Error("localCacheUrl must be just scheme://host:port, e.g. http://127.0.0.1:18080");
+  // Runners map <token>.ghaar-cache to this host in /etc/hosts, which needs an address, not a name.
+  if (!/^(\d{1,3}\.){3}\d{1,3}$|^\[[0-9a-f:]+\]$/i.test(u.hostname)) throw new Error("localCacheUrl must use an IP address (runners map a per-runner host name to it), e.g. http://127.0.0.1:18080");
 }
 
 function price(v: string): void {

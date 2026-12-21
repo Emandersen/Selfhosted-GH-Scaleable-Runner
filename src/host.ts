@@ -33,6 +33,8 @@ export interface ContainerSpec {
   jit?: string;
   /** LAN actions/cache (#21): ACTIONS_RESULTS_URL for the runner; its worker is patched so the value reaches actions. */
   resultsUrl?: string;
+  /** `name:ip` for the runner's /etc/hosts (the LAN cache host name, #21). */
+  addHost?: string;
 }
 
 export interface HostInventory {
@@ -291,6 +293,7 @@ export class LocalHost implements RunnerHost {
           hostRunnerDir: this.hostRunnerDir(s.name),
           hostDataDir: this.d.cfg.hostDataDir,
           ...(s.resultsUrl ? { env: { ACTIONS_RESULTS_URL: s.resultsUrl } } : {}),
+          ...(s.addHost ? { addHosts: [s.addHost] } : {}),
         }),
       );
       return { fromCache };

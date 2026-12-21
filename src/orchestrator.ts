@@ -10,6 +10,7 @@ import { GitHubError, type FetchFn, type GitHub } from "./github.ts";
 import { LocalHost, type LineStream, type RunnerHost } from "./host.ts";
 import { schedule, type NodeView, type PlacementRequest } from "./scheduler.ts";
 import type { DebugSessions } from "./debug.ts";
+import { CACHE_HOST } from "./cache-server.ts";
 import type { LogBus } from "./logs.ts";
 import { AUTOSCALE_LABEL, type JobStatus, type Profile, type Target } from "./types.ts";
 
@@ -410,11 +411,13 @@ export class Orchestrator {
    * Runners on the controller (host network, not isolated) get a per-runner cache URL when LOCAL_CACHE_URL is set; the
    * token in it resolves to the runner's target, which scopes the cache.
    */
-  private cacheEnv(r: RunnerState, profile: Profile, host: RunnerHost): { resultsUrl?: string } {
+  private cacheEnv(r: RunnerState, profile: Profile, host: RunnerHost): { resultsUrl?: string; addHost?: string } {
     const base = this.d.store.getSettings().localCacheUrl;
     if (!base || host.id !== "local" || profile.isolated) return {};
+    const u = new URL(base);
     r.cacheToken = randomId(16);
-    return { resultsUrl: `${base}/_cache/${r.cacheToken}/` };
+    const name = `${r.cacheToken}.${CACHE_HOST}`;
+    return { resultsUrl: `${u.protocol}//${name}${u.port ? `:${u.port}` : ""}/`, addHost: `${name}:${u.hostname.replace(/^\[|\]$/g, "")}` };
   }
 
   /** Cache scope (target name) for a live runner's token; null while it has no job yet or once it's gone. */

@@ -1137,10 +1137,10 @@ describe("debug terminal (#20)", () => {
 });
 
 describe("LAN actions/cache (#21)", () => {
-  test("/_cache is token-authenticated (no session), 404 when disabled; /api/cache reports stats; URL setting validated", async () => {
+  test("<token>.ghaar-cache hosts are token-authenticated (no session), 404 when disabled; /api/cache reports stats; URL setting validated", async () => {
     const c = setup();
     // no cache server wired → 404, never the UI or the session check
-    const none = await c.call("GET", "/_cache/tokenAAAAAAAAAAAAAAAA/blob/1");
+    const none = await c.handle(new Request(`http://${"a".repeat(32)}.ghaar-cache:18080/api/status`), c.server);
     expect(none.status).toBe(404);
     const cfg = testConfig({ HOOKS_DIR: HOOKS });
     const store = testStore();
@@ -1151,15 +1151,16 @@ describe("LAN actions/cache (#21)", () => {
     const tokens = new Tokens(store, app);
     const logs = new LogBus();
     const orch = new Orchestrator({ cfg, store, docker: new Docker(exec), gh, logs, exec, fetch: fetch.fn, alert: async () => {}, tokens });
-    const cache = new CacheServer({ dir: tempDir(), settings: store.getSettings.bind(store), scope: (t) => (t === "tokenAAAAAAAAAAAAAAAA" ? "o/r" : null), log: () => {} });
+    const cache = new CacheServer({ dir: tempDir(), settings: store.getSettings.bind(store), scope: (t) => (t === "a".repeat(32) ? "o/r" : null), log: () => {} });
     const watcher = new Watcher({ store, gh, orch, logs, alert: async () => {}, tokens });
     const handle = createHandler({ cfg, store, orch, watcher, gh, docker: new Docker(exec), logs, exec, fetch: fetch.fn, tokens, app, cache, indexHtml: "", appJs: "", detected: null });
     const srv = { timeout: () => {} };
     const rpc = (token: string) =>
-      handle(new Request(`http://ghaar.lan/_cache/${token}/twirp/github.actions.results.api.v1.CacheService/GetCacheEntryDownloadURL`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "k", version: "v" }) }), srv);
-    expect(await (await rpc("tokenAAAAAAAAAAAAAAAA")).json()).toEqual({ ok: false, signed_download_url: "", matched_key: "" });
-    expect((await rpc("tokenZZZZZZZZZZZZZZZZ")).status).toBe(404);
-    expect((await handle(new Request("http://ghaar.lan/_cache/x/blob/1"), srv)).status).toBe(404); // malformed token
+      handle(new Request(`http://${token}.ghaar-cache:18080/twirp/github.actions.results.api.v1.CacheService/GetCacheEntryDownloadURL`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: "k", version: "v" }) }), srv);
+    expect(await (await rpc("a".repeat(32))).json()).toEqual({ ok: false, signed_download_url: "", matched_key: "" });
+    expect((await rpc("f".repeat(32))).status).toBe(404);
+    // a cache host never reaches the UI or the API, even for API paths
+    expect((await handle(new Request(`http://${"f".repeat(32)}.ghaar-cache/api/status`), srv)).status).toBe(404);
     // stats on the Cache tab (session required)
     const session = `ghaar_session=${store.createSession()}`;
     exec.on((x) => (x[0] === "du" ? { stdout: "0\tx" } : undefined));
@@ -1167,8 +1168,9 @@ describe("LAN actions/cache (#21)", () => {
     expect(await stats()).toMatchObject({ enabled: false, entries: 0, misses: 1, maxBytes: 10 * 1024 ** 3 });
     store.updateSettings({ localCacheUrl: "http://127.0.0.1:18080" });
     expect((await stats()).enabled).toBe(true);
+    store.updateSettings({ localCacheUrl: "http://[::1]:8080" });
     // the URL setting must be a bare origin (it's put in front of runner tokens)
-    for (const bad of ["ftp://x", "not a url", "http://u:p@x", "http://x/path", "http://x?q=1", "http://x#f"]) expect(() => store.updateSettings({ localCacheUrl: bad })).toThrow("localCacheUrl must be");
+    for (const bad of ["ftp://x", "not a url", "http://u:p@x", "http://x/path", "http://x?q=1", "http://x#f", "http://ghaar.lan:8080"]) expect(() => store.updateSettings({ localCacheUrl: bad })).toThrow("localCacheUrl must");
     store.updateSettings({ localCacheUrl: "" });
     expect(store.getSettings().localCacheUrl).toBe("");
   });

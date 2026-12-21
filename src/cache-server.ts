@@ -9,9 +9,19 @@
  *   PUT  …/blob/<id>?comp=blocklist           commit blocks in order (Azure "Put Block List")
  *   GET / HEAD …/blob/<id>                   download (Range supported)
  *
- * Every URL starts with /_cache/<runner token>/: the token is minted per runner and resolves to the runner's target,
- * which namespaces entries, so one repo can never read or poison another's cache. Unknown tokens get 404.
+ * The runner token travels in the host name, http://<token>.ghaar-cache:<port>/ (each runner container maps that
+ * name to GHAAR in its own /etc/hosts): @actions/cache resolves `/twirp/…` against ACTIONS_RESULTS_URL, dropping any
+ * path or query. The token is minted per runner and resolves to its target, which namespaces entries, so one repo can
+ * never read or poison another's cache. Unknown tokens get 404.
  */
+
+/** Host name suffix runners use for the LAN cache. */
+export const CACHE_HOST = "ghaar-cache";
+
+/** The runner token in a `<token>.ghaar-cache[:port]` Host header, or null. */
+export function cacheToken(host: string | null): string | null {
+  return /^([a-f0-9]{32})\.ghaar-cache(?::\d{1,5})?$/i.exec(host ?? "")?.[1]?.toLowerCase() ?? null;
+}
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -90,15 +100,15 @@ export class CacheServer {
     return this.d.settings().localCacheMaxGb * 1024 ** 3;
   }
 
-  /** Handles /_cache/<token>/<rest>; null if the path isn't ours. */
+  /** Handles a request addressed to <token>.ghaar-cache (see cacheToken); null if it isn't one. */
   async handle(req: Request, url: URL): Promise<Response | null> {
-    const m = /^\/_cache\/([A-Za-z0-9]{16,128})\/(.*)$/.exec(url.pathname);
-    if (!m) return null;
-    const scope = this.d.scope(m[1]!);
+    const token = cacheToken(url.host); // Bun builds req.url from the Host header
+    if (!token) return null;
+    const scope = this.d.scope(token);
     if (!scope) return new Response("not found\n", { status: 404 });
-    const rest = m[2]!;
+    const rest = url.pathname.slice(1);
     try {
-      if (rest.startsWith(TWIRP) && req.method === "POST") return await this.twirp(rest.slice(TWIRP.length), scope, req, url, m[1]!);
+      if (rest.startsWith(TWIRP) && req.method === "POST") return await this.twirp(rest.slice(TWIRP.length), scope, req, url);
       const blob = /^blob\/(\d{1,15})$/.exec(rest);
       if (blob) return await this.blobRequest(Number(blob[1]), scope, req, url);
     } catch (e) {
@@ -107,13 +117,13 @@ export class CacheServer {
     return new Response("not found\n", { status: 404 });
   }
 
-  private async twirp(method: string, scope: string, req: Request, url: URL, token: string): Promise<Response> {
+  private async twirp(method: string, scope: string, req: Request, url: URL): Promise<Response> {
     if ((Number(req.headers.get("content-length")) || 0) > 64 * 1024) throw new Error("request too large");
     const b = (await req.json()) as Record<string, unknown>;
     const key = String(b.key ?? "");
     const version = String(b.version ?? "");
     if (!key || key.length > MAX_KEY || key.includes(",") || !version || version.length > MAX_KEY) throw new Error("invalid key or version");
-    const base = `${url.origin}/_cache/${token}/blob/`;
+    const base = `${url.origin}/blob/`;
     if (method === "CreateCacheEntry") {
       // An existing committed entry with the same key + version is immutable (like GitHub).
       const exists = this.db.query("SELECT id FROM entries WHERE scope = ? AND key = ? AND version = ? AND committed = 1").get(scope, key, version);

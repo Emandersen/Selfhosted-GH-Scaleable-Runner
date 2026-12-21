@@ -421,7 +421,8 @@ describe("Orchestrator", () => {
     await c.orch.dispatch(c.target, 2);
     const on = [...c.orch.runners.values()].find((r) => r.jobId === 2)!;
     expect(on.cacheToken).toMatch(/^[a-f0-9]{32}$/);
-    expect(runOf(on.name)).toContain(`ACTIONS_RESULTS_URL=http://127.0.0.1:18080/_cache/${on.cacheToken}/`);
+    expect(runOf(on.name)).toContain(`ACTIONS_RESULTS_URL=http://${on.cacheToken}.ghaar-cache:18080/`);
+    expect(runOf(on.name).join(" ")).toContain(`--add-host ${on.cacheToken}.ghaar-cache:127.0.0.1`);
     expect(c.orch.cacheScope(on.cacheToken!)).toBe("o/r");
     expect(c.orch.cacheScope("f".repeat(32))).toBeNull();
     c.exec.exit(on.name, 0);

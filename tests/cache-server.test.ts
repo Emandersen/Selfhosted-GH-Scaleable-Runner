@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { CacheServer, MAX_ENTRY_BYTES, patchResultsUrl } from "../src/cache-server.ts";
+import { CacheServer, cacheToken, MAX_ENTRY_BYTES, patchResultsUrl } from "../src/cache-server.ts";
 import { tempDir } from "./helpers.ts";
 
-const TOKENS: Record<string, string> = { tokenAAAAAAAAAAAAAAAA: "o/a", tokenBBBBBBBBBBBBBBBB: "o/b" };
-const A = "tokenAAAAAAAAAAAAAAAA";
-const B = "tokenBBBBBBBBBBBBBBBB";
+const A = "a".repeat(32);
+const B = "b".repeat(32);
+const TOKENS: Record<string, string> = { [A]: "o/a", [B]: "o/b" };
+/** A runner-side URL: the token is the host name. */
+const at = (token: string, path: string) => `http://${token}.ghaar-cache:18080${path}`;
 
 function setup(maxBytes = 1_000_000) {
   const clock = { now: 1_000 };
@@ -16,12 +18,12 @@ function setup(maxBytes = 1_000_000) {
   const s = new CacheServer({ dir, settings: () => ({ localCacheMaxGb: max.v / 1024 ** 3 }), scope: (t) => TOKENS[t] ?? null, log: (l) => logs.push(l), now: () => clock.now });
   const call = async (method: string, path: string, body?: BodyInit | object, headers: Record<string, string> = {}) => {
     const isJson = body !== undefined && typeof body === "object" && !(body instanceof Uint8Array);
-    const url = new URL(`http://ghaar.lan${path}`);
+    const url = new URL(path);
     const res = await s.handle(new Request(url, { method, headers: { ...(isJson ? { "content-type": "application/json" } : {}), ...headers }, body: isJson ? JSON.stringify(body) : (body as BodyInit) }), url);
     return res!;
   };
-  const rpc = async (token: string, method: string, body: object) => (await call("POST", `/_cache/${token}/twirp/github.actions.results.api.v1.CacheService/${method}`, body)).json() as Promise<any>;
-  const path = (u: string) => new URL(u).pathname + new URL(u).search;
+  const rpc = async (token: string, method: string, body: object) => (await call("POST", at(token, `/twirp/github.actions.results.api.v1.CacheService/${method}`), body)).json() as Promise<any>;
+  const path = (u: string) => u;
   const save = async (token: string, key: string, data: string, version = "v1") => {
     const c = await rpc(token, "CreateCacheEntry", { key, version });
     expect(c.ok).toBe(true);
@@ -39,7 +41,7 @@ describe("cache server (#21)", () => {
     // exact hit; download (plain + ranged + HEAD)
     const hit = await c.rpc(A, "GetCacheEntryDownloadURL", { key: "npm-linux-abc", version: "v1" });
     expect(hit).toMatchObject({ ok: true, matched_key: "npm-linux-abc" });
-    expect(hit.signed_download_url).toStartWith(`http://ghaar.lan/_cache/${A}/blob/`);
+    expect(hit.signed_download_url).toStartWith(`http://${A}.ghaar-cache:18080/blob/`);
     expect(await (await c.call("GET", c.path(hit.signed_download_url))).text()).toBe("hello cache");
     const r = await c.call("GET", c.path(hit.signed_download_url), undefined, { "x-ms-range": "bytes=6-10" });
     expect(r.status).toBe(206);
@@ -69,7 +71,7 @@ describe("cache server (#21)", () => {
     const c = setup();
     const res = await c.rpc(A, "CreateCacheEntry", { key: "big", version: "v1" });
     const u = new URL(res.signed_upload_url);
-    const put = (q: string, body: string) => c.call("PUT", `${u.pathname}?${q}`, body);
+    const put = (q: string, body: string) => c.call("PUT", `${u.origin}${u.pathname}?${q}`, body);
     const id1 = btoa("block-1");
     const id2 = btoa("block-2");
     expect((await put(`comp=block&blockid=${encodeURIComponent(id2)}`, "world")).status).toBe(201);
@@ -81,7 +83,7 @@ describe("cache server (#21)", () => {
     expect(readdirSync(join(c.dir, "blobs")).some((n) => n.endsWith(".blocks"))).toBe(false);
     // unknown block id / bad block id / empty list → 400
     const res2 = await c.rpc(A, "CreateCacheEntry", { key: "big2", version: "v1" });
-    const u2 = new URL(res2.signed_upload_url).pathname;
+    const u2 = res2.signed_upload_url;
     expect((await c.call("PUT", `${u2}?comp=blocklist`, "<BlockList><Latest>bm9wZQ==</Latest></BlockList>")).status).toBe(400);
     expect((await c.call("PUT", `${u2}?comp=blocklist`, "<BlockList></BlockList>")).status).toBe(400);
     expect((await c.call("PUT", `${u2}?comp=block&blockid=${encodeURIComponent("../../x")}`, "x")).status).toBe(400);
@@ -125,20 +127,22 @@ describe("cache server (#21)", () => {
     await c.save(B, "secret-key", "repo b data");
     expect(await (await c.call("GET", c.path(a.signed_download_url))).text()).toBe("repo a data");
     // unknown / short tokens, other paths
-    expect((await c.call("POST", "/_cache/tokenCCCCCCCCCCCCCCCC/twirp/github.actions.results.api.v1.CacheService/CreateCacheEntry", { key: "k", version: "v" })).status).toBe(404);
-    expect(await c.s.handle(new Request("http://x/_cache/short/blob/1"), new URL("http://x/_cache/short/blob/1"))).toBeNull();
-    expect(await c.s.handle(new Request("http://x/api/status"), new URL("http://x/api/status"))).toBeNull();
-    expect((await c.call("GET", `/_cache/${A}/blob/%2e%2e%2f%2e%2e%2fetc%2fpasswd`)).status).toBe(404); // encoded traversal stays ours, refused
-    expect(await c.s.handle(new Request("http://x/"), new URL(`http://x/_cache/${A}/blob/../../etc/passwd`))).toBeNull(); // normalised away
-    expect((await c.call("GET", `/_cache/${A}/nothing`)).status).toBe(404);
+    expect((await c.call("POST", at("c".repeat(32), "/twirp/github.actions.results.api.v1.CacheService/CreateCacheEntry"), { key: "k", version: "v" })).status).toBe(404);
+    for (const host of ["ghaar.lan", "short.ghaar-cache", `${A}.ghaar-cache.evil.com`, `x${A}.ghaar-cache`, `${"g".repeat(32)}.ghaar-cache`]) {
+      expect(await c.s.handle(new Request(`http://${host}/blob/1`), new URL(`http://${host}/blob/1`))).toBeNull(); // not a runner token host
+    }
+    expect(cacheToken(`${A.toUpperCase()}.GHAAR-CACHE:8080`)).toBe(A);
+    expect(cacheToken(null)).toBeNull();
+    expect((await c.call("GET", at(A, "/blob/%2e%2e%2f%2e%2e%2fetc%2fpasswd"))).status).toBe(404); // encoded traversal stays ours, refused
+    expect((await c.call("GET", at(A, "/nothing"))).status).toBe(404);
     expect((await c.call("DELETE", c.path(a.signed_download_url))).status).toBe(405);
     expect((await c.rpc(A, "DeleteCacheEntry", { key: "k", version: "v" })).code).toBe("not_found");
     // invalid keys / versions
     for (const body of [{ key: "", version: "v" }, { key: "a,b", version: "v" }, { key: "k".repeat(513), version: "v" }, { key: "k", version: "" }, { key: "k", version: "v".repeat(513) }]) {
-      expect((await c.call("POST", `/_cache/${A}/twirp/github.actions.results.api.v1.CacheService/CreateCacheEntry`, body)).status).toBe(400);
+      expect((await c.call("POST", at(A, "/twirp/github.actions.results.api.v1.CacheService/CreateCacheEntry"), body)).status).toBe(400);
     }
-    expect((await c.call("POST", `/_cache/${A}/twirp/github.actions.results.api.v1.CacheService/CreateCacheEntry`, "{not json", { "content-type": "application/json" })).status).toBe(400);
-    expect((await c.call("POST", `/_cache/${A}/twirp/github.actions.results.api.v1.CacheService/CreateCacheEntry`, { key: "k", version: "v" }, { "content-length": String(10 ** 6) })).status).toBe(400);
+    expect((await c.call("POST", at(A, "/twirp/github.actions.results.api.v1.CacheService/CreateCacheEntry"), "{not json", { "content-type": "application/json" })).status).toBe(400);
+    expect((await c.call("POST", at(A, "/twirp/github.actions.results.api.v1.CacheService/CreateCacheEntry"), { key: "k", version: "v" }, { "content-length": String(10 ** 6) })).status).toBe(400);
     // oversized upload by header, and uncommitted downloads
     const big = await c.rpc(A, "CreateCacheEntry", { key: "huge", version: "v1" });
     expect((await c.call("PUT", c.path(big.signed_upload_url), "x", { "content-length": String(MAX_ENTRY_BYTES + 1) })).status).toBe(400);
