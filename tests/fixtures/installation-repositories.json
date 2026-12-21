@@ -1,0 +1,9 @@
+{
+  "_recorded": "2026-12-21 from the live ghaar-localhost App (personal, selected repos) via GET /installation/repositories; org entries added to model a selected-repos org install",
+  "total_count": 3,
+  "repositories": [
+    { "full_name": "Emandersen/Selfhosted-GH-Scaleable-Runner", "archived": false, "private": true, "owner": { "login": "Emandersen", "type": "User" } },
+    { "full_name": "acme/selected-app", "archived": false, "private": true, "owner": { "login": "acme", "type": "Organization" } },
+    { "full_name": "acme/selected-old", "archived": true, "private": false, "owner": { "login": "acme", "type": "Organization" } }
+  ]
+}

@@ -133,16 +133,36 @@ export class GitHub {
     if (target.kind === "repo") return [target.name];
     const cached = this.orgRepos.get(target.name);
     if (cached && this.now() - cached.at < ORG_REPO_TTL_MS) return cached.repos;
+    const repos = token.startsWith("ghs_") ? await this.installationOrgRepos(target.name, token) : await this.listOrgRepos(target.name, token);
+    this.orgRepos.set(target.name, { at: this.now(), repos });
+    return repos;
+  }
+
+  /** Every non-archived repo of an org the token can see (PATs). */
+  private async listOrgRepos(org: string, token: string): Promise<string[]> {
     const repos: string[] = [];
     for (let page = 1; ; page++) {
-      const batch = await this.request<{ full_name: string; archived: boolean }[]>(
-        token,
-        `/orgs/${target.name}/repos?per_page=100&page=${page}`,
-      );
+      const batch = await this.request<{ full_name: string; archived: boolean }[]>(token, `/orgs/${org}/repos?per_page=100&page=${page}`);
       repos.push(...batch.filter((r) => !r.archived).map((r) => r.full_name));
       if (batch.length < 100) break;
     }
-    this.orgRepos.set(target.name, { at: this.now(), repos });
+    return repos;
+  }
+
+  /**
+   * An App installation token sees the org's public repos via /orgs/{org}/repos even when only some repos were
+   * selected; /installation/repositories is exactly the selection (#2).
+   */
+  private async installationOrgRepos(org: string, token: string): Promise<string[]> {
+    const repos: string[] = [];
+    for (let page = 1; ; page++) {
+      const r = await this.request<{ repositories: { full_name: string; archived: boolean; owner: { login: string } }[] }>(
+        token,
+        `/installation/repositories?per_page=100&page=${page}`,
+      );
+      repos.push(...r.repositories.filter((x) => !x.archived && x.owner.login.toLowerCase() === org.toLowerCase()).map((x) => x.full_name));
+      if (r.repositories.length < 100) break;
+    }
     return repos;
   }
 
