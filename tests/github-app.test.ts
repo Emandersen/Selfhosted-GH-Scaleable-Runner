@@ -297,3 +297,28 @@ describe("repo picker (#4)", () => {
     await expect(c.app.select([{ kind: "repo", name: "acme" }], 1)).rejects.toThrow("not accessible"); // kind must match too
   });
 });
+
+describe("org installation (#2)", () => {
+  test("org installation with selected repos only lists accessible repos", async () => {
+    // Recorded live (see fixture): an installation token sees /installation/repositories = the selection.
+    const fixture = await Bun.file(join(import.meta.dir, "fixtures/installation-repositories.json")).json();
+    const page2 = Array.from({ length: 100 }, (_, i) => ({ full_name: `acme/p${i}`, archived: false, owner: { login: "ACME" } }));
+    const f = new FakeFetch()
+      .on("GET", /\/installation\/repositories\?per_page=100&page=1$/, () => jsonRes({ ...fixture, repositories: [...fixture.repositories, ...page2.slice(0, 97)] }))
+      .on("GET", /\/installation\/repositories\?per_page=100&page=2$/, () => jsonRes({ repositories: [] }))
+      // must never be used with an installation token: it also returns unselected public repos
+      .on("GET", /\/orgs\/acme\/repos/, () => jsonRes([{ full_name: "acme/public-not-selected", archived: false }]));
+    const gh = new GitHub(f.fn, "https://api");
+    const org = { id: 9, kind: "org", name: "acme" } as Parameters<GitHub["reposFor"]>[0];
+    const repos = await gh.reposFor(org, "ghs_installationtoken");
+    expect(repos[0]).toBe("acme/selected-app");
+    expect(repos).toHaveLength(98); // selected-app + 97 paged; archived + other owner's repo dropped
+    expect(repos).not.toContain("acme/selected-old");
+    expect(repos).not.toContain("Emandersen/Selfhosted-GH-Scaleable-Runner");
+    expect(repos).not.toContain("acme/public-not-selected");
+    expect(f.calls.some((c) => c.url.includes("/orgs/acme/repos"))).toBe(false);
+    // a PAT still lists the org's repos
+    const pat = await new GitHub(f.fn, "https://api").reposFor(org, "ghp_pat");
+    expect(pat).toEqual(["acme/public-not-selected"]);
+  });
+});

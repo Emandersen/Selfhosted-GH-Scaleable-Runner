@@ -96,6 +96,15 @@ The orchestrator mints short-lived installation tokens on demand, so nothing exp
 
 App permissions: repository *Administration: write* (repo runners), organization *Self-hosted runners: write*, *Actions: read*, *Metadata: read*.
 
+What GitHub shows you (checked against github.com, 2026-12):
+
+| Step | GitHub screen | What to do |
+|---|---|---|
+| 1 | *Create GitHub App for &lt;you&gt;* (name and URLs prefilled) | Optionally rename it, then click **Create GitHub App**. GitHub may ask for your passkey or password (sudo mode). |
+| 2 | *Install &lt;app&gt;*, then pick an account | Pick your user or an organization. Only an org owner can install on an org. |
+| 3 | Repository access | **All repositories** or **Only select repositories**. With *select*, GHAAR polls exactly those repos (`/installation/repositories`), never the org's other public repos. |
+| 4 | Redirect back to GHAAR (`/api/github-app/setup`) | Targets are synced. Changing repo access later (`setup_action=update`) re-syncs the same way. |
+
 ### Option B: Personal access token
 
 Under **add manually**, enter `owner/repo` or an org name, paste a PAT, and click **test token**.
@@ -213,5 +222,9 @@ bun run start         # needs DATA_DIR / HOST_DATA_DIR / HOST_TMP_DIR pointing a
 ```
 
 Layout: `src/` (server, orchestrator, watcher, GitHub client, store, …), `ui/` (vanilla TS SPA bundled by `Bun.build` at boot), `hooks/` (bash scripts mounted into runners), `tests/`. The bash scripts are covered by behavioural tests in `tests/hooks.test.ts`, which use stub `docker` and `sudo` binaries.
+
+Live GitHub check (opt-in, not part of `bun test` coverage): with a running GHAAR that has the App installed,
+`GHAAR_LIVE_GITHUB=1 GHAAR_URL=http://127.0.0.1:8080 GHAAR_TOKEN=ghaar_… GHAAR_REPO=owner/repo bun test tests/live` dispatches
+`ghaar-smoke.yml` and asserts it succeeds on a `ghaar-` runner.
 
 See [CLAUDE.md](CLAUDE.md) for coverage gotchas when adding code.
