@@ -462,7 +462,7 @@ export class Orchestrator {
   async ensureEgressHelper(): Promise<void> {
     if (!(await this.d.docker.ps([`name=^${Orchestrator.EGRESS_HELPER}$`, "status=running"])).length) {
       await this.d.docker.rm([Orchestrator.EGRESS_HELPER]);
-      await this.d.docker.run(["-d", "--name", Orchestrator.EGRESS_HELPER, "--restart", "unless-stopped", "--network", "host", "--label", "ghaar.kind=egress-dns", "-v", `${this.d.cfg.hostDataDir}/egress:/egress`, "--entrypoint", "bun", this.d.cfg.agentImage, "/app/src/egress-helper.ts", "/egress", "53", "/etc/resolv.conf"]);
+      await this.d.docker.run(["-d", "--name", Orchestrator.EGRESS_HELPER, "--restart", "unless-stopped", "--network", "host", "--no-healthcheck", "--label", "ghaar.kind=egress-dns", "-v", `${this.d.cfg.hostDataDir}/egress:/egress`, "--entrypoint", "bun", this.d.cfg.agentImage, "/app/src/egress-helper.ts", "/egress", "53", "/etc/resolv.conf"]);
       this.d.logs.publish("orchestrator", `[ghaar] egress audit: started ${Orchestrator.EGRESS_HELPER}`);
     }
     if (this.siblingDns === undefined) {
