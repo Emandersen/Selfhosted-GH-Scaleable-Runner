@@ -138,8 +138,21 @@ export class Orchestrator {
 
   // ---------- hosts (#15) ----------
   /** Every host, local first. */
+  /** The disk guard stopped new runners on the controller (#60). */
+  private diskPaused = false;
+
+  setDiskPaused(paused: boolean): void {
+    this.diskPaused = paused;
+    if (!paused) void this.reconcile();
+  }
+
+  /** Images live runners run from or will commit to: the disk guard never prunes these (#60). */
+  inUseImages(): Set<string> {
+    return new Set([...this.runners.values()].map((r) => r.cacheRef));
+  }
+
   hosts(): PlacedHost[] {
-    return [{ host: this.local, max: this.d.store.getSettings().globalMaxRunners, labels: [this.local.arch], online: true, cpus: cpus().length, memBytes: totalmem() }, ...this.remotes.values()];
+    return [{ host: this.local, max: this.d.store.getSettings().globalMaxRunners, labels: [this.local.arch], online: !this.diskPaused, cpus: cpus().length, memBytes: totalmem() }, ...this.remotes.values()];
   }
 
   /** Adds or updates a remote host. */
@@ -381,6 +394,7 @@ export class Orchestrator {
           this.reconcileAgain = false;
           if (this.draining || this.stopping) break;
           for (const p of this.hosts()) {
+            if (!p.online) continue; // offline node, or the controller paused for disk space (#60)
             for (const profile of this.d.store.listProfiles()) {
               const want = this.standbyWanted(profile, p);
               const extra = this.standbys(profile.id, p.host.id).filter((r) => r.ready).slice(want);

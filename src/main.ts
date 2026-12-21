@@ -23,6 +23,7 @@ import { DebugSessions, Terminals, type TermSocket } from "./debug.ts";
 import { CacheServer } from "./cache-server.ts";
 import { SloMonitor, sloSetting } from "./slo.ts";
 import { EnergiDataService, EntsoE, entsoeToken, PriceFeed, refreshPrices } from "./energy.ts";
+import { auditPrune, DiskGuard, dockerDiskOps } from "./disk.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -77,6 +78,10 @@ export async function startApp(opts: AppOptions) {
     priceMaxEur: Number(opts.env.PRICE_MAX_EUR || 100),
     priceMaxDelayMin: Number(opts.env.PRICE_MAX_DELAY_MIN || 360),
     entsoeToken: opts.env.ENTSOE_TOKEN ?? "",
+    diskLowPct: Number(opts.env.DISK_LOW_PCT || 15),
+    diskHighPct: Number(opts.env.DISK_HIGH_PCT || 25),
+    diskCriticalPct: Number(opts.env.DISK_CRITICAL_PCT || 5),
+    diskPruneBuildCache: opts.env.DISK_PRUNE_BUILD_CACHE === "true",
     webhookSecret: opts.env.WEBHOOK_SECRET ?? "",
     autoAddNewRepos: opts.env.AUTO_ADD_NEW_REPOS === "true",
     publicBadge: opts.env.PUBLIC_BADGE === "true",
@@ -113,6 +118,7 @@ export async function startApp(opts: AppOptions) {
   const maintenance = new Maintenance({ orch, settings: () => store.getSettings(), logs, alert });
   const slo = new SloMonitor({ slo: sloSetting.bind(null, store), waits: metrics.waitSamples.bind(metrics), pools: orch.pools.bind(orch), saturated: orch.saturated.bind(orch), alert });
 
+  const diskRef: { guard?: DiskGuard } = {};
   const handler = createHandler({
     cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app, detected,
     envSet: new Set(Object.keys(opts.env).filter((k) => opts.env[k])),
@@ -121,6 +127,7 @@ export async function startApp(opts: AppOptions) {
     nodes,
     debug,
     cache,
+    disk: diskRef,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
@@ -142,6 +149,9 @@ export async function startApp(opts: AppOptions) {
   const sloTimer = setInterval(slo.tick.bind(slo), 30_000);
   void refreshPrices(prices, store);
   const priceTimer = setInterval(refreshPrices.bind(null, prices, store), 3600_000);
+  const disk = new DiskGuard({ paths: [cfg.dataDir, cfg.hostTmpDir], ops: dockerDiskOps(docker), settings: store.getSettings.bind(store), inUse: orch.inUseImages.bind(orch), pause: orch.setDiskPaused.bind(orch), alert, log: logs.publish.bind(logs, "orchestrator"), audit: auditPrune.bind(null, store) });
+  diskRef.guard = disk;
+  const diskTimer = setInterval(disk.tick.bind(disk), 60_000);
   nodes.start();
   const debugSweep = setInterval(debug.sweep.bind(debug), 30_000);
 
@@ -155,6 +165,7 @@ export async function startApp(opts: AppOptions) {
     clearInterval(debugSweep);
     clearInterval(sloTimer);
     clearInterval(priceTimer);
+    clearInterval(diskTimer);
     if (signalled > 1) {
       logs.publish("orchestrator", "[ghaar] second signal: force-killing all runners");
       await debug.releaseAll();

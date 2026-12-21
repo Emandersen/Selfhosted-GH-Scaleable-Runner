@@ -112,6 +112,7 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
       <span class="meter"><i class="a" style="width:${pct(c.active)}"></i><i class="s" style="width:${pct(c.standby)}"></i></span>
       <span data-capacity><span class="warn">${c.active} active</span> · <span class="ok">${c.standby} standby</span> / ${c.max}</span>
       <span class="dim">last poll ${ago(s.watcher.lastPollAt, now)}</span>
+      ${s.disk ? `<span class="${s.disk.paused ? "err" : "dim"}" data-disk title="${h(s.disk.path)}">disk ${s.disk.freePct}% free</span>` : ""}
       ${s.queueWait?.n ? `<span class="dim" data-queue-wait title="time from GitHub queueing a job to GHAAR assigning a runner, last 24h (${s.queueWait.n} jobs)">queue wait p50 ${formatDuration(Math.round(s.queueWait.p50))} · p95 ${formatDuration(Math.round(s.queueWait.p95))}</span>` : ""}
       <span class="row" style="margin-left:auto">
         ${s.draining ? `<button data-action="resume" class="btn pri">resume</button>` : `<button data-action="drain" class="btn">drain</button>`}
@@ -124,6 +125,7 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
     ${s.waiting?.length ? `<div class="warn" data-waiting>${(s.waiting as Json[]).map((w) => `waiting: ${h(w.target)} job ${w.jobId} · ${h(w.reason)}`).join("<br>")}</div>` : ""}
     ${s.watcher.lastError ? `<div class="err">watcher: ${h(s.watcher.lastError)}</div>` : ""}
     ${renderEnergy(s.watcher.energy ?? null, now)}
+    ${s.disk?.paused ? `<div class="err" data-disk-paused>disk almost full (${s.disk.freePct}% free on ${h(s.disk.path)}): not starting new runners until space is freed</div>` : ""}
     ${s.lastError ? `<div class="err">${h(s.lastError)}</div>` : ""}
     <div class="split">
       <section><h2>runners</h2>

@@ -23,6 +23,7 @@ import { BASELINE_DAYS, RECENT_DAYS, slowdowns, stepDurations, type WebhookStep 
 import { SETTINGS } from "./settings-schema.ts";
 import { parseSize } from "./shared.ts";
 import { cacheToken, type CacheServer } from "./cache-server.ts";
+import type { DiskStatus } from "./disk.ts";
 import { atLeast, GitHubLogin, parseRoleMap, requiredRole, roleFor, sameSecret, type GitHubIdentity, type Role } from "./auth.ts";
 import { MAX_DEBUG_MINUTES, type DebugSessions, type TermSocket, type Terminals } from "./debug.ts";
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
@@ -44,6 +45,8 @@ export interface ServerDeps {
   maintenance?: Maintenance;
   nodes?: NodeRegistry;
   debug?: DebugSessions;
+  /** Disk-pressure guard (#60), filled in once started. */
+  disk?: { guard?: { status(): DiskStatus } };
   /** GitHub OAuth (injectable for tests). */
   githubLogin?: GitHubLogin;
   /** LAN actions/cache server (#21); authenticated by per-runner URL tokens, not sessions. */
@@ -605,6 +608,7 @@ export function createHandler(d: ServerDeps) {
         queueWait: metrics.recentWaits(),
         maintenance: d.maintenance?.status() ?? null,
         debug: d.debug?.list() ?? [],
+        disk: d.disk?.guard?.status() ?? null,
       });
     }
     if (path === "/api/logs/stream" && method === "GET") return sse(req, server, url.searchParams.get("runner"), url.searchParams.get("once") === "1");

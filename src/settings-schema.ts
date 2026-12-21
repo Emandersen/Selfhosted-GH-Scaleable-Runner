@@ -81,6 +81,10 @@ export const SETTINGS: SettingDef[] = [
   { key: "priceMaxEur", env: "PRICE_MAX_EUR", type: "int", min: 0, editable: true, hint: "EUR/MWh: deferrable jobs wait while the price is above this" },
   { key: "priceMaxDelayMin", env: "PRICE_MAX_DELAY_MIN", type: "int", min: 1, editable: true, hint: "…but never longer than this many minutes" },
   { key: "entsoeToken", env: "ENTSOE_TOKEN", type: "secret", editable: true, hint: "ENTSO-E Transparency Platform security token (free; for non-Danish zones)" },
+  { key: "diskLowPct", env: "DISK_LOW_PCT", type: "int", min: 1, editable: true, hint: "free-space % below which GHAAR prunes (dangling images, stopped runners, build cache, oldest unused cache images)" },
+  { key: "diskHighPct", env: "DISK_HIGH_PCT", type: "int", min: 1, editable: true, hint: "…and stops pruning once free space is back above this %" },
+  { key: "diskPruneBuildCache", env: "DISK_PRUNE_BUILD_CACHE", type: "bool", editable: true, hint: "also prune Docker's build cache when disk is low (host-wide: affects builds outside GHAAR too)" },
+  { key: "diskCriticalPct", env: "DISK_CRITICAL_PCT", type: "int", min: 0, editable: true, hint: "below this % free the controller starts no new runners and alerts; 0 = never" },
   { key: "publicBadge", env: "PUBLIC_BADGE", type: "bool", editable: true, hint: "serve /badge.svg (busy/total runners) without signing in" },
 
   { key: "minStandbyRunners", env: "MIN_STANDBY_RUNNERS", type: "int", min: 0, editable: false, hint: "warm runners for the universal profile (initial value; then edit the profile)" },

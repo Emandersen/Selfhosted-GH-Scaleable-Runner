@@ -90,6 +90,20 @@ export class Docker {
       : [];
   }
 
+  /** Dangling (untagged, unreferenced) images that GHAAR made only (#60): never other software's. */
+  async pruneDangling(): Promise<void> {
+    await this.ok(["image", "prune", "-f", "--filter", "label=ghaar.managed=1"]);
+  }
+
+  async pruneBuildCache(): Promise<void> {
+    await this.ok(["builder", "prune", "-f"]);
+  }
+
+  /** Exited GHAAR runner containers (#60); never anything else. */
+  stoppedRunners(): Promise<string[]> {
+    return this.ps(["name=^ghaar-", "status=exited"]);
+  }
+
   async rmi(ref: string): Promise<void> {
     await this.ok(["rmi", "-f", ref]);
   }

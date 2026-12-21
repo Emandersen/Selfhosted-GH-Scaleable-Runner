@@ -109,6 +109,11 @@ export interface Settings {
   priceMaxEur: number;
   priceMaxDelayMin: number;
   entsoeToken: string;
+  /** Disk-pressure guard (#60): % free thresholds. */
+  diskLowPct: number;
+  diskHighPct: number;
+  diskCriticalPct: number;
+  diskPruneBuildCache: boolean;
   webhookSecret: string;
   /** GitHub App sync adds newly accessible repos as targets automatically (otherwise the user picks). */
   autoAddNewRepos: boolean;
