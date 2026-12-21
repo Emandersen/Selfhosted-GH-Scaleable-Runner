@@ -35,6 +35,8 @@ export interface PlacedHost {
   labels: string[];
   /** Offline hosts take nothing new; their runners are lost. */
   online: boolean;
+  /** Opt-in warm standby on a remote node: profile name → count (#17). Remote nodes default to none. */
+  standby?: Record<string, number>;
 }
 
 export interface RunnerState {
@@ -59,6 +61,8 @@ export interface RunnerState {
   cancelled: boolean;
   /** Its node went offline: nothing on that host can be asked any more. */
   lost: boolean;
+  /** Spawned straight for a job (no warm standby): its start latency is a cold start (#17). */
+  cold: boolean;
   tail: string[];
   logHandle: LineStream | null;
   exited: Promise<void>;
@@ -69,6 +73,7 @@ const LOG_TAIL = 500;
 const RERUN_POLLS = 60;
 /** A "why waiting" entry older than this is stale (the job was taken elsewhere or cancelled). */
 const WAITING_TTL_MS = 5 * 60 * 1000;
+const COLD_START_SAMPLES = 20;
 const RUNNER_UPDATE_MS = 24 * 3600 * 1000;
 
 export function slug(s: string): string {
@@ -300,15 +305,39 @@ export class Orchestrator {
     return profile.minStandby + warm;
   }
 
-  private standbyCount(profileId: number): number {
-    let n = 0;
-    for (const r of this.runners.values()) if (r.kind === "standby" && r.profileId === profileId) n++;
-    return n;
+  private standbys(profileId: number, node: string): RunnerState[] {
+    return [...this.runners.values()].filter((r) => r.kind === "standby" && r.profileId === profileId && r.node === node && !r.cancelled && !r.lost);
   }
 
   /**
-   * Tops up warm standby pools on the local host; serialised so concurrent callers never overshoot.
-   * Remote nodes keep no standby: they get runners on demand (#17).
+   * Standby a host should keep for a profile: the controller uses the profile + targets' minimums; a remote node only
+   * what it opted into for that profile (#17), and only if it carries the profile's required node labels (#16).
+   */
+  standbyWanted(profile: Profile, p: PlacedHost): number {
+    if (p.host.id === "local") return this.desiredStandby(profile);
+    if (!p.online) return 0;
+    const have = new Set(p.labels.map((l) => l.toLowerCase()));
+    if (!profile.nodeLabels.every((l) => have.has(l.toLowerCase()))) return 0;
+    return p.standby?.[profile.name] ?? 0;
+  }
+
+  /** Last cold-start latencies (ms, spawn → job running) per host, newest last (#17). */
+  private coldStarts = new Map<string, number[]>();
+
+  private recordColdStart(node: string, ms: number): void {
+    const xs = [...(this.coldStarts.get(node) ?? []), ms].slice(-COLD_START_SAMPLES);
+    this.coldStarts.set(node, xs);
+  }
+
+  /** Median cold-start latency in seconds on a host, or null before the first one. */
+  coldStartSec(node: string): number | null {
+    const xs = [...(this.coldStarts.get(node) ?? [])].sort((a, b) => a - b);
+    return xs.length ? Math.round(xs[Math.floor(xs.length / 2)]! / 1000) : null;
+  }
+
+  /**
+   * Keeps each host's warm standby pools at standbyWanted (topping up, and trimming idle extras when a node's setting
+   * drops); serialised so concurrent callers never overshoot. Remote nodes keep none unless opted in (#17).
    */
   reconcile(): Promise<void> {
     if (this.reconcileRunning) {
@@ -321,15 +350,21 @@ export class Orchestrator {
         do {
           this.reconcileAgain = false;
           if (this.draining || this.stopping) break;
-          const localMax = this.d.store.getSettings().globalMaxRunners;
-          for (const profile of this.d.store.listProfiles()) {
-            const want = this.desiredStandby(profile);
-            while (this.standbyCount(profile.id) < want && this.countOn("local") < localMax) {
-              try {
-                await this.spawn(profile, "standby");
-              } catch (e) {
-                this.recordError(`standby spawn failed for ${profile.name}: ${(e as Error).message}`);
-                break;
+          for (const p of this.hosts()) {
+            for (const profile of this.d.store.listProfiles()) {
+              const want = this.standbyWanted(profile, p);
+              const extra = this.standbys(profile.id, p.host.id).filter((r) => r.ready).slice(want);
+              if (p.host.id !== "local" && p.online && extra.length) {
+                for (const r of extra) r.cancelled = true;
+                await this.rmRunners(extra);
+              }
+              while (!this.draining && !this.stopping && this.standbys(profile.id, p.host.id).length < want && this.countOn(p.host.id) < p.max) {
+                try {
+                  await this.spawn(profile, "standby", undefined, p.host);
+                } catch (e) {
+                  this.recordError(`standby spawn failed for ${profile.name}${p.host.id === "local" ? "" : ` on ${p.host.id}`}: ${(e as Error).message}`);
+                  break;
+                }
               }
             }
           }
@@ -387,6 +422,7 @@ export class Orchestrator {
       timedOut: false,
       cancelled: false,
       lost: false,
+      cold: kind === "active",
       tail: [],
       logHandle: null,
       exited: Promise.resolve(),
@@ -439,6 +475,7 @@ export class Orchestrator {
     if (r.tail.length > LOG_TAIL) r.tail.shift();
     const job = /Running job: (.+)$/.exec(line);
     if (job) {
+      if (r.cold && !r.jobName) this.recordColdStart(r.node, this.now() - r.startedAt);
       r.jobName = job[1]!.trim();
       this.d.logs.publish(r.name, `[ghaar] ▶ job ${r.jobName} on ${r.target}`);
     }

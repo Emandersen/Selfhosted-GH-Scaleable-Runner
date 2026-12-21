@@ -60,6 +60,7 @@ const COLUMN_MIGRATIONS: [string, string, string][] = [
   ["targets", "daily_minutes", "INTEGER NOT NULL DEFAULT 0"], // quotas (#36)
   ["targets", "priority_branches", `TEXT NOT NULL DEFAULT '["main","master","release/*"]'`], // priority lanes (#19)
   ["profiles", "node_labels", "TEXT NOT NULL DEFAULT '[]'"], // required node labels (#16)
+  ["nodes", "standby", "TEXT NOT NULL DEFAULT '{}'"], // opt-in per-node standby (#17)
   ["targets", "node_affinity", `TEXT NOT NULL DEFAULT '{"prefer":[],"avoid":[]}'`], // prefer / avoid nodes (#16)
 ];
 
@@ -161,6 +162,8 @@ export interface NodeRecord {
   version: string | null;
   /** Has a pending join token (not yet joined, or re-joining). */
   joinPending: boolean;
+  /** Opt-in warm standby: profile name → runners kept ready on this node (#17). Empty = on demand only. */
+  standby: Record<string, number>;
 }
 
 const JOIN_TTL_MS = 24 * 3600 * 1000;
@@ -177,6 +180,7 @@ function toNode(r: Row): NodeRecord {
     inventory: r.inventory ? JSON.parse(r.inventory) : null,
     version: r.version ?? null,
     joinPending: r.join_hash !== null,
+    standby: JSON.parse(r.standby),
   };
 }
 
@@ -356,8 +360,10 @@ export class Store {
     return r ? toNode(r) : null;
   }
 
-  updateNode(id: number, n: { labels: string[]; maxRunners: number; enabled: boolean }): NodeRecord | null {
-    const r = this.db.query("UPDATE nodes SET labels = ?, max_runners = ?, enabled = ? WHERE id = ? RETURNING *").get(JSON.stringify(n.labels), n.maxRunners, n.enabled ? 1 : 0, id) as Row | null;
+  updateNode(id: number, n: { labels: string[]; maxRunners: number; enabled: boolean; standby?: Record<string, number> }): NodeRecord | null {
+    const r = this.db
+      .query("UPDATE nodes SET labels = ?, max_runners = ?, enabled = ?, standby = ? WHERE id = ? RETURNING *")
+      .get(JSON.stringify(n.labels), n.maxRunners, n.enabled ? 1 : 0, JSON.stringify(n.standby ?? {}), id) as Row | null;
     return r ? toNode(r) : null;
   }
 

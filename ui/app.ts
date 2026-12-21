@@ -122,6 +122,12 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
     ${s.versions ? `<p class="note" data-versions>ghaar ${h(s.versions.ghaar)} · runner ${h(s.versions.runner ?? "?")} · schema ${s.versions.schema}</p>` : ""}`;
 }
 
+/** "universal 1 · cuda 2" for a node's opt-in standby, or "on demand" (#17). */
+export function standbyText(s: Record<string, number> | undefined): string {
+  const e = Object.entries(s ?? {});
+  return e.length ? e.map(([k, v]) => `${h(k)} ${v}`).join(" · ") : '<span class="dim">on demand</span>';
+}
+
 /** A list field that may come back from a form as a string. */
 const csv = (v: unknown): string => (Array.isArray(v) ? v.join(", ") : String(v ?? ""));
 
@@ -399,7 +405,7 @@ export function renderNodes(data: Json, editing: Json | null, join: Json | null,
   const inv = (n: Json) => (n.inventory ? `${h(n.inventory.arch)} · ${n.inventory.cpus} CPU · ${formatBytes(n.inventory.memBytes)} · ${formatBytes(n.inventory.diskFreeBytes)} free` : DASH);
   const rows = (data.nodes as Json[])
     .map(
-      (n) => `<tr><td class="hi">${h(n.name)}</td><td>${status(n)}</td><td>${inv(n)}</td><td class="r" data-node-capacity="${h(n.name)}">${capBar(n.runners, n.maxRunners)}</td>
+      (n) => `<tr><td class="hi">${h(n.name)}</td><td>${status(n)}</td><td>${inv(n)}</td><td class="r" data-node-capacity="${h(n.name)}">${capBar(n.runners, n.maxRunners)}</td><td data-node-standby="${h(n.name)}">${standbyText(n.standby)}</td><td class="r dim" data-cold-start="${h(n.name)}">${n.coldStartSec == null ? DASH : `${n.coldStartSec}s`}</td>
       <td>${n.labels.map((l: string) => `<span class="tag">${h(l)}</span>`).join(" ") || DASH}</td><td class="dim">${n.version ? h(n.version) : DASH} · ${ago(n.lastSeenAt, now)}</td>
       <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="node-edit" data-id="${n.id}" class="btn">edit</button><button data-action="node-rejoin" data-id="${n.id}" class="btn">new join token</button><button data-action="node-delete" data-id="${n.id}" class="btn bad">remove</button></span></td></tr>`,
     )
@@ -410,6 +416,7 @@ export function renderNodes(data: Json, editing: Json | null, join: Json | null,
     ${e.id ? "" : field("name", '<input name="name" required pattern="[a-z0-9][a-z0-9-]*" placeholder="gpu-box">', "lowercase letters, digits and -")}
     ${field("labels", `<input name="labels" value="${h((e.labels ?? []).join(", "))}" placeholder="gpu, cuda">`, "added to runners on this node; its arch (x64/arm64) is added automatically")}
     ${field("max runners", `<input name="maxRunners" type="number" min="1" value="${e.maxRunners ?? 2}">`, "runners (active + standby) this node takes at once")}
+    ${e.id ? field("warm standby", `<input name="standby" value="${h(Object.entries(e.standby ?? {}).map(([k, v]) => `${k}=${v}`).join(", "))}" placeholder="none (on demand)">`, "profile=count, e.g. universal=1; blank = runners start only when a job is placed here") : ""}
     ${e.id ? `<label class="check"><input type="checkbox" name="enabled" ${e.enabled === false ? "" : "checked"}> enabled</label>` : ""}
     <div class="wide row"><button class="btn pri">${e.id ? "save" : "add node"}</button>${e.id ? '<button type="button" data-action="node-cancel" class="btn">cancel</button>' : ""}</div>
   </form>`;
@@ -419,10 +426,10 @@ export function renderNodes(data: Json, editing: Json | null, join: Json | null,
       <button data-action="node-cancel" class="btn">done</button></div>`
     : "";
   return `<h2>this controller</h2>
-    <p>${capBar(local.runners, local.max)} runners · <span class="tag">${local.labels.map(h).join("</span> <span class=\"tag\">")}</span> <span class="dim">· capacity is GLOBAL_MAX_RUNNERS; standby runners live here</span></p>
+    <p>${capBar(local.runners, local.max)} runners${local.coldStartSec == null ? "" : ` · cold start ${local.coldStartSec}s`} · <span class="tag">${local.labels.map(h).join("</span> <span class=\"tag\">")}</span> <span class="dim">· capacity is GLOBAL_MAX_RUNNERS; standby runners live here</span></p>
     <h2>remote nodes <span class="dim">· machines running <code>ghaar agent</code>; runners start there on demand</span></h2>
     ${joinBox}
-    ${table(["node", "status", "machine", ">runners", "labels", "version · seen", ""], rows, "no remote nodes yet — add one below")}
+    ${table(["node", "status", "machine", ">runners", "standby", ">cold start", "labels", "version · seen", ""], rows, "no remote nodes yet — add one below")}
     ${form}`;
 }
 
@@ -930,7 +937,7 @@ export class App {
         (document.activeElement as HTMLElement | null)?.blur();
         if (id) {
           this.editingNode = null;
-          return this.run(() => this.api("PUT", `/api/nodes/${id}`, { labels: f.labels, maxRunners: Number(f.maxRunners), enabled: f.enabled }), "Node saved.");
+          return this.run(() => this.api("PUT", `/api/nodes/${id}`, { labels: f.labels, maxRunners: Number(f.maxRunners), enabled: f.enabled, standby: f.standby }), "Node saved.");
         }
         return this.run(async () => {
           this.joinInfo = await this.api("POST", "/api/nodes", { name: f.name, labels: f.labels, maxRunners: Number(f.maxRunners) });

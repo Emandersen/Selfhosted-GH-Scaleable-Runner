@@ -274,11 +274,36 @@ export function createHandler(d: ServerDeps) {
     const parse = (b: Record<string, unknown>) => {
       const labels = list(b.labels);
       if (labels.some((l) => !/^[\w.-]+$/.test(l))) throw new HttpError(400, "labels may only contain letters, digits, . _ and -");
-      return { labels, maxRunners: intField(b.maxRunners, "maxRunners", 1, 2), enabled: b.enabled !== false };
+      const maxRunners = intField(b.maxRunners, "maxRunners", 1, 2);
+      return { labels, maxRunners, enabled: b.enabled !== false, standby: parseStandby(b.standby, maxRunners) };
+    };
+    /** `{profile: n}` or "universal=1, cuda=2": known profiles only, whole numbers, within the node's slots (#17). */
+    const parseStandby = (v: unknown, maxRunners: number): Record<string, number> => {
+      const pairs: [string, unknown][] =
+        v && typeof v === "object" && !Array.isArray(v)
+          ? Object.entries(v)
+          : list(v).map((x) => {
+              const [k, n] = x.split("=").map((s) => s.trim());
+              return [k!, n ?? ""];
+            });
+      const names = new Set(store.listProfiles().map((p) => p.name));
+      const out: [string, number][] = [];
+      for (const [name, n] of pairs) {
+        if (!names.has(name)) throw new HttpError(400, `standby: unknown profile "${name.slice(0, 40)}"`);
+        if (n === "" || n === null || typeof n === "boolean") throw new HttpError(400, `standby for ${name} must be an integer >= 0`);
+        const count = intField(n, `standby for ${name}`, 0);
+        if (count) out.push([name, count]);
+      }
+      if (out.reduce((s, [, n]) => s + n, 0) > maxRunners) throw new HttpError(400, "standby exceeds the node's max runners");
+      return Object.fromEntries(out);
     };
     if (path === "/api/nodes" && method === "GET") {
       const local = orch.hostById("local")!;
-      return json({ local: { max: local.max, labels: local.labels, runners: orch.status().runners.filter((r) => r.node === "local").length }, nodes: nodes.status() });
+      const runners = orch.status().runners;
+      return json({
+        local: { max: local.max, labels: local.labels, runners: runners.filter((r) => r.node === "local").length, coldStartSec: orch.coldStartSec("local") },
+        nodes: nodes.status().map((n) => ({ ...n, coldStartSec: orch.coldStartSec(n.name) })),
+      });
     }
     if (path === "/api/nodes" && method === "POST") {
       const b = await body<Record<string, unknown>>(req);
