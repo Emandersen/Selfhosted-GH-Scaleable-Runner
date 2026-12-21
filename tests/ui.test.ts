@@ -20,6 +20,7 @@ import {
   renderActionsCache,
   renderEnergy,
   renderEgress,
+  cleanupTag,
   loginError,
   renderDebug,
   renderLogLines,
@@ -1291,5 +1292,16 @@ describe("egress UI (#61)", () => {
     expect(html).toContain("generated allowlist (2)");
     expect(html).toContain("&lt;github.com&gt;\nx.ru");
     expect(renderProfiles([], { id: 1, name: "p", labels: [], limits: {}, egressAudit: true })).toContain('name="egressAudit" checked');
+  });
+});
+
+describe("cleanup check in history (#62)", () => {
+  test("tag only when something was left behind or a commit was refused", () => {
+    expect(cleanupTag(null)).toBe("");
+    expect(cleanupTag({ ok: true, leftover: { containers: 0, networks: 0, volumes: 0, dirs: 0 } })).toBe("");
+    const t = cleanupTag({ ok: false, leftover: { containers: 1, networks: 0, volumes: 2, dirs: 0 }, commitRefused: ["/root/.npmrc"] });
+    expect(t).toContain('data-cleanup title="left behind: 1 containers, 2 volumes (removed); cache not saved: /root/.npmrc"');
+    expect(cleanupTag({ ok: true, commitRefused: ["/x/.jit"] })).toContain("cache not saved: /x/.jit");
+    expect(renderJobs([{ id: 1, target: "o/r", jobName: "b", profile: "u", durationSec: 1, status: "succeeded", finishedAt: NOW, cleanup: { ok: false, leftover: { containers: 1 } } }], null)).toContain("data-cleanup");
   });
 });

@@ -407,12 +407,20 @@ export function renderUsage(u: Json | null): string {
     ${table(["target", ">jobs", ">runner-minutes", `>hosted equivalent @ $${u.pricePerMinute}/min`], rows + total, "no finished jobs yet")}`;
 }
 
+/** A warning tag when the post-job cleanup check had to remove something or refused a cache commit (#62). */
+export function cleanupTag(c: Json | null | undefined): string {
+  if (!c || (c.ok !== false && !c.commitRefused)) return "";
+  const left = Object.entries((c.leftover ?? {}) as Record<string, number>).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`);
+  const why = [...(left.length ? [`left behind: ${left.join(", ")} (removed)`] : []), ...(c.commitRefused ? [`cache not saved: ${(c.commitRefused as string[]).join(", ")}`] : [])].join("; ");
+  return ` <span class="tag warn" data-cleanup title="${h(why)}">cleanup</span>`;
+}
+
 export function renderJobs(jobs: Json[], detail: Json | null): string {
   const rows = jobs
     .map(
       (j) => `<tr class="click" data-action="job-open" data-id="${j.id}">
       <td class="hi">${h(j.target)}</td><td>${h(j.jobName)}</td><td>${h(j.profile)}</td><td class="r">${formatDuration(j.durationSec)}</td>
-      <td class="${STATUS_CLASS[j.status] ?? ""}">${j.status}</td><td class="dim">${new Date(j.finishedAt).toLocaleString()}</td></tr>`,
+      <td class="${STATUS_CLASS[j.status] ?? ""}">${j.status}${cleanupTag(j.cleanup)}</td><td class="dim">${new Date(j.finishedAt).toLocaleString()}</td></tr>`,
     )
     .join("");
   const detailHtml = detail

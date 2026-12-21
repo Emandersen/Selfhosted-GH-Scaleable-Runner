@@ -31,4 +31,6 @@ await startAgent(["--join", `http://127.0.0.1:${PORT}`, "--token", joinToken], {
 // Debug mode (#20): a kept failed container whose "shell" is a local sh (docker is faked).
 (app.debug as unknown as { spawn: typeof spawnPty }).spawn = (_cmd, out) => spawnPty(["sh"], out);
 await app.debug.keep("ghaar-e2e-failed", 30, "o/r", "build");
+// A finished job whose cleanup check found leftovers (#62).
+app.store.addJob({ target: "o/r", jobName: "leaky", profile: "universal", runner: "ghaar-e2e-leaky", startedAt: Date.now() - 60_000, finishedAt: Date.now(), durationSec: 60, status: "succeeded", exitCode: 0, log: "", cleanup: { ok: false, leftover: { containers: 0, networks: 1, volumes: 0, dirs: 0 }, errors: [] } });
 console.log(`e2e fixture on :${PORT}`);

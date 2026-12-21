@@ -12,6 +12,14 @@ import type { Exec } from "./exec.ts";
 import { latestRunnerAsset, type FetchFn } from "./github.ts";
 import { buildRunArgs } from "./runner-spec.ts";
 import { patchResultsUrl } from "./cache-server.ts";
+import { credentialFiles, verifyCleanup, type CleanupResult } from "./verify-cleanup.ts";
+
+/** A cache commit was refused because the container's diff holds credential files (#62). */
+export class CommitRefused extends Error {
+  constructor(readonly files: string[]) {
+    super(`cache commit refused: credential files in the container: ${files.join(", ")}`);
+  }
+}
 import type { ResourceLimits } from "./types.ts";
 
 /** What the controller asks a host to start. Paths are the host's business. */
@@ -67,6 +75,8 @@ export interface RunnerHost {
   reapSiblings(name: string): Promise<void>;
   /** Commits the container as `ref` unless a fresh one exists. */
   commitCache(name: string, ref: string, ttlDays: number): Promise<boolean>;
+  /** Post-job cleanup verification (#62); hosts that can't check leave it out. */
+  verifyCleanup?(name: string): Promise<CleanupResult>;
   rm(names: string[]): Promise<void>;
   /** Removes the runner's directories. */
   cleanup(name: string): Promise<void>;
@@ -258,6 +268,9 @@ export class LocalHost implements RunnerHost {
     this.commitLocks.add(ref);
     try {
       if (await this.cacheValid(ref, ttlDays)) return false;
+      // Never bake credentials into an image every later job starts from (#62).
+      const creds = credentialFiles(await this.d.docker.diff(name));
+      if (creds.length) throw new CommitRefused(creds);
       await this.d.docker.commit(name, ref);
       return true;
     } finally {
@@ -339,6 +352,16 @@ export class LocalHost implements RunnerHost {
   async cleanup(name: string): Promise<void> {
     await this.wipe(this.localTmpRoot(name), join(this.d.cfg.hostTmpDir, name));
     await this.wipe(this.localRunnerDir(name), this.hostRunnerDir(name));
+  }
+
+  /** After cleanup: nothing of the job may be left; whatever is gets removed and reported (#62). */
+  verifyCleanup(name: string): Promise<CleanupResult> {
+    return verifyCleanup(name, {
+      leftovers: this.d.docker.leftovers.bind(this.d.docker),
+      remove: this.d.docker.removeLeftovers.bind(this.d.docker),
+      dirsLeft: (n) => [this.localTmpRoot(n), this.localRunnerDir(n)].filter((p) => existsSync(p)),
+      wipe: this.cleanup.bind(this),
+    });
   }
 
   pull(image: string): Promise<void> {

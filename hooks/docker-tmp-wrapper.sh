@@ -66,6 +66,14 @@ while [ $i -lt ${#args[@]} ]; do
     case "$a" in
       run|create) sub="$a" ;;
       container) ;;
+      network|volume)
+        # Label what the job creates, so GHAAR can prove it was removed after the job (#62).
+        if [ "${args[$((i + 1))]:-}" = create ] && [ -n "${RUNNER_CONTAINER_NAME:-}" ]; then
+          out+=(create --label "ghaar.parent=$RUNNER_CONTAINER_NAME" "${args[@]:$((i + 2))}")
+        else
+          out+=("${args[@]:$((i + 1))}")
+        fi
+        exec "$REAL" "${out[@]}" ;;
       --config|--context|-c|--host|-H|--log-level|-l) i=$((i + 1)); out+=("${args[$i]}") ;;
       -*) ;;
       *) out+=("${args[@]:$((i + 1))}"); exec "$REAL" "${out[@]}" ;;

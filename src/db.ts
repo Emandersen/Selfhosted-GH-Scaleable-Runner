@@ -67,6 +67,7 @@ const COLUMN_MIGRATIONS: [string, string, string][] = [
   ["sessions", "role", "TEXT NOT NULL DEFAULT 'admin'"],
   ["profiles", "size_caps", "TEXT NOT NULL DEFAULT '{}'"], // label-based sizing caps (#53)
   ["profiles", "egress_audit", "INTEGER NOT NULL DEFAULT 0"], // egress audit (#61)
+  ["jobs", "cleanup", "TEXT"], // post-job cleanup verification (#62)
   ["targets", "node_affinity", `TEXT NOT NULL DEFAULT '{"prefer":[],"avoid":[]}'`], // prefer / avoid nodes (#16)
 ];
 
@@ -128,6 +129,7 @@ function toJob(r: Row): JobRecord {
     status: r.status as JobStatus,
     exitCode: r.exit_code,
     log: r.log,
+    cleanup: r.cleanup ? JSON.parse(r.cleanup) : null,
   };
 }
 
@@ -650,9 +652,9 @@ export class Store {
   addJob(j: Omit<JobRecord, "id">): JobRecord {
     const r = this.db
       .query(
-        "INSERT INTO jobs (target, job_name, profile, runner, started_at, finished_at, duration_sec, status, exit_code, log) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO jobs (target, job_name, profile, runner, started_at, finished_at, duration_sec, status, exit_code, log, cleanup) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(j.target, j.jobName, j.profile, j.runner, j.startedAt, j.finishedAt, j.durationSec, j.status, j.exitCode, j.log) as Row;
+      .get(j.target, j.jobName, j.profile, j.runner, j.startedAt, j.finishedAt, j.durationSec, j.status, j.exitCode, j.log, j.cleanup ? JSON.stringify(j.cleanup) : null) as Row;
     this.db.query("DELETE FROM jobs WHERE id NOT IN (SELECT id FROM jobs ORDER BY id DESC LIMIT ?)").run(JOB_HISTORY_LIMIT);
     // Usage outlives the capped job history: one row per UTC day, target and profile.
     this.db

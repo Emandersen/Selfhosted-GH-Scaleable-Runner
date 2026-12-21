@@ -123,6 +123,30 @@ export class Docker {
     return r.code === 0;
   }
 
+  /** Containers, networks and volumes still labelled ghaar.parent=<runner> (#62). */
+  async leftovers(runner: string): Promise<{ containers: string[]; networks: string[]; volumes: string[] }> {
+    const f = `label=ghaar.parent=${runner}`;
+    const list = async (args: string[]) => {
+      const out = await this.ok(args);
+      return out ? out.split("\n") : [];
+    };
+    return {
+      containers: await this.ps([f]),
+      networks: await list(["network", "ls", "--filter", f, "--format", "{{.Name}}"]),
+      volumes: await list(["volume", "ls", "--filter", f, "--format", "{{.Name}}"]),
+    };
+  }
+
+  async removeLeftovers(kind: "containers" | "networks" | "volumes", names: string[]): Promise<void> {
+    if (kind === "containers") return this.rm(names);
+    await this.ok([kind === "networks" ? "network" : "volume", "rm", ...(kind === "volumes" ? ["-f"] : []), ...names]);
+  }
+
+  /** `docker diff` of a container (A/C/D path lines). */
+  diff(name: string): Promise<string> {
+    return this.ok(["diff", name]);
+  }
+
   /** Exited GHAAR runner containers (#60); never anything else. */
   stoppedRunners(): Promise<string[]> {
     return this.ps(["name=^ghaar-", "status=exited"]);
