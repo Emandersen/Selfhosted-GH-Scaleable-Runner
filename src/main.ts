@@ -16,9 +16,10 @@ import { realExec, type Exec } from "./exec.ts";
 import { GitHubApp, Tokens } from "./github-app.ts";
 import { GitHub, type FetchFn } from "./github.ts";
 import { LogBus } from "./logs.ts";
-import { Orchestrator } from "./orchestrator.ts";
+import { Orchestrator, type OrchestratorDeps } from "./orchestrator.ts";
 import { Maintenance } from "./maintenance.ts";
-import { createHandler } from "./server.ts";
+import { createHandler, websocketHandlers } from "./server.ts";
+import { DebugSessions, Terminals, type TermSocket } from "./debug.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -88,7 +89,10 @@ export async function startApp(opts: AppOptions) {
   const app = new GitHubApp(store, gh, fetchFn);
   const tokens = new Tokens(store, app);
   const alert = (a: { title: string; message: string }) => sendAlert(store.getSettings(), fetchFn, a);
-  const orch = new Orchestrator({ cfg, store, docker, gh, logs, exec, fetch: fetchFn, alert, tokens, metrics });
+  const orchDeps: OrchestratorDeps = { cfg, store, docker, gh, logs, exec, fetch: fetchFn, alert, tokens, metrics };
+  const orch = new Orchestrator(orchDeps);
+  const debug = new DebugSessions({ docker, dockerBin: cfg.dockerBin, cleanup: orch.local.cleanup.bind(orch.local), log: logs.publish.bind(logs, "orchestrator") });
+  orchDeps.debug = debug;
   const watcher = new Watcher({ store, gh, orch, logs, alert, tokens });
   const nodes = new NodeRegistry({ store, orch, logs, alert, version: pkg.version });
   const maintenance = new Maintenance({ orch, settings: () => store.getSettings(), logs, alert });
@@ -99,19 +103,16 @@ export async function startApp(opts: AppOptions) {
     metrics,
     maintenance,
     nodes,
+    debug,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
-  const server = Bun.serve<NodeSocket["data"]>({
+  const server = Bun.serve<NodeSocket["data"] | TermSocket["data"]>({
     port: cfg.port,
     hostname: "0.0.0.0",
     idleTimeout: 60,
     fetch: handler,
-    websocket: {
-      open: (ws) => nodes.open(ws),
-      message: (ws, m) => nodes.message(ws, String(m)),
-      close: (ws) => nodes.close(ws),
-    },
+    websocket: websocketHandlers(nodes, new Terminals(debug, store.addAudit.bind(store))) as never,
   });
   logs.publish("orchestrator", `[ghaar] web UI listening on :${server.port}`);
   if (store.backupPath) logs.publish("orchestrator", `[ghaar] database migrated; backup at ${store.backupPath}`);
@@ -122,6 +123,7 @@ export async function startApp(opts: AppOptions) {
   watcher.start();
   maintenance.start();
   nodes.start();
+  const debugSweep = setInterval(debug.sweep.bind(debug), 30_000);
 
   const exit = opts.exit ?? process.exit.bind(process);
   let signalled = 0;
@@ -130,12 +132,15 @@ export async function startApp(opts: AppOptions) {
     watcher.stop();
     maintenance.stop();
     nodes.stop();
+    clearInterval(debugSweep);
     if (signalled > 1) {
       logs.publish("orchestrator", "[ghaar] second signal: force-killing all runners");
+      await debug.releaseAll();
       await orch.shutdown(true);
       return exit(1);
     }
     logs.publish("orchestrator", "[ghaar] shutting down: draining, waiting for active jobs");
+    await debug.releaseAll();
     await orch.shutdown(false);
     // Runners are done; close what is left (log streams, agent sockets) instead of waiting on them.
     await server.stop(true);
@@ -146,7 +151,7 @@ export async function startApp(opts: AppOptions) {
     process.on("SIGTERM", onSignal);
     process.on("SIGINT", onSignal);
   }
-  return { cfg, store, orch, watcher, server, logs, alert, app, nodes, onSignal };
+  return { cfg, store, orch, watcher, server, logs, alert, app, nodes, debug, onSignal };
 }
 
 /**

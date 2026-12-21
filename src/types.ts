@@ -16,6 +16,8 @@ export interface Profile {
   isolated: boolean;
   /** Labels a node must carry to host this profile's runners, e.g. ["gpu"] (#16). */
   nodeLabels: string[];
+  /** Keep a failed job's container this many minutes for a debug shell; 0 = off (#20). */
+  debugMinutes: number;
 }
 
 export interface ResourceLimits {

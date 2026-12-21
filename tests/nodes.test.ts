@@ -8,7 +8,8 @@ import { LocalHost } from "../src/host.ts";
 import { LogBus } from "../src/logs.ts";
 import { NodeRegistry, type NodeSocket } from "../src/nodes.ts";
 import { Orchestrator } from "../src/orchestrator.ts";
-import { createHandler } from "../src/server.ts";
+import { createHandler, websocketHandlers } from "../src/server.ts";
+import { DebugSessions, Terminals, type SpawnPty, type TermSocket } from "../src/debug.ts";
 import { Watcher } from "../src/watcher.ts";
 import { FakeExec, FakeFetch, jsonRes, patTokens, seedRunnerDist, testConfig, testStore, until } from "./helpers.ts";
 
@@ -36,12 +37,24 @@ function controller(graceMs = 60) {
   const orch = new Orchestrator({ cfg, store, docker: new Docker(exec), gh, logs, exec, fetch: gfetch.fn, alert, tokens });
   const watcher = new Watcher({ store, gh, orch, logs, alert, tokens });
   const nodes = new NodeRegistry({ store, orch, logs, alert, version: "9.9.9", graceMs });
-  const handle = createHandler({ cfg, store, orch, watcher, gh, docker: new Docker(exec), logs, exec, fetch: gfetch.fn, tokens: tokens as never, app: {} as never, nodes, indexHtml: "", appJs: "", detected: null });
-  const server = Bun.serve<NodeSocket["data"]>({
+  // debug terminals (#20): a fake shell that echoes each input line back
+  const shells: { cmd: string[]; input: string[]; killed: boolean }[] = [];
+  const spawn: SpawnPty = (cmd, out) => {
+    const s = { cmd, input: [] as string[], killed: false };
+    shells.push(s);
+    let exit: (c: number) => void = () => {};
+    const done = new Promise<number>((r) => (exit = r));
+    out("$ ");
+    return { write: (x) => (s.input.push(x), out(`ran: ${x}`), x.trim() === "exit" && exit(0)), kill: () => ((s.killed = true), exit(137)), done };
+  };
+  const debug = new DebugSessions({ docker: new Docker(exec), dockerBin: "docker", cleanup: async () => {}, log: (l) => logs.publish("orchestrator", l), spawn });
+  const terminals = new Terminals(debug, (e) => store.addAudit(e));
+  const handle = createHandler({ cfg, store, orch, watcher, gh, docker: new Docker(exec), logs, exec, fetch: gfetch.fn, tokens: tokens as never, app: {} as never, nodes, debug, indexHtml: "", appJs: "", detected: null });
+  const server = Bun.serve<NodeSocket["data"] | TermSocket["data"]>({
     port: 0,
     hostname: "127.0.0.1",
-    fetch: (req, srv) => handle(req, { timeout: () => {}, upgrade: (r, o) => srv.upgrade(r, o) }),
-    websocket: { open: (ws) => nodes.open(ws), message: (ws, m) => nodes.message(ws, String(m)), close: (ws) => nodes.close(ws) },
+    fetch: (req, srv) => handle(req, { timeout: () => {}, upgrade: (r, o) => srv.upgrade(r, o), requestIP: (r) => srv.requestIP(r) }),
+    websocket: websocketHandlers(nodes, terminals) as never,
   });
   cleanups.push(() => {
     nodes.stop();
@@ -50,7 +63,7 @@ function controller(graceMs = 60) {
   const cred = store.createCredential("c", "ghp_x");
   const target = store.createTarget({ kind: "repo", name: "o/r", profileId: p.id, credentialId: cred.id, maxConcurrency: 4, minWarm: 0, enabled: true });
   const url = `http://127.0.0.1:${server.port}`;
-  return { cfg, store, exec, orch, nodes, logs, alerts, target, url, watcher };
+  return { cfg, store, exec, orch, nodes, logs, alerts, target, url, watcher, debug, shells };
 }
 
 function agent(url: string, token: string, opts: { allowedFlags?: string[]; arch?: string } = {}) {

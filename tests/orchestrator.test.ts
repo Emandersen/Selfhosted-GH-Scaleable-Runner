@@ -57,7 +57,7 @@ describe("helpers", () => {
   test("slug / labels / matching", () => {
     expect(slug("My PHP Profile!")).toBe("my-php-profile");
     expect(slug("!!!")).toBe("profile");
-    const p = { id: 1, name: "x", image: "", entrypoint: "", extraFlags: "", labels: ["gpu", "self-hosted"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, isUniversal: false, limits: {}, isolated: false, nodeLabels: [] };
+    const p = { id: 1, name: "x", image: "", entrypoint: "", extraFlags: "", labels: ["gpu", "self-hosted"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, isUniversal: false, limits: {}, isolated: false, nodeLabels: [], debugMinutes: 0 };
     expect(runnerLabels(p)).toEqual(["self-hosted", "linux", "x64", "self-hosted-autoscale", "gpu"]);
     expect(profileMatches(p, ["self-hosted-autoscale", "GPU"])).toBe(true);
     expect(profileMatches(p, ["self-hosted-autoscale", "arm64"])).toBe(false);
@@ -365,6 +365,44 @@ describe("Orchestrator", () => {
     c.exec.exit(manual.name, 0);
     await manual.exited;
     expect(released).toEqual([11]);
+  });
+
+  test("failed job container kept for N minutes when debug enabled, then reaped (#20)", async () => {
+    const c = setup();
+    const kept: [string, number, string, string][] = [];
+    let accept = true;
+    (c.orch as any).d.debug = { keep: async (...a: [string, number, string, string]) => (kept.push(a), accept ? { id: "x" } : null) };
+    const p = c.store.universalProfile();
+    c.store.updateProfile(p.id, { ...p, minStandby: 0, debugMinutes: 10 });
+    await c.orch.init();
+    const run = async (jobId: number, result: string | null, code: number) => {
+      await c.orch.dispatch(c.target, jobId);
+      const r = [...c.orch.runners.values()].find((x) => x.jobId === jobId)!;
+      c.exec.log(r.name, "2024-01-01 Running job: build");
+      if (result) c.exec.log(r.name, `2024-01-01 Job build completed with result: ${result}`);
+      c.exec.exit(r.name, code);
+      await r.exited;
+      return r.name;
+    };
+    const rmOf = (name: string) => c.exec.calls.some((x) => x[1] === "rm" && x.includes(name));
+    // failed → handed to debug mode, container not removed
+    const failed = await run(1, "Failed", 1);
+    expect(kept).toEqual([[failed, 10, "o/r", "build"]]);
+    expect(rmOf(failed)).toBe(false);
+    expect(c.store.listJobs()[0]!.status).toBe("failed");
+    // succeeded → normal cleanup
+    const ok = await run(2, "Succeeded", 0);
+    expect(kept).toHaveLength(1);
+    expect(rmOf(ok)).toBe(true);
+    // debug mode refuses (docker error) → normal cleanup
+    accept = false;
+    const refused = await run(3, "Failed", 1);
+    expect(kept).toHaveLength(2);
+    expect(rmOf(refused)).toBe(true);
+    // profile with debug off → never kept
+    c.store.updateProfile(p.id, { ...p, minStandby: 0, debugMinutes: 0 });
+    await run(4, "Failed", 1);
+    expect(kept).toHaveLength(2);
   });
 
   test("burst runner gets the job id", async () => {

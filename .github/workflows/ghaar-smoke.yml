@@ -6,6 +6,10 @@ on:
       runs_on:
         description: 'runs-on labels as JSON, e.g. ["self-hosted-autoscale", "gpu"] to pin a node'
         default: '["self-hosted-autoscale"]'
+      fail:
+        description: 'fail on purpose (tests debug mode / failure alerts)'
+        type: boolean
+        default: false
 
 jobs:
   smoke:
@@ -17,3 +21,7 @@ jobs:
           uname -a
           ls -la
           docker version --format '{{.Client.Version}}' || true
+      - if: ${{ inputs.fail }}
+        run: |
+          echo "debug-marker-$GITHUB_RUN_ID" > failed-here.txt
+          exit 1

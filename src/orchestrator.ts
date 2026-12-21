@@ -9,6 +9,7 @@ import type { Exec } from "./exec.ts";
 import { GitHubError, type FetchFn, type GitHub } from "./github.ts";
 import { LocalHost, type LineStream, type RunnerHost } from "./host.ts";
 import { schedule, type NodeView, type PlacementRequest } from "./scheduler.ts";
+import type { DebugSessions } from "./debug.ts";
 import type { LogBus } from "./logs.ts";
 import { AUTOSCALE_LABEL, type JobStatus, type Profile, type Target } from "./types.ts";
 
@@ -23,6 +24,8 @@ export interface OrchestratorDeps {
   tokens: TokenSource;
   alert: (a: Alert) => Promise<unknown>;
   metrics?: Metrics;
+  /** Debug mode (#20): keeps failed containers when a profile opts in. */
+  debug?: DebugSessions;
   now?: () => number;
 }
 
@@ -558,8 +561,10 @@ export class Orchestrator {
       if (code === 0 && r.result === "Succeeded" && r.kind === "active" && !r.timedOut && !r.cancelled && !r.fromCache && profile?.autoCommitCache) {
         await this.commitCache(r, host);
       }
-      await host.rm([r.name]);
-      await host.cleanup(r.name);
+      if (!(await this.keepForDebug(r, code, oom, profile?.debugMinutes ?? 0, host))) {
+        await host.rm([r.name]);
+        await host.cleanup(r.name);
+      }
     }
     this.runners.delete(r.name);
     if (r.kind === "active" && r.target) {
@@ -592,6 +597,14 @@ export class Orchestrator {
       }
     }
     void this.reconcile();
+  }
+
+  /** A failed/timed-out job on a profile with debug minutes, on the controller: hand the container to debug mode (#20). */
+  private async keepForDebug(r: RunnerState, code: number, oom: boolean, minutes: number, host: RunnerHost): Promise<boolean> {
+    if (!this.d.debug || !minutes || r.kind !== "active" || !r.target || r.cancelled || host.id !== "local") return false;
+    const status = this.jobStatus(r, code, oom);
+    if (status !== "failed" && status !== "timeout") return false;
+    return (await this.d.debug.keep(r.name, minutes, r.target, r.jobName ?? "(unknown)")) !== null;
   }
 
   /** Seconds between "is the lost job marked failed yet?" checks (GitHub needs a few minutes to notice). */

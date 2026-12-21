@@ -6,7 +6,8 @@ import { Docker } from "../src/docker.ts";
 import { GitHub } from "../src/github.ts";
 import { LogBus } from "../src/logs.ts";
 import { Orchestrator } from "../src/orchestrator.ts";
-import { createHandler, hostCapacity, parseCookies, parseProfileInput, parseSize, redact } from "../src/server.ts";
+import { createHandler, hostCapacity, parseCookies, parseProfileInput, parseSize, redact, websocketHandlers } from "../src/server.ts";
+import { DebugSessions, Terminals, type SpawnPty, type TermSocket } from "../src/debug.ts";
 import { Watcher } from "../src/watcher.ts";
 import { FakeExec, FakeFetch, jsonRes, pat, seedRunnerDist, testConfig, testStore, until } from "./helpers.ts";
 import { GitHubApp, Tokens } from "../src/github-app.ts";
@@ -64,7 +65,7 @@ describe("helpers", () => {
   });
   test("parseProfileInput", () => {
     expect(parseProfileInput({ name: " p ", labels: "a, self-hosted-autoscale, ,b" })).toEqual({
-      name: "p", image: "", entrypoint: "", extraFlags: "", labels: ["a", "b"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, limits: {}, isolated: false, nodeLabels: [],
+      name: "p", image: "", entrypoint: "", extraFlags: "", labels: ["a", "b"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, limits: {}, isolated: false, nodeLabels: [], debugMinutes: 0,
     });
     expect(parseProfileInput({ name: "p", labels: ["x"], autoCommitCache: false, minStandby: "2", maxJobMinutes: 5 })).toMatchObject({ labels: ["x"], autoCommitCache: false, minStandby: 2, maxJobMinutes: 5 });
     expect(() => parseProfileInput({})).toThrow("name is required");
@@ -1059,5 +1060,77 @@ describe("/api/nodes (#15)", () => {
     expect((await call("GET", "/api/nodes/abc")).status).toBe(404);
     expect((await call("DELETE", `/api/nodes/${id}`)).body).toEqual({ ok: true });
     expect((await call("DELETE", `/api/nodes/${id}`)).status).toBe(404);
+  });
+});
+
+describe("debug terminal (#20)", () => {
+  test("terminal websocket requires session and records audit entry", async () => {
+    const cfg = testConfig({ HOOKS_DIR: HOOKS });
+    seedRunnerDist(cfg);
+    const store = testStore();
+    const exec = new FakeExec();
+    const fetch = new FakeFetch();
+    const logs = new LogBus();
+    const docker = new Docker(exec);
+    const gh = new GitHub(fetch.fn, "https://api");
+    const app = new GitHubApp(store, gh, fetch.fn, Date.now, "https://api", "https://gh");
+    const tokens = new Tokens(store, app);
+    const orch = new Orchestrator({ cfg, store, docker, gh, logs, exec, fetch: fetch.fn, alert: async () => {}, tokens });
+    const watcher = new Watcher({ store, gh, orch, logs, alert: async () => {}, tokens });
+    const typed: string[] = [];
+    const spawn: SpawnPty = (_cmd, out) => {
+      out("$ ");
+      return { write: (x) => (typed.push(x), out(`ran ${x}`)), kill: () => {}, done: new Promise(() => {}) };
+    };
+    const debug = new DebugSessions({ docker, dockerBin: "docker", cleanup: async () => {}, log: () => {}, spawn });
+    const s = (await debug.keep("ghaar-failed", 5, "o/r", "build"))!;
+    const handle = createHandler({ cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetch.fn, tokens, app, debug, indexHtml: "", appJs: "", detected: null });
+    const noop = { open: () => {}, message: () => {}, close: () => {} };
+    const server = Bun.serve<TermSocket["data"]>({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (req, srv) => handle(req, { timeout: () => {}, upgrade: (r, o) => srv.upgrade(r, o as never), requestIP: (r) => srv.requestIP(r) }),
+      websocket: websocketHandlers(noop as never, new Terminals(debug, store.addAudit.bind(store))) as never,
+    });
+    try {
+      const base = `127.0.0.1:${server.port}`;
+      const path = `/api/debug/${s.id}/terminal`;
+      const session = `ghaar_session=${store.createSession()}`;
+      const apiToken = store.createApiToken("ci").token;
+      const ws = { upgrade: "websocket", connection: "Upgrade", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" };
+      const get = (p: string, h: Record<string, string>) => fetch_(`http://${base}${p}`, { headers: h });
+      const fetch_ = globalThis.fetch;
+      // not an upgrade → 426; no session → 401; API token is not enough → 401
+      expect((await get(path, { cookie: session, origin: `http://${base}` })).status).toBe(426);
+      expect((await get(path, { ...ws, origin: `http://${base}` })).status).toBe(401);
+      expect((await get(path, { ...ws, authorization: `Bearer ${apiToken}`, origin: `http://${base}` })).status).toBe(401);
+      // cross-site WebSocket hijacking: wrong or missing Origin → 403
+      expect((await get(path, { ...ws, cookie: session, origin: "https://evil.example" })).status).toBe(403);
+      expect((await get(path, { ...ws, cookie: session })).status).toBe(403);
+      expect((await get(path, { ...ws, cookie: session, origin: "not a url" })).status).toBe(403);
+      // unknown session → 404
+      expect((await get("/api/debug/deadbeefdeadbeef/terminal", { ...ws, cookie: session, origin: `http://${base}` })).status).toBe(404);
+      // a real browser-style connection works and every command is audited
+      const sock = new WebSocket(`ws://${base}${path}`, { headers: { cookie: session, origin: `http://${base}` } } as never);
+      const got: string[] = [];
+      sock.onmessage = (e) => got.push(String(e.data));
+      await new Promise((r) => (sock.onopen = r));
+      sock.send("id");
+      await until(() => got.join("").includes("ran id"));
+      sock.close();
+      await until(() => store.listAudit().some((a) => a.action === "debug terminal closed"));
+      const actions = store.listAudit().map((a) => [a.action, a.detail]);
+      expect(actions).toContainEqual(["debug terminal opened", s.id]);
+      expect(actions).toContainEqual(["debug command", `${s.id}: id`]);
+      expect(typed).toEqual(["id\n"]);
+      // list + release over the authenticated API (API tokens may release)
+      const api = (m: string, p: string) => fetch_(`http://${base}${p}`, { method: m, headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json" } });
+      expect(await (await api("GET", "/api/debug")).json()).toMatchObject([{ id: s.id, target: "o/r", jobName: "build" }]);
+      expect((await api("POST", `/api/debug/${s.id}/release`)).status).toBe(200);
+      expect((await api("POST", `/api/debug/${s.id}/release`)).status).toBe(404);
+      expect(await (await api("GET", "/api/debug")).json()).toEqual([]);
+    } finally {
+      server.stop(true);
+    }
   });
 });

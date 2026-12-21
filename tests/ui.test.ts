@@ -17,6 +17,7 @@ import {
   renderNodes,
   capBar,
   standbyText,
+  renderDebug,
   renderLogLines,
   renderGitHubApp,
   renderWebhook,
@@ -386,6 +387,7 @@ class Harness {
   cleared = 0;
   confirmAnswer = true;
   es: any[] = [];
+  ws: any[] = [];
   root = doc.createElement("div");
   app: App;
   constructor(hash?: string) {
@@ -413,6 +415,22 @@ class Harness {
         return new Response(JSON.stringify(out.body), { status: out.status ?? 200 });
       }) as any,
       EventSource: FakeES as any,
+      WebSocket: class {
+        onmessage: ((ev: { data: string }) => void) | null = null;
+        onclose: (() => void) | null = null;
+        sent: string[] = [];
+        closed = false;
+        constructor(readonly url: string) {
+          self.ws.push(this);
+        }
+        send(x: string) {
+          this.sent.push(x);
+        }
+        close() {
+          this.closed = true;
+        }
+      } as any,
+      wsBase: "ws://ghaar.test",
       setInterval: ((fn: () => void) => {
         this.intervals.push(fn);
         return 42;
@@ -1102,5 +1120,66 @@ describe("mobile layout (#50)", () => {
     const phone = css.slice(css.indexOf("@media (max-width: 600px)"));
     expect(phone).toContain(".btn { min-height: 36px;");
     expect(phone).toContain(".form { grid-template-columns: minmax(0, 1fr); }");
+  });
+});
+
+describe("debug terminal UI (#20)", () => {
+  test("kept containers list, terminal open/type/close, release; status polls pause while typing", async () => {
+    const H = new Harness();
+    const sess = { id: "ab12", container: "ghaar-dbg-ab12", target: "o/<r>", jobName: "build", createdAt: NOW, expiresAt: Date.now() + 9.5 * 60_000 };
+    H.authed().on("GET /api/status", status({ debug: [sess] })).on("POST /api/debug/ab12/release", { ok: true });
+    await H.app.boot();
+    expect(H.q("[data-debug]").textContent).toContain("ghaar-dbg-ab12");
+    expect(H.q("[data-debug]").innerHTML).toContain("o/&lt;r&gt;");
+    expect(H.q("[data-debug]").textContent).toContain("10 min left");
+    // open: connects to this page's origin, output appends in place
+    await H.click('[data-action="debug-term"][data-session="ab12"]');
+    const ws = H.ws[0];
+    expect(ws.url).toBe("ws://ghaar.test/api/debug/ab12/terminal");
+    ws.onmessage({ data: "$ " });
+    expect(H.q("[data-term-out]").textContent).toBe("$ ");
+    // typed before the socket opened: queued, then flushed on open; afterwards sent directly; input cleared
+    (H.q('[data-form="term"] input') as HTMLInputElement).value = "pwd";
+    await H.submit('[data-form="term"]');
+    expect(ws.sent).toEqual([]);
+    ws.onopen();
+    expect(ws.sent).toEqual(["pwd"]);
+    (H.q('[data-form="term"] input') as HTMLInputElement).value = "ls /";
+    await H.submit('[data-form="term"]');
+    expect(ws.sent).toEqual(["pwd", "ls /"]);
+    expect((H.q('[data-form="term"] input') as HTMLInputElement).value).toBe("");
+    // a status poll does not re-render (and wipe) the open terminal
+    const before = H.calls.length;
+    await H.app.refreshStatus();
+    expect(H.calls.length).toBe(before);
+    // server closes → note appended and re-rendered
+    ws.onclose();
+    expect(H.q("[data-term-out]").textContent).toContain("[session closed]");
+    // output after the panel is gone is kept but not rendered
+    H.root.innerHTML = "";
+    ws.onmessage({ data: "late" });
+    expect(H.app.term!.out).toContain("late");
+    H.app.render();
+    // close button
+    await H.click('[data-action="debug-term-close"]');
+    expect(ws.closed).toBe(true);
+    expect(H.app.term).toBeNull();
+    expect(H.q("[data-term-out]")).toBeNull();
+    // reopen, then release (confirm) closes the terminal too; a declined confirm does nothing
+    await H.click('[data-action="debug-term"]');
+    H.confirmAnswer = false;
+    await H.click('[data-action="debug-release"]');
+    expect(H.last("/api/debug/ab12/release")).toBeUndefined();
+    H.confirmAnswer = true;
+    await H.click('[data-action="debug-release"]');
+    expect(H.ws[1].closed).toBe(true);
+    expect(H.last("/api/debug/ab12/release")).toBeTruthy();
+    // a stale socket closing later doesn't touch the UI; logout closes any open terminal
+    H.ws[1].onclose();
+    await H.click('[data-action="debug-term"]');
+    H.app.teardown();
+    expect(H.ws[2].closed).toBe(true);
+    // no sessions, no terminal → nothing rendered
+    expect(renderDebug([], null, NOW)).toBe("");
   });
 });

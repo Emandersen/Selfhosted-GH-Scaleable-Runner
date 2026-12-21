@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { startAgent, startApp } from "../src/main.ts";
 import { FakeExec, FakeFetch, seedRunnerDist } from "../tests/helpers.ts";
 import { loadConfig } from "../src/config.ts";
+import { spawnPty } from "../src/debug.ts";
 
 const PORT = Number(process.env.E2E_PORT ?? 18765);
 
@@ -27,4 +28,7 @@ const app = await startApp({
 });
 const { joinToken } = app.store.createNode({ name: "e2e-node", labels: ["gpu"], maxRunners: 3 });
 await startAgent(["--join", `http://127.0.0.1:${PORT}`, "--token", joinToken], { env: dirs(), exec: new FakeExec(), fetch: new FakeFetch().fn, stdout: () => {} });
+// Debug mode (#20): a kept failed container whose "shell" is a local sh (docker is faked).
+(app.debug as unknown as { spawn: typeof spawnPty }).spawn = (_cmd, out) => spawnPty(["sh"], out);
+await app.debug.keep("ghaar-e2e-failed", 30, "o/r", "build");
 console.log(`e2e fixture on :${PORT}`);

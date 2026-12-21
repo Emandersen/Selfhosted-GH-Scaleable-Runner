@@ -15,6 +15,10 @@ const TABS: [Tab, string][] = [
 export interface AppDeps {
   fetch: typeof fetch;
   EventSource: { new (url: string): EventSource };
+  /** Debug terminals (#20). */
+  WebSocket: { new (url: string): WebSocket };
+  /** ws:// or wss:// origin of this page. */
+  wsBase: string;
   setInterval: typeof setInterval;
   clearInterval: typeof clearInterval;
   confirm: (msg: string) => boolean;
@@ -128,6 +132,22 @@ export function standbyText(s: Record<string, number> | undefined): string {
   return e.length ? e.map(([k, v]) => `${h(k)} ${v}`).join(" · ") : '<span class="dim">on demand</span>';
 }
 
+/** Kept failed containers with a terminal (#20). */
+export function renderDebug(sessions: Json[], term: { id: string; out: string } | null, now: number): string {
+  if (!sessions.length && !term) return "";
+  const rows = sessions
+    .map(
+      (s) => `<tr><td class="hi">${h(s.container)}</td><td>${h(s.target)}</td><td>${h(s.jobName)}</td><td class="r dim">${Math.max(0, Math.ceil((s.expiresAt - now) / 60_000))} min left</td>
+      <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="debug-term" data-session="${h(s.id)}" class="btn pri">terminal</button><button data-action="debug-release" data-session="${h(s.id)}" class="btn bad">release</button></span></td></tr>`,
+    )
+    .join("");
+  const panel = term
+    ? `<div data-term="${h(term.id)}"><pre class="logs" data-term-out>${h(term.out)}</pre>
+      <form data-form="term" class="row"><input name="line" autocomplete="off" spellcheck="false" placeholder="command, Enter to run (every line is audited)" style="flex:1"><button class="btn pri">run</button><button type="button" data-action="debug-term-close" class="btn">close</button></form></div>`
+    : "";
+  return `<section data-debug><h2>debug · failed job containers kept for inspection</h2>${table(["container", "target", "job", ">expires", ""], rows, "none")}${panel}</section>`;
+}
+
 /** A list field that may come back from a form as a string. */
 const csv = (v: unknown): string => (Array.isArray(v) ? v.join(", ") : String(v ?? ""));
 
@@ -160,6 +180,7 @@ export function renderProfiles(profiles: Json[], editing: Json | null): string {
     ${field("gpus", `<input name="gpus" value="${h(p.limits?.gpus ?? "")}" placeholder="none">`, "all, a count, or device=0,1")}
     ${field("shm size", `<input name="shmSize" value="${h(p.limits?.shmSize ?? "")}" placeholder="docker default (64m)">`)}
     <label class="check"><input type="checkbox" name="autoCommitCache" ${p.autoCommitCache === false ? "" : "checked"}> AUTO_COMMIT_CACHE</label>
+    ${field("keep failed for (min)", `<input name="debugMinutes" type="number" min="0" max="240" value="${p.debugMinutes ?? 0}">`, "0 = off; a failed job's container stays for a debug shell (admins only, audited)")}
     <label class="check" title="for untrusted code such as fork PRs"><input type="checkbox" name="isolated" ${p.isolated ? "checked" : ""}> isolated (no docker socket or shared caches)</label>
     <div class="wide row"><button class="btn pri">save</button>${p.id ? `<button type="button" data-action="profile-cancel" class="btn">cancel</button>` : ""}</div>
   </form>`;
@@ -539,6 +560,8 @@ export class App {
   editingNode: Json | null = null;
   /** Join command for a node just added or rotated (contains a one-time token; shown once). */
   joinInfo: Json | null = null;
+  /** Open debug terminal (#20): output is appended in place so typing survives status polls. */
+  term: { id: string; ws: WebSocket; out: string; pending: string[] | null } | null = null;
   jobDetail: Json | null = null;
   testResult = "";
   configText = "";
@@ -608,11 +631,42 @@ export class App {
   }
 
   teardown(): void {
+    this.closeTerm();
     this.authed = false;
     this.es?.close();
     this.es = null;
     if (this.poll) this.d.clearInterval(this.poll);
     this.poll = null;
+  }
+
+  openTerm(id: string): void {
+    this.closeTerm();
+    const ws = new this.d.WebSocket(`${this.d.wsBase}/api/debug/${encodeURIComponent(id)}/terminal`);
+    // Lines typed before the socket opens are queued, not lost.
+    const term = { id, ws, out: "", pending: [] as string[] | null };
+    this.term = term;
+    ws.onopen = () => {
+      for (const line of term.pending ?? []) ws.send(line);
+      term.pending = null;
+    };
+    ws.onmessage = (ev) => {
+      term.out = (term.out + String(ev.data)).slice(-100_000);
+      const el = this.root.querySelector("[data-term-out]");
+      if (el) {
+        el.textContent = term.out;
+        el.scrollTop = el.scrollHeight;
+      }
+    };
+    ws.onclose = () => {
+      term.out += "\n[session closed]\n";
+      if (this.term === term) this.render();
+    };
+    this.render();
+  }
+
+  closeTerm(): void {
+    this.term?.ws.close();
+    this.term = null;
   }
 
   connectLogs(): void {
@@ -644,7 +698,7 @@ export class App {
 
   async refreshStatus(): Promise<void> {
     if (this.verify && (this.tab === "targets" || this.tab === "setup")) return this.refreshVerify();
-    if (this.tab !== "dashboard") return;
+    if (this.tab !== "dashboard" || this.term) return;
     try {
       this.status = await this.api("GET", "/api/status");
       this.render();
@@ -690,7 +744,7 @@ export class App {
     const now = Date.now();
     const views: Record<Tab, () => string> = {
       setup: () => renderSetup(this.data.setup ?? null, this.data.app ?? null, this.data.targets ?? [], this.data.profiles ?? [], this.data.picker ?? null, this.verify),
-      dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) : ""),
+      dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) + renderDebug(this.status.debug ?? [], this.term, now) : ""),
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
       nodes: () => (this.data.nodes ? renderNodes(this.data.nodes, this.editingNode, this.joinInfo, now) : ""),
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify),
@@ -730,6 +784,16 @@ export class App {
       case "filter":
         this.filter = el.dataset.runner || null;
         return this.render();
+      case "debug-term":
+        return this.openTerm(el.dataset.session!);
+      case "debug-term-close":
+        (document.activeElement as HTMLElement | null)?.blur(); // the button is in the terminal form: let render() run
+        this.closeTerm();
+        return this.refreshStatus();
+      case "debug-release":
+        if (!this.d.confirm("Remove this kept container now?")) return;
+        if (this.term?.id === el.dataset.session) this.closeTerm();
+        return this.run(() => this.api("POST", `/api/debug/${el.dataset.session}/release`, {}), "Debug container released.");
       case "drain":
         return this.run(() => this.api("POST", "/api/actions/drain", {}), "Draining: no new jobs; standby runners removed.");
       case "resume":
@@ -942,6 +1006,14 @@ export class App {
         return this.run(async () => {
           this.joinInfo = await this.api("POST", "/api/nodes", { name: f.name, labels: f.labels, maxRunners: Number(f.maxRunners) });
         }, "");
+      case "term": {
+        const input = (e.target as HTMLFormElement).querySelector("input") as HTMLInputElement;
+        const line = String(f.line ?? "");
+        if (this.term?.pending) this.term.pending.push(line);
+        else this.term?.ws.send(line);
+        input.value = "";
+        return;
+      }
       case "token":
         (document.activeElement as HTMLElement | null)?.blur();
         return this.run(async () => {
@@ -961,6 +1033,8 @@ export function autoStart(w: Json): App | null {
   const app = new App(el, {
     fetch: w.fetch.bind(w),
     EventSource: w.EventSource,
+    WebSocket: w.WebSocket,
+    wsBase: `${w.location?.protocol === "https:" ? "wss" : "ws"}://${w.location?.host}`,
     setInterval: w.setInterval.bind(w),
     clearInterval: w.clearInterval.bind(w),
     confirm: w.confirm.bind(w),

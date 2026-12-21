@@ -61,6 +61,7 @@ const COLUMN_MIGRATIONS: [string, string, string][] = [
   ["targets", "priority_branches", `TEXT NOT NULL DEFAULT '["main","master","release/*"]'`], // priority lanes (#19)
   ["profiles", "node_labels", "TEXT NOT NULL DEFAULT '[]'"], // required node labels (#16)
   ["nodes", "standby", "TEXT NOT NULL DEFAULT '{}'"], // opt-in per-node standby (#17)
+  ["profiles", "debug_minutes", "INTEGER NOT NULL DEFAULT 0"], // keep failed containers (#20)
   ["targets", "node_affinity", `TEXT NOT NULL DEFAULT '{"prefer":[],"avoid":[]}'`], // prefer / avoid nodes (#16)
 ];
 
@@ -81,6 +82,7 @@ function toProfile(r: Row): Profile {
     limits: JSON.parse(r.limits),
     isolated: !!r.isolated,
     nodeLabels: JSON.parse(r.node_labels),
+    debugMinutes: r.debug_minutes,
   };
 }
 
@@ -122,7 +124,7 @@ function toJob(r: Row): JobRecord {
   };
 }
 
-export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits" | "isolated" | "nodeLabels"> & { limits?: ResourceLimits; isolated?: boolean; nodeLabels?: string[] };
+export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits" | "isolated" | "nodeLabels" | "debugMinutes"> & { limits?: ResourceLimits; isolated?: boolean; nodeLabels?: string[]; debugMinutes?: number };
 export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches" | "dailyMinutes" | "preferNodes" | "avoidNodes"> & Partial<Pick<Target, "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches" | "dailyMinutes" | "preferNodes" | "avoidNodes">>;
 
 export interface Outcome {
@@ -439,18 +441,18 @@ export class Store {
   createProfile(p: ProfileInput): Profile {
     const r = this.db
       .query(
-        "INSERT INTO profiles (name, image, entrypoint, extra_flags, labels, auto_commit_cache, min_standby, max_job_minutes, limits, isolated, node_labels) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO profiles (name, image, entrypoint, extra_flags, labels, auto_commit_cache, min_standby, max_job_minutes, limits, isolated, node_labels, debug_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0, JSON.stringify(p.nodeLabels ?? [])) as Row;
+      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0, JSON.stringify(p.nodeLabels ?? []), p.debugMinutes ?? 0) as Row;
     return toProfile(r);
   }
 
   updateProfile(id: number, p: ProfileInput): Profile | null {
     const r = this.db
       .query(
-        "UPDATE profiles SET name = ?, image = ?, entrypoint = ?, extra_flags = ?, labels = ?, auto_commit_cache = ?, min_standby = ?, max_job_minutes = ?, limits = ?, isolated = ?, node_labels = ? WHERE id = ? RETURNING *",
+        "UPDATE profiles SET name = ?, image = ?, entrypoint = ?, extra_flags = ?, labels = ?, auto_commit_cache = ?, min_standby = ?, max_job_minutes = ?, limits = ?, isolated = ?, node_labels = ?, debug_minutes = ? WHERE id = ? RETURNING *",
       )
-      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0, JSON.stringify(p.nodeLabels ?? []), id) as Row | null;
+      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0, JSON.stringify(p.nodeLabels ?? []), p.debugMinutes ?? 0, id) as Row | null;
     return r ? toProfile(r) : null;
   }
 
