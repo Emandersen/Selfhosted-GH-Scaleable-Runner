@@ -101,6 +101,9 @@ export interface Settings {
   cacheTtlDays: number;
   discordWebhook: string;
   ntfyUrl: string;
+  slackWebhook: string;
+  /** e.g. "p95 < 60s over 15m"; blank = off (#55). */
+  queueWaitSlo: string;
   webhookSecret: string;
   /** GitHub App sync adds newly accessible repos as targets automatically (otherwise the user picks). */
   autoAddNewRepos: boolean;

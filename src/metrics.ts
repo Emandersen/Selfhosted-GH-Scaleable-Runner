@@ -74,6 +74,12 @@ export class Metrics {
     this.waits.push([this.now(), s]);
   }
 
+  /** Raw queue waits in the last 24h as [ms timestamp, seconds] (SLO, #55). */
+  waitSamples(): [number, number][] {
+    this.recentWaits();
+    return [...this.waits];
+  }
+
   recentWaits(): { p50: number | null; p95: number | null; n: number } {
     const cutoff = this.now() - DAY_MS;
     while (this.waits.length && this.waits[0]![0] < cutoff) this.waits.shift();

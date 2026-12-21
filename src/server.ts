@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { availableParallelism, totalmem } from "node:os";
-import { sendAlert } from "./alerts.ts";
+import { CHANNELS, sendAlert, type Alert, type Channel } from "./alerts.ts";
 import type { Config } from "./config.ts";
 import { randomId, verifyGitHubSignature } from "./crypto.ts";
 import { JOB_HISTORY_LIMIT, Store, type ProfileInput, type TargetInput } from "./db.ts";
@@ -934,9 +934,19 @@ export function createHandler(d: ServerDeps) {
     }
     if (path === "/api/settings/test-alert" && method === "POST") {
       const s = store.getSettings();
-      if (!s.discordWebhook && !s.ntfyUrl) throw new HttpError(400, "no alert destinations configured");
-      const errors = await sendAlert(s, d.fetch, { title: "Test alert", message: "GHAAR (GitHub Automatic Actions Runner) alerts are working." });
-      return json({ ok: errors.length === 0, errors });
+      const { channel } = await body<{ channel?: string }>(req);
+      if (channel !== undefined && !CHANNELS.includes(channel as Channel)) throw new HttpError(400, `channel must be one of ${CHANNELS.join(", ")}`);
+      const url: Record<Channel, string> = { discord: s.discordWebhook, slack: s.slackWebhook, ntfy: s.ntfyUrl };
+      const which = channel ? [channel as Channel] : CHANNELS.filter((c) => url[c]);
+      if (!which.length) throw new HttpError(400, "no alert destinations configured");
+      const test: Alert = { title: "Test alert", message: "GHAAR (GitHub Automatic Actions Runner) alerts are working.", severity: "info", fields: [{ name: "sent by", value: who!.actor }] };
+      const results = await Promise.all(
+        which.map(async (c) => {
+          const err = (await sendAlert(s, d.fetch, test, c))[0];
+          return { channel: c, ok: !err, error: err ? err.slice(c.length + 2) : null };
+        }),
+      );
+      return json({ ok: results.every((r) => r.ok), errors: results.filter((r) => !r.ok).map((r) => `${r.channel}: ${r.error}`), results });
     }
 
     // ---- cache ----

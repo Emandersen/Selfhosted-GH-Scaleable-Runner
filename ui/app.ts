@@ -527,7 +527,7 @@ export function renderSettings(schema: Json[]): string {
     .join("");
   return `<h2>settings</h2><form data-form="settings" class="form">
     ${editable.map(input).join("\n    ")}
-    <div class="wide row"><button class="btn pri">save</button><button type="button" data-action="test-alert" class="btn">send test alert</button></div>
+    <div class="wide row"><button class="btn pri">save</button>${["discord", "slack", "ntfy"].map((ch) => `<button type="button" data-action="test-alert" data-channel="${ch}" class="btn">test ${ch}</button>`).join("")}</div>
   </form>
   <h2>from the environment <span class="dim">· restart to change</span></h2>${table(["variable", "value", "source", ""], fixed, "none")}`;
 }
@@ -945,10 +945,13 @@ export class App {
       case "config-dry":
         return this.importConfig(true);
       case "test-alert":
+        (document.activeElement as HTMLElement | null)?.blur(); // the buttons are in the settings form: let render() run
         return this.run(async () => {
-          const r = await this.api("POST", "/api/settings/test-alert", {});
-          if (!r.ok) throw new Error(`Alert errors: ${r.errors.join("; ")}`);
-        }, "Test alert sent.");
+          const r = await this.api("POST", "/api/settings/test-alert", el.dataset.channel ? { channel: el.dataset.channel } : {});
+          const line = (r.results as Json[]).map((x) => `${x.channel}: ${x.ok ? "sent ✔" : x.error}`).join(" · ");
+          if (!r.ok) throw new Error(`Test alert · ${line}`);
+          this.flash = `Test alert · ${line}`;
+        }, "");
     }
   }
 

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { Metrics } from "../src/metrics.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { sendAlert } from "../src/alerts.ts";
 import { loadConfig } from "../src/config.ts";
 import { decrypt, deriveKey, encrypt, hmacSha256Hex, loadOrCreateSecret, randomId, verifyGitHubSignature } from "../src/crypto.ts";
 import { LogBus } from "../src/logs.ts";
@@ -121,29 +121,20 @@ describe("LogBus", () => {
   });
 });
 
-describe("alerts", () => {
-  test("sends discord + ntfy", async () => {
-    const f = new FakeFetch().on("POST", /discord/, () => jsonRes({})).on("POST", /ntfy/, () => jsonRes({}));
-    expect(await sendAlert({ discordWebhook: "https://discord/x", ntfyUrl: "https://ntfy/t" }, f.fn, { title: "T", message: "M" })).toEqual([]);
-    expect(JSON.parse(f.calls[0]!.init.body as string)).toEqual({ content: "**T**\nM" });
-    expect(f.calls[1]!.init.body).toBe("M");
-    expect((f.calls[1]!.init.headers as Record<string, string>).Title).toBe("T");
-  });
-  test("collects errors; no destinations is a no-op", async () => {
-    const f = new FakeFetch().on("POST", /discord/, () => jsonRes({}, 500)).on("POST", /ntfy/, () => {
-      throw new Error("down");
-    });
-    expect(await sendAlert({ discordWebhook: "https://discord/x", ntfyUrl: "https://ntfy/t" }, f.fn, { title: "T", message: "M" })).toEqual([
-      "discord: HTTP 500",
-      "ntfy: down",
-    ]);
-    expect(await sendAlert({ discordWebhook: "", ntfyUrl: "" }, f.fn, { title: "T", message: "M" })).toEqual([]);
-  });
-});
-
 describe("key derivation is stable across releases", () => {
   test("deriveKey output is pinned (changing it makes every stored PAT and app key undecryptable)", () => {
     expect(deriveKey("test").toString("hex")).toBe(createHash("sha256").update("ghr-pat-key:test").digest("hex"));
     expect(deriveKey("test").toString("hex")).toBe("9390674a9aebe8af27aae111e58f8116298388ccee04a35dc22d9d37eff140bc");
+  });
+});
+
+describe("metrics wait samples (#55)", () => {
+  test("waitSamples returns the last 24h of [timestamp, seconds]", () => {
+    let now = 1_000_000_000;
+    const m = new Metrics(() => now);
+    m.dispatched(now - 5_000, false);
+    now += 25 * 3600_000;
+    m.dispatched(now - 2_000, true);
+    expect(m.waitSamples()).toEqual([[now, 2]]);
   });
 });

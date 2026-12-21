@@ -340,6 +340,17 @@ export class Orchestrator {
     return p.standby?.[profile.name] ?? 0;
   }
 
+  /** Warm pools on the controller right now, per profile: wanted vs ready (SLO hint, #55). */
+  pools(): { profile: string; wanted: number; ready: number }[] {
+    return this.d.store.listProfiles().map((p) => ({ profile: p.name, wanted: this.desiredStandby(p), ready: this.standbys(p.id, "local").filter((r) => r.ready).length }));
+  }
+
+  /** Every slot on every online host is taken (SLO hint, #55). */
+  saturated(): boolean {
+    const c = this.counts();
+    return c.active + c.standby >= c.max;
+  }
+
   /** Last cold-start latencies (ms, spawn → job running) per host, newest last (#17). */
   private coldStarts = new Map<string, number[]>();
 
@@ -639,11 +650,11 @@ export class Orchestrator {
       if (r.jobName && r.jobId !== null) for (const fn of this.jobReleasedHandlers) fn(r.jobId);
       if (status === "infra") {
         const why = r.lost ? `node ${r.node} lost` : oom ? "OOM-killed" : `exit ${code}`;
-        await this.d.alert({ title: `Job hit an infrastructure failure: ${job.jobName}`, message: `${r.target} · ${r.name} · ${why} — re-running` });
+        await this.d.alert({ title: `Job hit an infrastructure failure: ${job.jobName}`, message: `${r.target} · ${r.name} · ${why} — re-running`, severity: "warning", ...(await this.jobAlertDetails(r, job.jobName)) });
         void this.rerunAfterInfraFailure(r);
       }
       if (status === "failed" || status === "timeout") {
-        await this.d.alert({ title: `Job ${status}: ${job.jobName}`, message: `${r.target} · ${r.name} · ${job.durationSec}s (exit ${code})` });
+        await this.d.alert({ title: `Job ${status}: ${job.jobName}`, message: `${r.target} · ${r.name} · ${job.durationSec}s (exit ${code})`, severity: "error", ...(await this.jobAlertDetails(r, job.jobName)) });
       }
     }
     void this.reconcile();
@@ -655,6 +666,27 @@ export class Orchestrator {
     const status = this.jobStatus(r, code, oom);
     if (status !== "failed" && status !== "timeout") return false;
     return (await this.d.debug.keep(r.name, minutes, r.target, r.jobName ?? "(unknown)")) !== null;
+  }
+
+  /**
+   * Fields and a link to the job on GitHub for an alert (#55). The runner may have run any queued job, so ask GitHub
+   * which one; if that fails, link the repo's Actions page.
+   */
+  private async jobAlertDetails(r: RunnerState, jobName: string): Promise<Pick<Alert, "fields" | "links">> {
+    const fields = [
+      { name: "target", value: r.target ?? "" },
+      { name: "job", value: jobName },
+      { name: "runner", value: r.node === "local" ? r.name : `${r.name} @ ${r.node}` },
+    ];
+    const target = this.d.store.listTargets().find((t) => t.id === r.targetId);
+    try {
+      const token = target && (await this.d.tokens.get(target.credentialId));
+      const job = target && token ? await this.d.gh.findJobByRunner(token, target, r.name) : null;
+      if (job) return { fields, links: [{ label: "Open job on GitHub", url: `https://github.com/${job.repo}/runs/${job.id}` }] };
+    } catch {
+      /* best effort: fall back to the Actions page */
+    }
+    return { fields, links: [{ label: "GitHub Actions", url: `https://github.com/${r.target}${r.target?.includes("/") ? "/actions" : ""}` }] };
   }
 
   /** Seconds between "is the lost job marked failed yet?" checks (GitHub needs a few minutes to notice). */

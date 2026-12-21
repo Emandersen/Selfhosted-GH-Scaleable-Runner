@@ -256,9 +256,18 @@ describe("server", () => {
     const s = await c.j("PUT", "/api/settings", { globalMaxRunners: "6", ntfyUrl: "https://ntfy/t" });
     expect(s.body).toMatchObject({ globalMaxRunners: 6, ntfyUrl: "https://ntfy/t" });
     c.fetch.on("POST", /ntfy/, () => jsonRes({}));
-    expect((await c.j("POST", "/api/settings/test-alert", {})).body).toEqual({ ok: true, errors: [] });
+    expect((await c.j("POST", "/api/settings/test-alert", {})).body).toEqual({ ok: true, errors: [], results: [{ channel: "ntfy", ok: true, error: null }] });
     c.fetch.on("POST", /ntfy/, () => jsonRes({}, 500));
-    expect((await c.j("POST", "/api/settings/test-alert", {})).body).toEqual({ ok: false, errors: ["ntfy: HTTP 500"] });
+    expect((await c.j("POST", "/api/settings/test-alert", {})).body).toEqual({ ok: false, errors: ["ntfy: HTTP 500"], results: [{ channel: "ntfy", ok: false, error: "HTTP 500" }] });
+    // one channel at a time (#55): unconfigured is reported, unknown refused; the test alert says who sent it
+    expect((await c.j("POST", "/api/settings/test-alert", { channel: "slack" })).body.results).toEqual([{ channel: "slack", ok: false, error: "not configured" }]);
+    expect((await c.j("POST", "/api/settings/test-alert", { channel: "email" })).status).toBe(400);
+    await c.j("PUT", "/api/settings", { slackWebhook: "https://hooks.slack/x" });
+    expect((await c.j("PUT", "/api/settings", { slackWebhook: "javascript:alert(1)" })).status).toBe(400);
+    c.fetch.on("POST", /slack/, () => jsonRes({}));
+    expect((await c.j("POST", "/api/settings/test-alert", { channel: "slack" })).body.ok).toBe(true);
+    const slack = JSON.parse(c.fetch.calls.filter((x) => x.url.includes("slack")).at(-1)!.init.body as string);
+    expect(slack.blocks[2].fields[0].text).toBe("*sent by*\nadmin");
   });
 
   test("cache listing and clearing", async () => {
