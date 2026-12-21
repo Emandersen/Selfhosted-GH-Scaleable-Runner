@@ -44,6 +44,7 @@ export function parseGitHubJson(text: string): unknown {
 
 interface WorkflowRun {
   id: number;
+  status?: string;
   event?: string;
   head_branch?: string | null;
   head_repository?: { full_name: string } | null;
@@ -171,12 +172,16 @@ export class GitHub {
     const repos = await this.reposFor(target, token);
     const perRepo = await Promise.all(
       repos.map(async (repo) => {
-        const runs = await this.request<{ workflow_runs: WorkflowRun[] }>(
-          token,
-          `/repos/${repo}/actions/runs?status=queued&per_page=50`,
-        );
+        // ?status=queued is served from an index that can lag for many minutes; the unfiltered newest runs are
+        // current, and a run in progress can still have queued (e.g. matrix) jobs (#71).
+        const [queued, recent] = await Promise.all([
+          this.request<{ workflow_runs: WorkflowRun[] }>(token, `/repos/${repo}/actions/runs?status=queued&per_page=50`),
+          this.request<{ workflow_runs: WorkflowRun[] }>(token, `/repos/${repo}/actions/runs?per_page=20`),
+        ]);
+        const runs = new Map(queued.workflow_runs.map((r) => [r.id, r]));
+        for (const r of recent.workflow_runs) if ((r.status === "queued" || r.status === "in_progress") && !runs.has(r.id)) runs.set(r.id, r);
         const jobs = await Promise.all(
-          runs.workflow_runs.map(async (run) => ({
+          [...runs.values()].map(async (run) => ({
             fork: isForkRun(run, repo),
             run,
             jobs: (

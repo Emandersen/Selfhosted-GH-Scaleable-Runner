@@ -29,8 +29,46 @@ describe("GitHub", () => {
     expect(err.message).toContain("kaboom");
   });
 
+  test("finds queued jobs of a run missing from the status=queued listing (index lag) (#71)", async () => {
+    // Live 2026-12-21: run listed as queued unfiltered, absent from ?status=queued for 12+ minutes.
+    const f = new FakeFetch()
+      .on("GET", /\/repos\/o\/r\/actions\/runs\?per_page=20$/, () => jsonRes({ workflow_runs: [{ id: 30, status: "queued", event: "workflow_dispatch", head_branch: "main" }] }))
+      .on("GET", /\/repos\/o\/r\/actions\/runs\?status=queued/, () => jsonRes({ workflow_runs: [] }))
+      .on("GET", /\/runs\/30\/jobs/, () => jsonRes({ jobs: [{ id: 300, run_id: 30, name: "plan", status: "queued", labels: ["self-hosted-autoscale"] }] }));
+    const jobs = await new GitHub(f.fn, "https://api").listQueuedJobs(repo, "t");
+    expect(jobs.map((j) => j.id)).toEqual([300]);
+  });
+
+  test("in-progress runs with queued matrix jobs are candidates; completed runs are not fetched (#71)", async () => {
+    const f = new FakeFetch()
+      .on("GET", /\/repos\/o\/r\/actions\/runs\?per_page=20$/, () =>
+        jsonRes({
+          workflow_runs: [
+            { id: 40, status: "in_progress" },
+            { id: 41, status: "completed" },
+            { id: 42, status: "queued" }, // also in the filtered listing: fetched once
+          ],
+        }),
+      )
+      .on("GET", /\/repos\/o\/r\/actions\/runs\?status=queued/, () => jsonRes({ workflow_runs: [{ id: 42, status: "queued" }] }))
+      .on("GET", /\/runs\/40\/jobs/, () =>
+        jsonRes({
+          jobs: [
+            { id: 400, run_id: 40, name: "work (1)", status: "in_progress", labels: ["self-hosted-autoscale"] },
+            { id: 401, run_id: 40, name: "work (2)", status: "queued", labels: ["self-hosted-autoscale"] },
+          ],
+        }),
+      )
+      .on("GET", /\/runs\/42\/jobs/, () => jsonRes({ jobs: [{ id: 420, run_id: 42, name: "b", status: "queued", labels: ["self-hosted-autoscale"] }] }));
+    const jobs = await new GitHub(f.fn, "https://api").listQueuedJobs(repo, "t");
+    expect(jobs.map((j) => j.id).sort()).toEqual([401, 420]);
+    expect(f.calls.some((c) => c.url.includes("/runs/41/"))).toBe(false);
+    expect(f.calls.filter((c) => c.url.includes("/runs/42/jobs"))).toHaveLength(1);
+  });
+
   test("listQueuedJobs for a repo returns queued jobs only", async () => {
     const f = new FakeFetch()
+      .on("GET", /\/repos\/o\/r\/actions\/runs\?per_page=20$/, () => jsonRes({ workflow_runs: [] }))
       .on("GET", /\/repos\/o\/r\/actions\/runs\?status=queued/, () => jsonRes({ workflow_runs: [{ id: 10, event: "push", head_branch: "main" }] }))
       .on("GET", /\/runs\/10\/jobs/, () =>
         jsonRes({
@@ -295,6 +333,7 @@ describe("fork detection (#12)", () => {
 
   test("listQueuedJobs marks jobs of fork runs; runIsFork looks a run up", async () => {
     const f = new FakeFetch()
+      .on("GET", /\/repos\/o\/r\/actions\/runs\?per_page=20$/, () => jsonRes({ workflow_runs: [] }))
       .on("GET", /\/repos\/o\/r\/actions\/runs\?status=queued/, () => jsonRes({ workflow_runs: [{ id: 11, event: "pull_request", head_repository: { full_name: "evil/r" } }] }))
       .on("GET", /\/runs\/11\/jobs/, () => jsonRes({ jobs: [{ id: 5, run_id: 11, name: "b", status: "queued", labels: ["self-hosted-autoscale"] }] }))
       .on("GET", /\/repos\/o\/r\/actions\/runs\/11$/, () => jsonRes({ id: 11, event: "pull_request", head_repository: { full_name: "evil/r" } }));
