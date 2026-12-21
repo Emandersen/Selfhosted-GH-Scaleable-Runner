@@ -1,0 +1,52 @@
+name: GHAAR throughput test
+# Fans out N short jobs that exercise checkout, container jobs, services, caching and CPU work,
+# to measure queue wait / wall time and prove standby replenishment across consecutive runs.
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: 'number of parallel jobs'
+        default: '10'
+
+jobs:
+  plan:
+    runs-on: self-hosted-autoscale
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        run: echo "matrix=[$(seq -s, 1 '${{ inputs.jobs || 10 }}')]" >> "$GITHUB_OUTPUT"
+
+  work:
+    needs: plan
+    runs-on: self-hosted-autoscale
+    strategy:
+      fail-fast: false
+      matrix:
+        n: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: .tp-cache
+          key: ghaar-throughput-${{ matrix.n }}
+      - name: CPU task (~20s)
+        run: |
+          mkdir -p .tp-cache
+          end=$((SECONDS + 20)); i=0
+          while [ $SECONDS -lt $end ]; do i=$((i + 1)); sha256sum <<<"$i" >/dev/null; done
+          echo "$i iterations" | tee .tp-cache/last
+      - name: Docker task
+        run: docker run --rm alpine:3 sh -c 'echo ok from container'
+
+  container-job:
+    needs: plan
+    runs-on: self-hosted-autoscale
+    container: alpine:3
+    services:
+      redis:
+        image: redis:7-alpine
+    steps:
+      - run: |
+          apk add --no-cache redis >/dev/null
+          redis-cli -h redis ping
