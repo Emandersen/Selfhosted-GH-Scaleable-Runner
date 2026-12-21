@@ -1346,6 +1346,12 @@ describe("workflow risk UI (#63)", () => {
   });
 });
 
+test("target form explains max concurrency without the old GLOBAL_MAX_RUNNERS cap (#73)", () => {
+  const html = renderTargets([], [], [], null, "");
+  expect(html).toContain("each node's max runners still apply");
+  expect(html).not.toContain("bounded by GLOBAL_MAX_RUNNERS");
+});
+
 describe("credential quota (#68)", () => {
   test("remaining/limit, reset, back-off and projected exhaustion", () => {
     const now = Date.parse("2026-12-21T10:00:00Z");

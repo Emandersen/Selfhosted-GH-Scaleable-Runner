@@ -211,7 +211,7 @@ describe("server", () => {
     expect((await c.j("POST", "/api/targets", { kind: "repo", name: "o/r" })).body.error).toContain("PAT");
     const t1 = await c.j("POST", "/api/targets", { kind: "repo", name: "o/r", credentialId: cred.body.id, maxConcurrency: 99 });
     expect(t1.status).toBe(201);
-    expect(t1.body.maxConcurrency).toBe(4); // bounded by global max
+    expect(t1.body.maxConcurrency).toBe(99); // not clamped to GLOBAL_MAX_RUNNERS (#73)
     const t2 = await c.j("POST", "/api/targets", { kind: "org", name: "acme", token: "ghp_SECRET2", minWarm: 1, enabled: false });
     expect(t2.body).toMatchObject({ kind: "org", enabled: false, minWarm: 1 });
     expect(c.store.listCredentials().map((x) => x.name)).toEqual(["acme", "shared"]);
@@ -1366,5 +1366,28 @@ describe("workflow risk scan API (#63)", () => {
     scanner.scan = async (t) => ({ at: 2, repos: 1, findings: [], error: null, id: t.id }) as never;
     expect((await call("POST", `/api/targets/${add.body.id}/scan`, {})).body).toMatchObject({ at: 2 });
     expect((await call("GET", "/api/targets/999/scan")).status).toBe(404);
+  });
+});
+
+describe("target concurrency (#73)", () => {
+  test("target maxConcurrency may exceed GLOBAL_MAX_RUNNERS when nodes add capacity", async () => {
+    const c = setup();
+    await c.login();
+    const cred = c.store.createCredential("x", "ghp_x");
+    expect(c.store.getSettings().globalMaxRunners).toBe(4);
+    const t = await c.j("POST", "/api/targets", { kind: "repo", name: "o/big", credentialId: cred.id, maxConcurrency: 12 });
+    expect(t.body.maxConcurrency).toBe(12);
+    expect((await c.j("PUT", `/api/targets/${t.body.id}`, { kind: "repo", name: "o/big", credentialId: cred.id, maxConcurrency: 20 })).body.maxConcurrency).toBe(20);
+  });
+
+  test("maxConcurrency is still validated (integer ≥ 1, ≤ 1000)", async () => {
+    const c = setup();
+    await c.login();
+    const cred = c.store.createCredential("x", "ghp_x");
+    for (const bad of [0, -3, 1.5, "abc", 1001, 1e9]) {
+      const r = await c.j("POST", "/api/targets", { kind: "repo", name: "o/x", credentialId: cred.id, maxConcurrency: bad });
+      expect(r.status).toBe(400);
+    }
+    expect((await c.j("POST", "/api/targets", { kind: "repo", name: "o/x", credentialId: cred.id })).body.maxConcurrency).toBe(2); // default
   });
 });
