@@ -57,7 +57,7 @@ describe("helpers", () => {
   test("slug / labels / matching", () => {
     expect(slug("My PHP Profile!")).toBe("my-php-profile");
     expect(slug("!!!")).toBe("profile");
-    const p = { id: 1, name: "x", image: "", entrypoint: "", extraFlags: "", labels: ["gpu", "self-hosted"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, isUniversal: false, limits: {}, isolated: false };
+    const p = { id: 1, name: "x", image: "", entrypoint: "", extraFlags: "", labels: ["gpu", "self-hosted"], autoCommitCache: true, minStandby: 0, maxJobMinutes: 60, isUniversal: false, limits: {}, isolated: false, nodeLabels: [] };
     expect(runnerLabels(p)).toEqual(["self-hosted", "linux", "x64", "self-hosted-autoscale", "gpu"]);
     expect(profileMatches(p, ["self-hosted-autoscale", "GPU"])).toBe(true);
     expect(profileMatches(p, ["self-hosted-autoscale", "arm64"])).toBe(false);
@@ -769,6 +769,49 @@ describe("remote hosts (#15, #17)", () => {
     };
     return { host, calls, waits, lines };
   }
+
+  test("GPU profile jobs land only on GPU nodes; load spreads across equal nodes; unplaceable jobs say why (#16)", async () => {
+    const c = setup();
+    const p = c.store.universalProfile();
+    c.store.updateProfile(p.id, { ...p, minStandby: 0 });
+    c.store.updateSettings({ globalMaxRunners: 4 });
+    const a = fakeHost("a");
+    const b = fakeHost("b");
+    const gpu = fakeHost("gpu-box");
+    c.orch.setRemote({ host: a.host, max: 2, labels: ["x64"], online: true });
+    c.orch.setRemote({ host: b.host, max: 2, labels: ["x64"], online: true });
+    await c.orch.reconcile();
+    // equal remote nodes (local avoided) share the load evenly
+    const t = c.store.updateTarget(c.target.id, { ...c.target, maxConcurrency: 8, avoidNodes: ["local"] })!;
+    for (let i = 1; i <= 4; i++) expect(await c.orch.dispatch(t, i)).toBe(true);
+    expect([a.calls.length, b.calls.length]).toEqual([2, 2]);
+    // all full: refused with a reason surfaced in status()
+    expect(await c.orch.dispatch(t, 5)).toBe(false);
+    expect(c.orch.status().waiting).toEqual([{ jobId: 5, target: "o/r", reason: "all 2 matching nodes are full", at: c.clock.now }]);
+    expect(c.orch.status().nodes.map((n) => [n.id, n.used, n.max])).toEqual([["local", 0, 4], ["a", 2, 2], ["b", 2, 2]]);
+    // a GPU profile has no GPU node yet → says so; once one joins its jobs go only there and the reason clears
+    const gp = c.store.createProfile({ ...p, name: "cuda", labels: ["cuda"], nodeLabels: ["gpu"] });
+    expect(await c.orch.dispatch(t, 6, gp.id)).toBe(false);
+    expect(c.orch.waiting.get(6)!.reason).toBe("no node has gpu (avoiding local)");
+    c.orch.setRemote({ host: gpu.host, max: 2, labels: ["x64", "gpu"], online: true });
+    expect(await c.orch.dispatch(t, 6, gp.id)).toBe(true);
+    expect(await c.orch.dispatch(t, 7, gp.id)).toBe(true);
+    expect(gpu.calls.filter((x) => x.startsWith("start"))).toHaveLength(2);
+    expect(c.orch.waiting.has(6)).toBe(false);
+    // stale reasons drop out of status after 5 minutes
+    c.clock.now += 6 * 60_000;
+    expect(c.orch.status().waiting).toEqual([]);
+  });
+
+  test("a standby on a node the job may not use is not handed the job (#16)", async () => {
+    const c = setup();
+    await c.orch.init(); // one local standby
+    const t = c.store.updateTarget(c.target.id, { ...c.target, avoidNodes: ["local"] })!;
+    expect(await c.orch.dispatch(t, 1)).toBe(false);
+    expect(c.orch.waiting.get(1)!.reason).toBe("no node offers the job's labels (avoiding local)");
+    expect([...c.orch.runners.values()].map((r) => r.kind)).toEqual(["standby"]);
+    expect(await c.orch.dispatch(c.target)).toBe(true); // manual dispatch (no job id): nothing recorded
+  });
 
   test("remote node defaults to zero standby and spawns only on dispatch", async () => {
     const c = setup();

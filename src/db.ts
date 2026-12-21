@@ -59,7 +59,11 @@ const COLUMN_MIGRATIONS: [string, string, string][] = [
   ["targets", "accept_unlabelled", "INTEGER NOT NULL DEFAULT 0"],
   ["targets", "daily_minutes", "INTEGER NOT NULL DEFAULT 0"], // quotas (#36)
   ["targets", "priority_branches", `TEXT NOT NULL DEFAULT '["main","master","release/*"]'`], // priority lanes (#19)
+  ["profiles", "node_labels", "TEXT NOT NULL DEFAULT '[]'"], // required node labels (#16)
+  ["targets", "node_affinity", `TEXT NOT NULL DEFAULT '{"prefer":[],"avoid":[]}'`], // prefer / avoid nodes (#16)
 ];
+
+const affinity = (t: TargetInput) => JSON.stringify({ prefer: t.preferNodes ?? [], avoid: t.avoidNodes ?? [] });
 
 function toProfile(r: Row): Profile {
   return {
@@ -75,6 +79,7 @@ function toProfile(r: Row): Profile {
     isUniversal: !!r.is_universal,
     limits: JSON.parse(r.limits),
     isolated: !!r.isolated,
+    nodeLabels: JSON.parse(r.node_labels),
   };
 }
 
@@ -95,6 +100,8 @@ function toTarget(r: Row): Target {
     acceptUnlabelled: !!r.accept_unlabelled,
     priorityBranches: JSON.parse(r.priority_branches),
     dailyMinutes: r.daily_minutes,
+    preferNodes: JSON.parse(r.node_affinity).prefer,
+    avoidNodes: JSON.parse(r.node_affinity).avoid,
   };
 }
 
@@ -114,8 +121,8 @@ function toJob(r: Row): JobRecord {
   };
 }
 
-export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits" | "isolated"> & { limits?: ResourceLimits; isolated?: boolean };
-export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches" | "dailyMinutes"> & Partial<Pick<Target, "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches" | "dailyMinutes">>;
+export type ProfileInput = Omit<Profile, "id" | "isUniversal" | "limits" | "isolated" | "nodeLabels"> & { limits?: ResourceLimits; isolated?: boolean; nodeLabels?: string[] };
+export type TargetInput = Omit<Target, "id" | "disabledReason" | "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches" | "dailyMinutes" | "preferNodes" | "avoidNodes"> & Partial<Pick<Target, "forkPolicy" | "forkProfileId" | "labelAliases" | "acceptUnlabelled" | "priorityBranches" | "dailyMinutes" | "preferNodes" | "avoidNodes">>;
 
 export interface Outcome {
   repo: string;
@@ -426,18 +433,18 @@ export class Store {
   createProfile(p: ProfileInput): Profile {
     const r = this.db
       .query(
-        "INSERT INTO profiles (name, image, entrypoint, extra_flags, labels, auto_commit_cache, min_standby, max_job_minutes, limits, isolated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO profiles (name, image, entrypoint, extra_flags, labels, auto_commit_cache, min_standby, max_job_minutes, limits, isolated, node_labels) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0) as Row;
+      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0, JSON.stringify(p.nodeLabels ?? [])) as Row;
     return toProfile(r);
   }
 
   updateProfile(id: number, p: ProfileInput): Profile | null {
     const r = this.db
       .query(
-        "UPDATE profiles SET name = ?, image = ?, entrypoint = ?, extra_flags = ?, labels = ?, auto_commit_cache = ?, min_standby = ?, max_job_minutes = ?, limits = ?, isolated = ? WHERE id = ? RETURNING *",
+        "UPDATE profiles SET name = ?, image = ?, entrypoint = ?, extra_flags = ?, labels = ?, auto_commit_cache = ?, min_standby = ?, max_job_minutes = ?, limits = ?, isolated = ?, node_labels = ? WHERE id = ? RETURNING *",
       )
-      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0, id) as Row | null;
+      .get(p.name, p.image, p.entrypoint, p.extraFlags, JSON.stringify(p.labels), p.autoCommitCache ? 1 : 0, p.minStandby, p.maxJobMinutes, JSON.stringify(p.limits ?? {}), p.isolated ? 1 : 0, JSON.stringify(p.nodeLabels ?? []), id) as Row | null;
     return r ? toProfile(r) : null;
   }
 
@@ -527,18 +534,18 @@ export class Store {
   createTarget(t: TargetInput): Target {
     const r = this.db
       .query(
-        "INSERT INTO targets (kind, name, profile_id, credential_id, max_concurrency, min_warm, enabled, fork_policy, fork_profile_id, label_aliases, accept_unlabelled, priority_branches, daily_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO targets (kind, name, profile_id, credential_id, max_concurrency, min_warm, enabled, fork_policy, fork_profile_id, label_aliases, accept_unlabelled, priority_branches, daily_minutes, node_affinity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0, JSON.stringify(t.priorityBranches ?? DEFAULT_PRIORITY_BRANCHES), t.dailyMinutes ?? 0) as Row;
+      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0, JSON.stringify(t.priorityBranches ?? DEFAULT_PRIORITY_BRANCHES), t.dailyMinutes ?? 0, affinity(t)) as Row;
     return toTarget(r);
   }
 
   updateTarget(id: number, t: TargetInput): Target | null {
     const r = this.db
       .query(
-        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ?, disabled_reason = NULL, fork_policy = ?, fork_profile_id = ?, label_aliases = ?, accept_unlabelled = ?, priority_branches = ?, daily_minutes = ? WHERE id = ? RETURNING *",
+        "UPDATE targets SET kind = ?, name = ?, profile_id = ?, credential_id = ?, max_concurrency = ?, min_warm = ?, enabled = ?, disabled_reason = NULL, fork_policy = ?, fork_profile_id = ?, label_aliases = ?, accept_unlabelled = ?, priority_branches = ?, daily_minutes = ?, node_affinity = ? WHERE id = ? RETURNING *",
       )
-      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0, JSON.stringify(t.priorityBranches ?? DEFAULT_PRIORITY_BRANCHES), t.dailyMinutes ?? 0, id) as Row | null;
+      .get(t.kind, t.name, t.profileId, t.credentialId, t.maxConcurrency, t.minWarm, t.enabled ? 1 : 0, t.forkPolicy ?? "block", t.forkProfileId ?? null, JSON.stringify(t.labelAliases ?? []), t.acceptUnlabelled ? 1 : 0, JSON.stringify(t.priorityBranches ?? DEFAULT_PRIORITY_BRANCHES), t.dailyMinutes ?? 0, affinity(t), id) as Row | null;
     return r ? toTarget(r) : null;
   }
 

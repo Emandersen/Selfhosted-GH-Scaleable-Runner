@@ -109,6 +109,7 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
       </span>
     </div>
     ${s.maintenance ? `<div class="warn" data-maintenance>maintenance window ${s.maintenance.phase === "active" ? "in progress" : "starting soon"}: ${new Date(s.maintenance.start).toISOString().slice(0, 16).replace("T", " ")} – ${new Date(s.maintenance.end).toISOString().slice(11, 16)} UTC${s.maintenance.autoDrained ? " · drained automatically, resumes after" : s.draining ? "" : " · resumed by hand"}</div>` : ""}
+    ${s.waiting?.length ? `<div class="warn" data-waiting>${(s.waiting as Json[]).map((w) => `waiting: ${h(w.target)} job ${w.jobId} · ${h(w.reason)}`).join("<br>")}</div>` : ""}
     ${s.watcher.lastError ? `<div class="err">watcher: ${h(s.watcher.lastError)}</div>` : ""}
     ${s.lastError ? `<div class="err">${h(s.lastError)}</div>` : ""}
     <div class="split">
@@ -119,6 +120,14 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
       <section><h2>log${filter ? ` · ${h(filter)}` : ""}</h2><div data-logs class="logs">${renderLogLines(logs, filter)}</div></section>
     </div>
     ${s.versions ? `<p class="note" data-versions>ghaar ${h(s.versions.ghaar)} · runner ${h(s.versions.runner ?? "?")} · schema ${s.versions.schema}</p>` : ""}`;
+}
+
+/** A list field that may come back from a form as a string. */
+const csv = (v: unknown): string => (Array.isArray(v) ? v.join(", ") : String(v ?? ""));
+
+/** "used/max" with a small meter (#16). */
+export function capBar(used: number, max: number): string {
+  return `<span class="meter mini"><i class="a" style="width:${Math.min(100, (used / Math.max(1, max)) * 100)}%"></i></span> ${used}/${max}`;
 }
 
 /** Compact summary of a profile's resource limits. */
@@ -134,6 +143,7 @@ export function renderProfiles(profiles: Json[], editing: Json | null): string {
     ${field("name", `<input name="name" required value="${h(p.name ?? "")}" ${p.isUniversal ? "readonly" : ""}>`)}
     ${field("docker image", `<input name="image" value="${h(p.image ?? "")}" placeholder="catthehacker/ubuntu:full-latest">`, "blank = default image")}
     ${field("extra labels", `<input name="labels" value="${h((p.labels ?? []).join(", "))}" placeholder="gpu, php">`, "appended to self-hosted-autoscale")}
+    ${field("required node labels", `<input name="nodeLabels" value="${h((p.nodeLabels ?? []).join(", "))}" placeholder="gpu">`, "runners only start on nodes carrying all of these")}
     ${field("RUNNER_ENTRYPOINT", `<input name="entrypoint" value="${h(p.entrypoint ?? "")}">`, "runs before the runner starts")}
     ${field("extra docker flags", `<input name="extraFlags" value="${h(p.extraFlags ?? "")}" placeholder="--memory 8g -v /srv/x:/x">`)}
     ${field("MIN_STANDBY_RUNNERS", `<input name="minStandby" type="number" min="0" value="${p.minStandby ?? 0}">`)}
@@ -149,7 +159,7 @@ export function renderProfiles(profiles: Json[], editing: Json | null): string {
   </form>`;
   const rows = profiles
     .map(
-      (x) => `<tr><td class="hi">${h(x.name)}${x.isUniversal ? ' <span class="tag">default</span>' : ""}${x.isolated ? ' <span class="tag">isolated</span>' : ""}</td>
+      (x) => `<tr><td class="hi">${h(x.name)}${x.isUniversal ? ' <span class="tag">default</span>' : ""}${x.isolated ? ' <span class="tag">isolated</span>' : ""}${x.nodeLabels?.length ? ` <span class="tag" title="required node labels">on ${h(x.nodeLabels.join(" + "))}</span>` : ""}</td>
       <td>${x.image ? h(x.image) : '<span class="dim">(default)</span>'}</td><td>${h(["self-hosted-autoscale", ...x.labels].join(", "))}</td>
       <td class="r">${x.minStandby}</td><td class="r">${x.maxJobMinutes}m</td><td>${limitsText(x.limits)}</td><td>${x.autoCommitCache ? "on" : '<span class="dim">off</span>'}</td>
       <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="profile-edit" data-id="${x.id}" class="btn">edit</button>${x.isUniversal ? "" : `<button data-action="profile-delete" data-id="${x.id}" class="btn bad">delete</button>`}</span></td></tr>`,
@@ -272,6 +282,8 @@ export function renderVerify(name: string, v: Json | null): string {
     ${field("max concurrency", `<input name="maxConcurrency" type="number" min="1" value="${t.maxConcurrency ?? 2}">`, "bounded by GLOBAL_MAX_RUNNERS")}
     ${field("MIN_WARM_RUNNERS", `<input name="minWarm" type="number" min="0" value="${t.minWarm ?? 0}">`)}
     ${field("daily runner-minutes", `<input name="dailyMinutes" type="number" min="0" value="${t.dailyMinutes ?? 0}">`, "0 = unlimited; over quota, jobs wait until the next UTC day")}
+    ${field("prefer nodes", `<input name="preferNodes" value="${h(csv(t.preferNodes))}" placeholder="gpu-box">`, "node names (local = this controller) used first while they have room")}
+    ${field("avoid nodes", `<input name="avoidNodes" value="${h(csv(t.avoidNodes))}" placeholder="local">`, "node names this target's runners never use")}
     ${field("also advertise labels", `<input name="labelAliases" value="${h(Array.isArray(t.labelAliases) ? t.labelAliases.join(", ") : (t.labelAliases ?? ""))}" placeholder="gpu, ubuntu-latest">`, "added to this target's runners; hosted-style labels like ubuntu-latest compete with GitHub-hosted runners")}
     ${field("priority branches", `<input name="priorityBranches" value="${h(Array.isArray(t.priorityBranches) ? t.priorityBranches.join(", ") : (t.priorityBranches ?? "main, master, release/*"))}" placeholder="main, release/*">`, "when runners are scarce, non-PR jobs on these branches go first; * matches anything")}
     <label class="check"><input type="checkbox" name="acceptUnlabelled" ${t.acceptUnlabelled ? "checked" : ""}> also run jobs without self-hosted-autoscale (e.g. runs-on: [self-hosted, linux])</label>
@@ -387,7 +399,7 @@ export function renderNodes(data: Json, editing: Json | null, join: Json | null,
   const inv = (n: Json) => (n.inventory ? `${h(n.inventory.arch)} · ${n.inventory.cpus} CPU · ${formatBytes(n.inventory.memBytes)} · ${formatBytes(n.inventory.diskFreeBytes)} free` : DASH);
   const rows = (data.nodes as Json[])
     .map(
-      (n) => `<tr><td class="hi">${h(n.name)}</td><td>${status(n)}</td><td>${inv(n)}</td><td class="r">${n.runners}/${n.maxRunners}</td>
+      (n) => `<tr><td class="hi">${h(n.name)}</td><td>${status(n)}</td><td>${inv(n)}</td><td class="r" data-node-capacity="${h(n.name)}">${capBar(n.runners, n.maxRunners)}</td>
       <td>${n.labels.map((l: string) => `<span class="tag">${h(l)}</span>`).join(" ") || DASH}</td><td class="dim">${n.version ? h(n.version) : DASH} · ${ago(n.lastSeenAt, now)}</td>
       <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="node-edit" data-id="${n.id}" class="btn">edit</button><button data-action="node-rejoin" data-id="${n.id}" class="btn">new join token</button><button data-action="node-delete" data-id="${n.id}" class="btn bad">remove</button></span></td></tr>`,
     )
@@ -407,7 +419,7 @@ export function renderNodes(data: Json, editing: Json | null, join: Json | null,
       <button data-action="node-cancel" class="btn">done</button></div>`
     : "";
   return `<h2>this controller</h2>
-    <p>${local.runners}/${local.max} runners · <span class="tag">${local.labels.map(h).join("</span> <span class=\"tag\">")}</span> <span class="dim">· capacity is GLOBAL_MAX_RUNNERS; standby runners live here</span></p>
+    <p>${capBar(local.runners, local.max)} runners · <span class="tag">${local.labels.map(h).join("</span> <span class=\"tag\">")}</span> <span class="dim">· capacity is GLOBAL_MAX_RUNNERS; standby runners live here</span></p>
     <h2>remote nodes <span class="dim">· machines running <code>ghaar agent</code>; runners start there on demand</span></h2>
     ${joinBox}
     ${table(["node", "status", "machine", ">runners", "labels", "version · seen", ""], rows, "no remote nodes yet — add one below")}

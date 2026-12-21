@@ -116,7 +116,7 @@ describe("Store", () => {
   test("targets CRUD", () => {
     const s = testStore();
     const t = s.createTarget({ kind: "org", name: "acme", profileId: 1, credentialId: null, maxConcurrency: 2, minWarm: 1, enabled: false });
-    expect(t).toEqual({ id: t.id, kind: "org", name: "acme", profileId: 1, credentialId: null, maxConcurrency: 2, minWarm: 1, enabled: false, disabledReason: null, forkPolicy: "block", forkProfileId: null, labelAliases: [], acceptUnlabelled: false, priorityBranches: ["main", "master", "release/*"], dailyMinutes: 0 });
+    expect(t).toEqual({ id: t.id, kind: "org", name: "acme", profileId: 1, credentialId: null, maxConcurrency: 2, minWarm: 1, enabled: false, disabledReason: null, forkPolicy: "block", forkProfileId: null, labelAliases: [], acceptUnlabelled: false, priorityBranches: ["main", "master", "release/*"], dailyMinutes: 0, preferNodes: [], avoidNodes: [] });
     expect(s.getTarget(t.id)).toEqual(t);
     expect(s.getTarget(999)).toBeNull();
     expect(s.updateTarget(t.id, { ...t, enabled: true })!.enabled).toBe(true);
