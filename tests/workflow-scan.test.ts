@@ -132,6 +132,13 @@ describe("scanner (#63)", () => {
     const r = await c.s.scan(target);
     expect(r).toMatchObject({ findings: [], error: "GitHub 500 for /repos/o/r/contents/.github/workflows/ci.yml" });
     expect((await setup({}, { token: null }).s.scan(target)).error).toBe("no credential");
+    // an App without Contents: read gets an actionable message
+    const noPerm = setup({});
+    (noPerm.s as any).d.get = async (_t: string, p: string) => {
+      if (p.includes("/contents/")) throw new Error(`GitHub 403 for ${p}: {"message":"Resource not accessible by integration"}`);
+      return { private: true };
+    };
+    expect((await noPerm.s.scan(target)).error).toContain("needs the repository permission Contents: read");
     // a repo without workflows is simply clean
     expect((await setup({}, { noDir: true }).s.scan(target))).toMatchObject({ findings: [], error: null });
   });

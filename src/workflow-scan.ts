@@ -153,7 +153,9 @@ export class WorkflowScanner<T extends ScanTarget = ScanTarget> {
         }
       }
     } catch (e) {
-      error = (e as Error).message;
+      const msg = (e as Error).message;
+      // GitHub Apps created before #63 lack this permission: say how to fix it instead of a bare 403
+      error = /Resource not accessible by integration/.test(msg) && /\/contents\//.test(msg) ? "the GitHub App needs the repository permission Contents: read to scan workflows (App settings → Permissions & events), then accept the update on the installation" : msg;
     }
     const result: ScanResult = { at: this.now(), repos: repos.length, findings, error };
     const key = (x: ScanResult["findings"][number]) => `${x.repo}|${x.file}|${x.rule}|${x.message}`;
