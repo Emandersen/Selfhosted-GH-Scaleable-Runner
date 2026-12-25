@@ -172,10 +172,16 @@ describe("egress audit attribution (#61)", () => {
     line("172.17.0.1", "pypi.org", "172.17.0.5"); // a sibling of runner a
     line("172.17.0.1", "stranger.example", "172.17.0.99"); // unknown sibling
     line("10.0.0.1", "nobody.example");
+    line("127.53.0.2", "registry.npmjs.org"); // a repeat within the same poll: counted, not "new" twice
     appendFileSync(join(dir, "log.jsonl"), "not json\n");
     appendFileSync(join(dir, "log.jsonl"), '{"local":"127.53.0.2","src":"x","na'); // half-written
+    const batches: number[] = [];
+    const orig = log.recordMany.bind(log);
+    log.recordMany = (e) => (batches.push(e.length), orig(e));
     await a.poll();
+    expect(batches).toEqual([3]); // the whole poll is one transaction (one statement each froze the UI)
     expect(log.domains("o/r").map((d) => d.domain).sort()).toEqual(["pypi.org", "registry.npmjs.org"]);
+    expect(log.domains("o/r").find((d) => d.domain === "registry.npmjs.org")!.count).toBe(2);
     expect(news).toEqual(["o/r/build: registry.npmjs.org", "o/r/build: pypi.org"]);
     await a.poll(); // nothing new (half line waits)
     appendFileSync(join(dir, "log.jsonl"), 'me":"late.example"}\n');
