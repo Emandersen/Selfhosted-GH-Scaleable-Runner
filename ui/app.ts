@@ -49,9 +49,9 @@ export function ago(ts: number | null, now: number): string {
   return `${formatDuration(Math.max(0, Math.round((now - ts) / 1000)))} ago`;
 }
 
-export function renderLogLines(lines: LogEntry[], filter: string | null): string {
-  const visible = hideBanner(lines).filter((l) => !filter || l.runner === filter);
-  if (!visible.length) return `<div class="dim">no log output yet</div>`;
+export function renderLogLines(lines: LogEntry[], filter: string | null, seen = new Set<string>()): string {
+  const visible = hideBanner(lines, seen).filter((l) => !filter || l.runner === filter);
+  if (!visible.length) return `<div class="dim" data-empty>no log output yet</div>`;
   return visible
     .map((l) => `<div class="log-${classifyLine(l.line)}"><span class="ts">${new Date(l.ts).toLocaleTimeString()} ${h(l.runner)}</span> ${h(l.line)}</div>`)
     .join("");
@@ -674,6 +674,8 @@ export class App {
   /** Busy jobs stream hundreds of lines a second: batch them and redraw the log at most every 250ms. */
   private logFlush: ReturnType<typeof setInterval> | null = null;
   private logsDirty = false;
+  /** What the log panel in the DOM shows: lets render() keep it (and its scroll position) and flushes append. */
+  private logView: { filter: string | null; lastSeq: number; seen: Set<string> } | null = null;
   private data: Json = {};
 
   constructor(
@@ -790,11 +792,22 @@ export class App {
     this.renderLogs();
   }
 
+  /** Appends lines that arrived since the last draw, instead of rebuilding up to 3000 of them. */
   renderLogs(): void {
     const el = this.root.querySelector<HTMLElement>("[data-logs]");
-    if (!el) return;
+    const view = this.logView;
+    if (!el || !view) return;
+    let i = this.logs.length;
+    while (i > 0 && this.logs[i - 1]!.seq > view.lastSeq) i--;
+    const fresh = this.logs.slice(i);
+    if (!fresh.length) return;
+    view.lastSeq = fresh.at(-1)!.seq;
+    const html = renderLogLines(fresh, view.filter, view.seen);
+    if (html.includes("data-empty")) return;
     const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
-    el.innerHTML = renderLogLines(this.logs, this.filter);
+    el.querySelector("[data-empty]")?.remove();
+    el.insertAdjacentHTML("beforeend", html);
+    while (el.childElementCount > 3000) el.firstElementChild!.remove();
     if (stick) el.scrollTop = el.scrollHeight;
   }
 
@@ -867,9 +880,11 @@ export class App {
   render(): void {
     if (!this.authed) return;
     const now = Date.now();
+    const oldLogs = this.root.querySelector<HTMLElement>("[data-logs]");
+    const keepLogs = this.tab === "dashboard" && !!oldLogs && this.logView?.filter === this.filter;
     const views: Record<Tab, () => string> = {
       setup: () => renderSetup(this.data.setup ?? null, this.data.app ?? null, this.data.targets ?? [], this.data.profiles ?? [], this.data.picker ?? null, this.verify),
-      dashboard: () => (this.status ? renderDashboard(this.status, this.logs, this.filter, now) + renderDebug(this.status.debug ?? [], this.term, now) : ""),
+      dashboard: () => (this.status ? renderDashboard(this.status, [], this.filter, now) + renderDebug(this.status.debug ?? [], this.term, now) : ""),
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
       nodes: () => (this.data.nodes ? renderNodes(this.data.nodes, this.editingNode, this.joinInfo, now) : ""),
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify, this.status?.watcher?.rateLimits ?? []) + renderScanFor(this.data.targets ?? [], this.scanOpen),
@@ -881,6 +896,15 @@ export class App {
     // Avoid clobbering a form the operator is typing into during status polls.
     if (active && active.form && this.root.contains(active)) return;
     this.root.innerHTML = renderShell(this.tab, views[this.tab](), this.flash, this.metaHtml(), setupIncomplete(this.data.setup ?? null));
+    const el = this.root.querySelector<HTMLElement>("[data-logs]");
+    if (!el) this.logView = null;
+    else if (keepLogs) el.replaceWith(oldLogs!); // same element: content and scroll position survive the 2s refresh
+    else {
+      const seen = new Set<string>();
+      el.innerHTML = renderLogLines(this.logs, this.filter, seen);
+      this.logView = { filter: this.filter, lastSeq: this.logs.at(-1)?.seq ?? -1, seen };
+      el.scrollTop = el.scrollHeight;
+    }
   }
 
   async run(fn: () => Promise<unknown>, success: string): Promise<void> {

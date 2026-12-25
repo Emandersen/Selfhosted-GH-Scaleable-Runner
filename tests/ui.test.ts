@@ -575,6 +575,49 @@ describe("App", () => {
     H.app.renderLogs();
   });
 
+  test("log panel survives the 2s refresh (scroll position kept), appends only new lines, trims to 3000", async () => {
+    H.authed();
+    await H.app.boot();
+    const es = H.es[0];
+    const send = (seq: number, runner = "r", line = `[ghaar] l${seq}`) => es.onmessage({ data: JSON.stringify({ seq, ts: NOW, runner, line }) });
+    send(1);
+    H.intervals[1]!();
+    const el = H.q("[data-logs]") as any;
+    expect(el.textContent).toContain("l1");
+    expect(el.querySelector("[data-empty]")).toBeNull();
+    el.scrollTop = 7; // operator scrolled up to read
+    el.dataset.marker = "same";
+    H.intervals[0]!(); // status poll re-renders the dashboard
+    await settle();
+    const again = H.q("[data-logs]") as any;
+    expect(again.dataset.marker).toBe("same");
+    expect(again.scrollTop).toBe(7);
+    // only new lines are drawn; a runner's pre-listening banner stays hidden
+    again.firstElementChild.dataset.old = "1";
+    send(2);
+    send(3, "ghaar-b", "Self-hosted runner banner");
+    H.intervals[1]!();
+    expect(again.querySelector("[data-old]")).not.toBeNull();
+    expect(again.textContent).toContain("l2");
+    expect(again.textContent).not.toContain("banner");
+    send(4, "ghaar-b", "still banner");
+    H.intervals[1]!(); // nothing visible to add
+    expect(again.childElementCount).toBe(2);
+    // never more than 3000 lines in the DOM
+    for (let i = 5; i < 3010; i++) send(i);
+    H.intervals[1]!();
+    expect(again.childElementCount).toBe(3000);
+    expect(again.lastElementChild.textContent).toContain("l3009");
+    // same filter ("all runners" again): kept; a different runner filter rebuilds the panel from scratch
+    await H.click('[data-action="filter"][data-runner=""]');
+    expect((H.q("[data-logs]") as any).dataset.marker).toBe("same");
+    (H.app as any).filter = "ghaar-b";
+    H.app.render();
+    const rebuilt = H.q("[data-logs]") as any;
+    expect(rebuilt.dataset.marker).toBeUndefined();
+    expect(rebuilt.textContent).toContain("no log output yet");
+  });
+
   test("render skips when a form input is focused", async () => {
     H.authed();
     await H.app.boot();
