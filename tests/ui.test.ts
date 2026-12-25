@@ -535,10 +535,16 @@ describe("App", () => {
     expect(H.es[0].url).toBe("/api/logs/stream");
     const es = H.es[0];
     es.onmessage({ data: JSON.stringify({ seq: 1, ts: NOW, runner: "ghaar-a", line: "[ghaar] hello" }) });
+    expect(H.q("[data-logs]").textContent).not.toContain("hello"); // batched, not drawn per line
+    H.intervals[1]!();
     expect(H.q("[data-logs]").textContent).toContain("hello");
+    H.q("[data-logs]").innerHTML = "";
+    H.intervals[1]!(); // nothing new: no redraw
+    expect(H.q("[data-logs]").textContent).toBe("");
     H.app.logs.length = 0;
     for (let i = 0; i < 3000; i++) H.app.logs.push({ seq: i, ts: NOW, runner: "r", line: "[ghaar] x" });
     es.onmessage({ data: JSON.stringify({ seq: 9, ts: NOW, runner: "r", line: "[ghaar] y" }) });
+    H.intervals[1]!();
     expect(H.app.logs.length).toBe(3000);
     expect(H.app.logs.at(-1)!.line).toBe("[ghaar] y");
     // non-stick: pretend scrolled up
@@ -601,7 +607,7 @@ describe("App", () => {
     H.on("GET /api/auth/state", { authenticated: false, setupRequired: false }).on("GET /api/jobs?limit=200", () => ({ status: 401, body: { error: "unauthorized" } }));
     await H.click('[data-tab="jobs"]');
     expect(H.es[0].closed).toBe(true);
-    expect(H.cleared).toBe(1);
+    expect(H.cleared).toBe(2); // status poll + log flush
     expect(H.q('[data-form="login"]')).toBeTruthy();
   });
 

@@ -671,6 +671,9 @@ export class App {
   verify: { targetId: number; since: number; data: Json | null } | null = null;
   private es: EventSource | null = null;
   private poll: ReturnType<typeof setInterval> | null = null;
+  /** Busy jobs stream hundreds of lines a second: batch them and redraw the log at most every 250ms. */
+  private logFlush: ReturnType<typeof setInterval> | null = null;
+  private logsDirty = false;
   private data: Json = {};
 
   constructor(
@@ -716,6 +719,7 @@ export class App {
     }
     this.connectLogs();
     this.poll = this.d.setInterval(() => void this.refreshStatus(), 2000);
+    this.logFlush = this.d.setInterval(() => this.flushLogs(), 250);
     await this.show(this.tab);
     if (fromHash?.pick) await this.openPicker();
   }
@@ -737,6 +741,8 @@ export class App {
     this.es = null;
     if (this.poll) this.d.clearInterval(this.poll);
     this.poll = null;
+    if (this.logFlush) this.d.clearInterval(this.logFlush);
+    this.logFlush = null;
   }
 
   openTerm(id: string): void {
@@ -773,9 +779,15 @@ export class App {
     this.es = new this.d.EventSource("/api/logs/stream");
     this.es.onmessage = (ev) => {
       this.logs.push(JSON.parse(ev.data));
-      if (this.logs.length > 3000) this.logs.shift();
-      this.renderLogs();
+      this.logsDirty = true;
     };
+  }
+
+  flushLogs(): void {
+    if (!this.logsDirty) return;
+    this.logsDirty = false;
+    if (this.logs.length > 3000) this.logs.splice(0, this.logs.length - 3000);
+    this.renderLogs();
   }
 
   renderLogs(): void {
