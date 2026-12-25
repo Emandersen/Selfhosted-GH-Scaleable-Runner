@@ -1,5 +1,4 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import type { StreamHandle } from "./exec.ts";
 import type { Profile, Target } from "./types.ts";
 
 /**
@@ -9,6 +8,9 @@ import type { Profile, Target } from "./types.ts";
  * minutes in setup-php on every job. Only these actions are ever executed, pinned to the ref the workflow uses,
  * without secrets; inputs that use expressions are left out.
  */
+/** Image label holding the hash of the setup steps a cache image was pre-warmed with. */
+export const PREWARM_LABEL = "ghaar.prewarm";
+
 export const RUNNABLE = new Set(["shivammathur/setup-php", "actions/setup-node", "actions/setup-python", "actions/setup-go", "actions/setup-java"]);
 
 export interface SetupStep {
@@ -87,8 +89,6 @@ export function warmScript(steps: SetupStep[]): string {
     );
   });
   lines.push(
-    // Tool-cache installs (setup-node etc.) go to the shared cache the same way a finished job's do.
-    '[ -f /hooks/cleanup-tmp.sh ] && GHAAR_CLEANUP_DIR="$W" bash /hooks/cleanup-tmp.sh >/dev/null',
     'rm -rf "$W"',
     'echo "[ghaar] prewarm: $ok ok, $failed failed"',
     '[ "$ok" -gt 0 ]',
@@ -106,14 +106,10 @@ export interface PrewarmState {
 export interface PrewarmDeps {
   /** Workflow + composite action YAML of a target's repos. */
   files: (target: Target) => Promise<string[]>;
-  docker: {
-    run(args: string[]): Promise<string>;
-    wait(name: string): Promise<number>;
-    rm(names: string[]): Promise<void>;
-    logs(name: string, onLine: (line: string) => void): StreamHandle;
-  };
-  /** Commits the container as the cache image (replacing it), with labels. */
-  commit: (name: string, ref: string, labels: Record<string, string>) => Promise<boolean>;
+  /** docker build of a generated Dockerfile (BuildKit: layer diffs come from the snapshotter, unlike docker commit). */
+  build: (o: { dockerfile: string; files: Record<string, string>; tag: string; log: (line: string) => void }) => Promise<number>;
+  /** Credential check, then tag the candidate as the cache image (replacing it); the candidate tag is dropped. */
+  promote: (candidate: string, ref: string, baseImage: string) => Promise<boolean>;
   cacheValid: (ref: string) => Promise<boolean>;
   /** The step hash the current cache image was pre-warmed with (null: none, or committed by an ordinary job). */
   cacheLabel: (ref: string) => Promise<string | null>;
@@ -121,7 +117,6 @@ export interface PrewarmDeps {
   targets: () => Target[];
   cacheRef: (p: Profile) => string;
   defaultImage: string;
-  hostDataDir: string;
   log: (runner: string, line: string) => void;
   /** Keeps learned workflow files across restarts. */
   persist?: { load(): Record<string, string[]>; save(data: Record<string, string[]>): void };
@@ -201,27 +196,22 @@ export class Prewarmer {
     if (!force && fresh && (await this.d.cacheLabel(ref)) === hash) return this.set(p.id, "ready", "cache image is fresh", steps.length);
     this.set(p.id, "warming", `running ${steps.map((s) => s.action).join(", ")}`, steps.length);
     const name = `ghaar-prewarm-${p.id}`;
-    await this.d.docker.rm([name]);
-    let logs: StreamHandle | null = null;
+    const image = p.image || this.d.defaultImage;
+    const candidate = `${ref.replace(/:[^:/]*$/, "")}:candidate-prewarm`;
+    // The script is bind-mounted, not copied: nothing but what the setup steps install lands in the image.
+    const dockerfile = [
+      `FROM ${image}`,
+      "USER root",
+      `RUN --mount=type=bind,source=warm.sh,target=/ghaar-warm.sh --mount=type=tmpfs,target=/opt/hostedtoolcache bash /ghaar-warm.sh`,
+      `LABEL ${PREWARM_LABEL}=${hash}`,
+    ].join("\n");
     try {
-      await this.d.docker.run([
-        "-d", "--name", name, "--user", "0:0", "--network", "host", "--label", "ghaar.kind=prewarm",
-        "--tmpfs", "/opt/hostedtoolcache",
-        "-v", `${this.d.hostDataDir}/.cache/toolcache:/opt/hostedtoolcache-shared`,
-        "-v", `${this.d.hostDataDir}/hooks/cleanup-tmp.sh:/hooks/cleanup-tmp.sh:ro`,
-        "-e", "GHAAR_SHARED_TOOLCACHE=/opt/hostedtoolcache-shared",
-        "--entrypoint", "bash", p.image || this.d.defaultImage, "-c", warmScript(steps),
-      ]);
-      logs = this.d.docker.logs(name, (line) => this.d.log(name, line));
-      const code = await this.d.docker.wait(name);
-      if (code !== 0) return this.set(p.id, "failed", `warm-up exited ${code}; see the ${name} log lines`, steps.length);
-      const saved = await this.d.commit(name, ref, { "ghaar.prewarm": hash });
-      this.set(p.id, "ready", saved ? `cache image ${ref} built` : "another commit of this image was in progress", steps.length);
+      const code = await this.d.build({ dockerfile, files: { "warm.sh": warmScript(steps) }, tag: candidate, log: (line) => this.d.log(name, line) });
+      if (code !== 0) return this.set(p.id, "failed", `warm-up build exited ${code}; see the ${name} log lines`, steps.length);
+      await this.d.promote(candidate, ref, image);
+      this.set(p.id, "ready", `cache image ${ref} built`, steps.length);
     } catch (e) {
       this.set(p.id, "failed", (e as Error).message, steps.length);
-    } finally {
-      logs?.kill();
-      await this.d.docker.rm([name]);
     }
   }
 }

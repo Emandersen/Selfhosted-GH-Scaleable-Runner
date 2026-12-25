@@ -72,6 +72,11 @@ export class Docker {
     await this.ok(["commit", ...Object.entries(labels).flatMap(([k, v]) => ["--change", `LABEL ${k}=${v}`]), name, ref]);
   }
 
+  /** `docker build` of a context dir; output lines go to onLine. Resolves with the exit code. */
+  build(dir: string, tag: string, onLine: (line: string) => void): Promise<number> {
+    return this.exec.stream([this.bin, "build", "--progress=plain", "-t", tag, dir], onLine).done;
+  }
+
   async tag(src: string, ref: string): Promise<void> {
     await this.ok(["tag", src, ref]);
   }

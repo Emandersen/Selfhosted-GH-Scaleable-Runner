@@ -18,6 +18,7 @@ import type { EgressAudit, Owner } from "./egress.ts";
 import { CACHE_HOST } from "./cache-server.ts";
 import type { LogBus } from "./logs.ts";
 import { AUTOSCALE_LABEL, type JobCleanup, type JobStatus, type Profile, type ResourceLimits, type Target } from "./types.ts";
+import { PREWARM_LABEL } from "./prewarm.ts";
 
 export interface OrchestratorDeps {
   cfg: Config;
@@ -91,8 +92,6 @@ export interface RunnerState {
 const LOG_TAIL = 500;
 /** Runners of one profile dying before their first job, in a row, before spawning for it pauses. */
 const BOOT_FAILURE_LIMIT = 3;
-/** Image label holding the hash of the setup steps a cache image was pre-warmed with (#79). */
-export const PREWARM_LABEL = "ghaar.prewarm";
 /** × rerunDelayMs: GitHub can take 10+ minutes to fail a job whose runner vanished (seen live, #70). */
 const RERUN_POLLS = 60;
 /** A "why waiting" entry older than this is stale (the job was taken elsewhere or cancelled). */
@@ -450,9 +449,14 @@ export class Orchestrator {
     return `ghaar-cache/${slug(profile.name)}:latest`;
   }
 
-  /** Commits a pre-warm container as the profile cache image, replacing whatever is there (#79). */
-  commitCacheImage(name: string, ref: string, labels: Record<string, string>): Promise<boolean> {
-    return this.local.commitCache(name, ref, this.d.store.getSettings().cacheTtlDays, labels, true);
+  /** Builds a pre-warm image on the controller (#79). */
+  buildCacheImage(o: { dockerfile: string; files: Record<string, string>; tag: string; log: (line: string) => void }): Promise<number> {
+    return this.local.buildImage(o);
+  }
+
+  /** Promotes a pre-warm candidate to the profile cache image after the credential check (#79). */
+  promoteCacheImage(candidate: string, ref: string, baseImage: string): Promise<boolean> {
+    return this.local.promoteCache(candidate, ref, baseImage);
   }
 
   /** The setup-step hash a cache image was pre-warmed with, if any (#79). */

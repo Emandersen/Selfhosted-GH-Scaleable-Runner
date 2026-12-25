@@ -117,29 +117,23 @@ function fakes(over: Partial<PrewarmDeps> = {}) {
   const calls: string[][] = [];
   const logs: string[] = [];
   let exit = 0;
-  let killed = 0;
   const profiles = new Map<number, Profile>([[1, profile()]]);
   const d: PrewarmDeps = {
     files: async () => [wf],
-    docker: {
-      run: async (a) => (calls.push(["run", ...a]), "id"),
-      wait: async () => exit,
-      rm: async (n) => void calls.push(["rm", ...n]),
-      logs: (name, on) => (on("[ghaar] prewarm: 1 ok, 0 failed"), { done: Promise.resolve(0), kill: () => void killed++ }),
-    },
-    commit: async (n, r, l) => (calls.push(["commit", n, r, JSON.stringify(l)]), true),
+    // "run" = the docker build, "commit" = promoting the candidate
+    build: async (o) => (calls.push(["run", o.tag, o.dockerfile, o.files["warm.sh"]!]), o.log("[ghaar] prewarm: 1 ok, 0 failed"), exit),
+    promote: async (c, r, b) => (calls.push(["commit", c, r, b]), true),
     cacheValid: async () => false,
     cacheLabel: async () => null,
     profile: (id) => profiles.get(id) ?? null,
     targets: () => [target(), target({ id: 2, name: "o/off", enabled: false }), target({ id: 3, name: "o/other", profileId: 2 })],
     cacheRef: (p) => `ghaar-cache/${p.name}:latest`,
     defaultImage: "img:default",
-    hostDataDir: "/srv/data",
     log: (r, l) => void logs.push(`${r} ${l}`),
     now: () => 42,
     ...over,
   };
-  return { d, calls, logs, profiles, setExit: (c: number) => (exit = c), killed: () => killed };
+  return { d, calls, logs, profiles, setExit: (c: number) => (exit = c) };
 }
 
 describe("Prewarmer", () => {
@@ -147,18 +141,13 @@ describe("Prewarmer", () => {
     const f = fakes();
     const p = new Prewarmer(f.d);
     await p.warmAll([target(), target({ id: 2, name: "o/off", enabled: false })]);
-    const run = f.calls.find((c) => c[0] === "run")!;
-    expect(run).toContain("ghaar-prewarm-1");
-    expect(run).toContain("img:default");
-    expect(run.join(" ")).toContain("--tmpfs /opt/hostedtoolcache");
-    expect(run.join(" ")).toContain("/srv/data/.cache/toolcache:/opt/hostedtoolcache-shared");
-    expect(run.at(-1)).toContain("shivammathur/setup-php");
-    expect(f.calls.filter((c) => c[0] === "rm")).toHaveLength(2); // stale one first, then after
-    const commit = f.calls.find((c) => c[0] === "commit")!;
-    expect(commit.slice(0, 3)).toEqual(["commit", "ghaar-prewarm-1", "ghaar-cache/universal:latest"]);
-    expect(JSON.parse(commit[3]!)["ghaar.prewarm"]).toMatch(/^[0-9a-f]+$/);
+    const [, tag, dockerfile, script] = f.calls.find((c) => c[0] === "run")!;
+    expect(tag).toBe("ghaar-cache/universal:candidate-prewarm");
+    expect(dockerfile).toStartWith("FROM img:default\nUSER root\nRUN --mount=type=bind,source=warm.sh,target=/ghaar-warm.sh --mount=type=tmpfs,target=/opt/hostedtoolcache bash /ghaar-warm.sh\n");
+    expect(dockerfile).toMatch(/\nLABEL ghaar\.prewarm=[0-9a-f]+$/);
+    expect(script).toContain("shivammathur/setup-php");
+    expect(f.calls.find((c) => c[0] === "commit")).toEqual(["commit", "ghaar-cache/universal:candidate-prewarm", "ghaar-cache/universal:latest", "img:default"]);
     expect(f.logs).toEqual(["ghaar-prewarm-1 [ghaar] prewarm: 1 ok, 0 failed"]);
-    expect(f.killed()).toBe(1);
     expect(p.states.get(1)).toEqual({ state: "ready", at: 42, steps: 3, message: "cache image ghaar-cache/universal:latest built" });
   });
 
@@ -167,7 +156,7 @@ describe("Prewarmer", () => {
     const probe = fakes();
     const pp = new Prewarmer(probe.d);
     await pp.warm(1, [target()]);
-    const hash = JSON.parse(probe.calls.find((c) => c[0] === "commit")![3]!)["ghaar.prewarm"];
+    const hash = /LABEL ghaar\.prewarm=(\w+)/.exec(probe.calls.find((c) => c[0] === "run")![2]!)![1];
     const f = fakes({ cacheValid: async () => true, cacheLabel: async () => hash });
     const p = new Prewarmer(f.d);
     await p.warm(1, [target()]);
@@ -184,23 +173,17 @@ describe("Prewarmer", () => {
     await kp.warm(1, [target()]);
     expect(kp.states.get(1)).toMatchObject({ state: "ready", message: "cache image is fresh", steps: 0 });
 
-    const g = fakes({ commit: async () => false });
-    const q = new Prewarmer(g.d);
-    await q.warm(1, [target()], true);
-    expect(q.states.get(1)?.message).toBe("another commit of this image was in progress");
-
     const h = fakes();
     h.setExit(3);
     const r = new Prewarmer(h.d);
     await r.warm(1, [target()]);
-    expect(r.states.get(1)).toMatchObject({ state: "failed", message: "warm-up exited 3; see the ghaar-prewarm-1 log lines" });
+    expect(r.states.get(1)).toMatchObject({ state: "failed", message: "warm-up build exited 3; see the ghaar-prewarm-1 log lines" });
     expect(h.calls.some((c) => c[0] === "commit")).toBe(false);
 
-    const e = fakes();
-    e.d.docker.run = async () => { throw new Error("no such image"); };
+    const e = fakes({ promote: async () => { throw new Error("credential files /root/.npmrc"); } });
     const s = new Prewarmer(e.d);
     await s.warm(1, [target()]);
-    expect(s.states.get(1)).toMatchObject({ state: "failed", message: "no such image" });
+    expect(s.states.get(1)).toMatchObject({ state: "failed", message: "credential files /root/.npmrc" });
 
     const n = fakes({ files: async () => { throw new Error("403"); } });
     const t = new Prewarmer(n.d);
@@ -233,7 +216,8 @@ describe("Prewarmer", () => {
     release();
     await Promise.all([a, b]);
     expect(f.calls.filter((c) => c[0] === "run")).toHaveLength(1);
-    expect(f.calls.find((c) => c[0] === "run")).toContain("img:php");
+    expect(f.calls.find((c) => c[0] === "run")![2]).toStartWith("FROM img:php\n");
+    expect(f.calls.find((c) => c[0] === "commit")![3]).toBe("img:php");
   });
 
   test("workflow files learned from finished jobs: used when the API returns none; new ones trigger a warm, repeats don't", async () => {

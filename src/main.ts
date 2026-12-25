@@ -125,15 +125,14 @@ export async function startApp(opts: AppOptions) {
   const scanner = new WorkflowScanner({ get: gh.request.bind(gh), repos: gh.reposFor.bind(gh), token: tokens.get.bind(tokens), load: store.scanResult.bind(store), save: store.saveScan.bind(store), onNew: scanNotice.bind(null, { logs, alert, settings: store.getSettings.bind(store) }) });
   const prewarm = new Prewarmer({
     files: workflowFiles.bind(null, { get: gh.request.bind(gh), repos: gh.reposFor.bind(gh), token: tokens.get.bind(tokens) }),
-    docker,
-    commit: orch.commitCacheImage.bind(orch),
+    build: orch.buildCacheImage.bind(orch),
+    promote: orch.promoteCacheImage.bind(orch),
     cacheValid: orch.cacheValid.bind(orch),
     cacheLabel: orch.cacheLabel.bind(orch),
     profile: store.getProfile.bind(store),
     targets: store.listTargets.bind(store),
     cacheRef: orch.cacheRef.bind(orch),
     defaultImage: cfg.defaultImage,
-    hostDataDir: cfg.hostDataDir,
     log: logs.publish.bind(logs),
     persist: learnedFile(join(cfg.dataDir, "prewarm-workflows.json")),
   });

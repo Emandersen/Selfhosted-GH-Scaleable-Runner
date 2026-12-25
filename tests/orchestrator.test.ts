@@ -1062,26 +1062,35 @@ describe("Orchestrator", () => {
     chmodSync(join(dir2, "sub"), 0o700);
   });
 
-  test("commitCacheImage commits through the local host with the cache TTL (pre-warm, #79)", async () => {
+  test("pre-warm images: built from a temp context, promoted after the credential check; labels on commits (#79)", async () => {
     const c = setup();
-    c.exec.on((x) => (x[1] === "image" && x[2] === "inspect" ? { code: 1 } : undefined));
-    expect(await c.orch.commitCacheImage("ghaar-prewarm-1", "ghaar-cache/universal:latest", {})).toBe(true);
-    // replaces a fresh image (pre-warm decides freshness itself, by label)
+    const out: string[] = [];
+    const code = await c.orch.buildCacheImage({ dockerfile: "FROM x", files: { "warm.sh": "echo" }, tag: "ghaar-cache/universal:candidate-prewarm", log: (l) => out.push(l) });
+    expect(code).toBe(0);
+    const build = c.exec.find((x) => x[1] === "build")[0]!;
+    expect(build.slice(0, 5)).toEqual(["docker", "build", "--progress=plain", "-t", "ghaar-cache/universal:candidate-prewarm"]);
+    expect(existsSync(build[5]!)).toBe(false); // context dir removed afterwards
+    c.exec.log(build[5]!, "#1 done");
+    expect(out).toEqual(["#1 done"]);
+    expect(await c.orch.promoteCacheImage("ghaar-cache/universal:candidate-prewarm", "ghaar-cache/universal:latest", "img:base")).toBe(true);
+    expect(c.exec.find((x) => x[1] === "tag")[0]).toEqual(["docker", "tag", "ghaar-cache/universal:candidate-prewarm", "ghaar-cache/universal:latest"]);
+    expect(c.exec.find((x) => x[1] === "rmi").at(-1)).toEqual(["docker", "rmi", "-f", "ghaar-cache/universal:candidate-prewarm"]);
+    // labels (the pre-warm step hash) go onto job cache commits too
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" ? { code: 1 } : undefined));
+    await (c.orch as any).local.commitCache("ghaar-x", "ghaar-cache/universal:latest", 7, { "ghaar.prewarm": "abc" });
+    expect(c.exec.find((x) => x[1] === "commit").at(-1)).toEqual(["docker", "commit", "--change", "LABEL ghaar.prewarm=abc", "ghaar-x", "ghaar-cache/universal:candidate-ghaar-x"]);
+    // replace = true skips the freshness check
     c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" && x[4]?.startsWith("{{.Created") ? { stdout: new Date(c.clock.now).toISOString() } : undefined));
-    expect(await c.orch.commitCacheImage("ghaar-prewarm-1", "ghaar-cache/universal:latest", {})).toBe(true);
-    // label lookup: present, missing image, "<no value>"
+    expect(await (c.orch as any).local.commitCache("ghaar-x", "ghaar-cache/universal:latest", 7, {}, true)).toBe(true);
+    // label lookup: present, "<no value>", missing image
     c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" && x[4]?.includes("ghaar.prewarm") ? { stdout: "abc\n" } : undefined));
     expect(await c.orch.cacheLabel("ghaar-cache/universal:latest")).toBe("abc");
     c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" && x[4]?.includes("ghaar.prewarm") ? { stdout: "<no value>" } : undefined));
     expect(await c.orch.cacheLabel("ghaar-cache/universal:latest")).toBeNull();
     c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" && x[4]?.includes("ghaar.prewarm") ? { code: 1 } : undefined));
     expect(await c.orch.cacheLabel("ghaar-cache/universal:latest")).toBeNull();
-    expect(c.exec.find((x) => x[1] === "tag")[0]).toEqual(["docker", "tag", "ghaar-cache/universal:candidate-ghaar-prewarm-1", "ghaar-cache/universal:latest"]);
-    // labels (the pre-warm step hash) go onto the commit
-    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" ? { code: 1 } : undefined));
-    await (c.orch as any).local.commitCache("ghaar-prewarm-1", "ghaar-cache/universal:latest", 7, { "ghaar.prewarm": "abc" });
-    expect(c.exec.find((x) => x[1] === "commit").at(-1)).toEqual(["docker", "commit", "--change", "LABEL ghaar.prewarm=abc", "ghaar-prewarm-1", "ghaar-cache/universal:candidate-ghaar-prewarm-1"]);
   });
+
 
   test("default clock", () => {
     const c = setup();
