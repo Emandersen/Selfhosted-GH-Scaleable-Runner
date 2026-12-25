@@ -5,7 +5,7 @@
  * through a RemoteHost (src/nodes.ts) that implements the same interface.
  */
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
-import { cpus, totalmem } from "node:os";
+import { cpus, hostname, totalmem } from "node:os";
 import { join } from "node:path";
 import type { Docker } from "./docker.ts";
 import type { Exec } from "./exec.ts";
@@ -314,6 +314,7 @@ export class LocalHost implements RunnerHost {
           extraFlags: s.extraFlags,
           limits: s.limits,
           isolated: s.isolated,
+          hostName: hostname(),
           hostTmp: join(this.d.cfg.hostTmpDir, s.name, "tmp"),
           hostRunnerDir: this.hostRunnerDir(s.name),
           hostDataDir: this.d.cfg.hostDataDir,
