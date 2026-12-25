@@ -89,6 +89,8 @@ export interface RunnerState {
 }
 
 const LOG_TAIL = 500;
+/** Runners of one profile dying before their first job, in a row, before spawning for it pauses. */
+const BOOT_FAILURE_LIMIT = 3;
 /** × rerunDelayMs: GitHub can take 10+ minutes to fail a job whose runner vanished (seen live, #70). */
 const RERUN_POLLS = 60;
 /** A "why waiting" entry older than this is stale (the job was taken elsewhere or cancelled). */
@@ -118,6 +120,10 @@ export class Orchestrator {
   draining = false;
   stopping = false;
   lastError: string | null = null;
+  /** Runners per profile that died before ever running a job, in a row (crash-loop breaker). */
+  private bootFailures = new Map<number, number>();
+  /** Profiles whose runners crash-loop: no spawning until the profile is saved or resumed. */
+  readonly crashPaused = new Set<number>();
   /** The controller's own machine. */
   readonly local: LocalHost;
   /** Remote nodes (#15), by name. Set by the node registry. */
@@ -410,7 +416,7 @@ export class Orchestrator {
                 for (const r of extra) r.cancelled = true;
                 await this.rmRunners(extra);
               }
-              while (!this.draining && !this.stopping && this.standbys(profile.id, p.host.id).length < want && this.countOn(p.host.id) < p.max) {
+              while (!this.draining && !this.stopping && !this.crashPaused.has(profile.id) && this.standbys(profile.id, p.host.id).length < want && this.countOn(p.host.id) < p.max) {
                 try {
                   await this.spawn(profile, "standby", undefined, p.host);
                 } catch (e) {
@@ -592,6 +598,7 @@ export class Orchestrator {
     if (job) {
       if (r.cold && !r.jobName) this.recordColdStart(r.node, this.now() - r.startedAt);
       r.jobName = job[1]!.trim();
+      this.bootFailures.delete(r.profileId);
       this.d.logs.publish(r.name, `[ghaar] ▶ job ${r.jobName} on ${r.target}`);
     }
     const done = /completed with result: (\w+)/.exec(line);
@@ -613,6 +620,10 @@ export class Orchestrator {
     const token = await this.d.tokens.get(target.credentialId);
     const profile = this.d.store.getProfile(profileId);
     if (this.draining || this.stopping || !profile || !token) return false;
+    if (this.crashPaused.has(profile.id)) {
+      if (jobId !== undefined) this.waiting.set(jobId, { target: target.name, reason: `profile ${profile.name} paused: its runners keep failing at startup`, at: this.now() });
+      return false;
+    }
     if (this.activeForTarget(target.id) >= target.maxConcurrency) return false;
     // cpu-<n> / mem-<n>g labels size this one runner when SIZED_LABELS is on (#53)
     const { rest, sized } = splitSized(jobLabels ?? [], this.d.store.getSettings().sizedLabels);
@@ -696,6 +707,9 @@ export class Orchestrator {
     }
     this.runners.delete(r.name);
     this.d.egress?.release(r.name);
+    // Died before running anything (bad image, broken entrypoint): one summary alert instead of one per job.
+    const bootFailure = !r.jobName && !r.result && !r.cancelled && !r.lost && !r.timedOut && !this.stopping;
+    if (bootFailure) await this.countBootFailure(r, profile?.name ?? r.profileName);
     if (r.kind === "active" && r.target) {
       const status = this.jobStatus(r, code, oom);
       const finishedAt = this.now();
@@ -723,7 +737,7 @@ export class Orchestrator {
         await this.d.alert({ title: `Job hit an infrastructure failure: ${job.jobName}`, message: `${r.target} · ${r.name} · ${why} — re-running`, severity: "warning", ...(await this.jobAlertDetails(r, job.jobName)) });
         void this.rerunAfterInfraFailure(r);
       }
-      if (status === "failed" || status === "timeout") {
+      if ((status === "failed" || status === "timeout") && !bootFailure) {
         await this.d.alert({ title: `Job ${status}: ${job.jobName}`, message: `${r.target} · ${r.name} · ${job.durationSec}s (exit ${code})`, severity: "error", ...(await this.jobAlertDetails(r, job.jobName)) });
       }
     }
@@ -859,7 +873,30 @@ export class Orchestrator {
 
   resume(): void {
     this.draining = false;
+    this.resumeProfile();
+  }
+
+  /** Lifts the crash-loop pause for one profile (after it was edited) or all of them. */
+  resumeProfile(id?: number): void {
+    for (const p of id === undefined ? [...this.crashPaused] : [id]) {
+      this.crashPaused.delete(p);
+      this.bootFailures.delete(p);
+    }
     void this.reconcile();
+  }
+
+  private async countBootFailure(r: RunnerState, profileName: string): Promise<void> {
+    const n = (this.bootFailures.get(r.profileId) ?? 0) + 1;
+    this.bootFailures.set(r.profileId, n);
+    if (n < BOOT_FAILURE_LIMIT || this.crashPaused.has(r.profileId)) return;
+    this.crashPaused.add(r.profileId);
+    this.recordError(`profile ${profileName}: ${n} runners in a row died before running a job; spawning paused until the profile is saved or resumed`);
+    await this.d.alert({
+      title: `Runners keep failing at startup: ${profileName}`,
+      message: `${n} runners in a row exited before running a job, so GHAAR stopped starting runners for this profile. Fix the profile (image, entrypoint, extra flags) and save it, or press resume. Queued jobs wait on GitHub.`,
+      severity: "error",
+      fields: [{ name: "last output", value: r.tail.slice(-8).join("\n") || "(none)" }],
+    });
   }
 
   async killAll(): Promise<void> {

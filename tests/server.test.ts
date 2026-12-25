@@ -190,7 +190,9 @@ describe("server", () => {
     expect((await c.j("POST", "/api/profiles", { name: "php" })).status).toBe(409);
     expect((await c.j("POST", "/api/profiles", { name: "" })).status).toBe(400);
     const id = created.body.id;
+    c.orch.crashPaused.add(id);
     expect((await c.j("PUT", `/api/profiles/${id}`, { name: "php8" })).body.name).toBe("php8");
+    expect(c.orch.crashPaused.has(id)).toBe(false); // saving the profile is the fix: lifts the crash-loop pause
     expect((await c.j("PUT", "/api/profiles/999", { name: "x" })).status).toBe(404);
     expect((await c.j("DELETE", "/api/profiles/1", {})).status).toBe(409);
     expect((await c.j("DELETE", `/api/profiles/${id}`, {})).body).toEqual({ ok: true });

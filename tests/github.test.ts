@@ -363,6 +363,10 @@ describe("compatibility defaults (#6)", () => {
   const spec = { name: "ghaar-x", kind: "active" as const, profileId: 1, image: "img", entrypoint: "", extraFlags: "", hostTmp: "/t", hostRunnerDir: "/r", hostDataDir: "/d" };
   test("non-isolated runners use host networking so services are reachable on localhost; isolated ones don't", () => {
     expect(buildRunArgs(spec).join(" ")).toContain("--network host");
+    // root by default (hooks + handoff files assume it), before the profile's flags so a --user there wins
+    const a = buildRunArgs({ ...spec, extraFlags: "--user 1001" });
+    expect(a.indexOf("0:0")).toBeLessThan(a.indexOf("1001"));
+    expect(a[a.indexOf("0:0") - 1]).toBe("--user");
     expect(buildRunArgs({ ...spec, isolated: true }).join(" ")).not.toContain("--network");
   });
   test("the tool cache is path-mapped for container jobs (-v /opt/hostedtoolcache:/__t)", () => {
