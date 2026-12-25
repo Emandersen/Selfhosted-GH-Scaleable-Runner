@@ -255,7 +255,8 @@ export class Store {
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
-    this.db.exec("PRAGMA journal_mode = WAL;");
+    // NORMAL is crash-safe under WAL and skips the per-commit fsync that stalled the whole UI while runners saturated the disk.
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     const existing = !!this.db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profiles'").get();
     this.db.exec(SCHEMA);
     const hasColumn = (table: string, column: string) =>

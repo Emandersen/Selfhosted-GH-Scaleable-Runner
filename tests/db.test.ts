@@ -140,6 +140,11 @@ describe("Store", () => {
     const s = new Store(":memory:", deriveKey("k"), { globalMaxRunners: 1, pollInterval: 1, cacheTtlDays: 1, discordWebhook: "", ntfyUrl: "", webhookSecret: "", minStandbyRunners: 0, maxJobMinutes: 1 });
     expect(s.validSession(s.createSession())).toBe(true);
   });
+
+  test("synchronous = NORMAL: no fsync per commit (UI stalled under disk load)", () => {
+    const s = new Store(":memory:", deriveKey("k"), { globalMaxRunners: 1, pollInterval: 1, cacheTtlDays: 1, discordWebhook: "", ntfyUrl: "", webhookSecret: "", minStandbyRunners: 0, maxJobMinutes: 1 });
+    expect((s.db.query("PRAGMA synchronous").get() as { synchronous: number }).synchronous).toBe(1);
+  });
 });
 
 describe("upgrade safety (#10)", () => {
