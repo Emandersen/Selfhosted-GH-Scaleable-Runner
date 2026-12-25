@@ -898,6 +898,9 @@ describe("Orchestrator", () => {
     const aa = c.orch.runners.get("ghaar-aa11")!;
     expect(aa).toMatchObject({ kind: "active", targetId: c.target.id, target: "o/r", jobId: 77, assignedAt: c.clock.now - 60_000, ready: true });
     expect(c.orch.runners.get("ghaar-bb22")).toMatchObject({ kind: "standby", targetId: null, assignedAt: null });
+    // a standby claimed by an older version (no assignment file) shows it in its replayed log: never reused
+    c.exec.log("ghaar-bb22", "[ghaar] JIT config received, starting runner");
+    expect(c.orch.runners.get("ghaar-bb22")!.kind).toBe("active");
     expect(c.orch.runners.has("ghaar-cc33")).toBe(false); // its profile is gone
     const removed = c.exec.find((x) => x[1] === "rm").flat();
     for (const kept of ["ghaar-aa11", "ghaar-bb22", "aa11-postgres"]) expect(removed).not.toContain(kept);

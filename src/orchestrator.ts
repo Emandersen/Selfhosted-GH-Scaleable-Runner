@@ -651,6 +651,9 @@ export class Orchestrator {
     this.d.logs.publish(r.name, line);
     r.tail.push(line);
     if (r.tail.length > LOG_TAIL) r.tail.shift();
+    // An adopted "standby" whose log shows it already got a JIT config was claimed before the restart (#83):
+    // never hand it another job.
+    if (r.kind === "standby" && line.includes("JIT config received")) r.kind = "active";
     const job = /Running job: (.+)$/.exec(line);
     if (job) {
       if (r.cold && !r.jobName) this.recordColdStart(r.node, this.now() - r.startedAt);
