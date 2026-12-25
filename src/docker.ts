@@ -68,8 +68,35 @@ export class Docker {
     return this.exec.stream([this.bin, "logs", "-f", name], onLine);
   }
 
-  async commit(name: string, ref: string): Promise<void> {
-    await this.ok(["commit", name, ref]);
+  async commit(name: string, ref: string, labels: Record<string, string> = {}): Promise<void> {
+    await this.ok(["commit", ...Object.entries(labels).flatMap(([k, v]) => ["--change", `LABEL ${k}=${v}`]), name, ref]);
+  }
+
+  async tag(src: string, ref: string): Promise<void> {
+    await this.ok(["tag", src, ref]);
+  }
+
+  /** The image a container was created from. */
+  async containerImage(name: string): Promise<string> {
+    return (await this.ok(["inspect", "-f", "{{.Config.Image}}", name])).trim();
+  }
+
+  /** A label of an image, or null when the image or label is missing. */
+  async imageLabel(ref: string, key: string): Promise<string | null> {
+    const r = await this.exec.run([this.bin, "image", "inspect", "-f", `{{index .Config.Labels "${key}"}}`, ref]);
+    const v = r.stdout.trim();
+    return r.code === 0 && v && v !== "<no value>" ? v : null;
+  }
+
+  /**
+   * Paths in an image whose names look like credentials, from a targeted find (no network). Much cheaper than
+   * `docker diff`, which walks the whole filesystem: minutes for a 20 GB runner image on containerd.
+   */
+  async credentialScan(image: string): Promise<string[]> {
+    const names = [".jit", ".credentials", ".credentials_rsaparams", ".runner", "config.json", ".git-credentials", ".npmrc", ".netrc", ".pypirc", "id_*", "credentials", "config", "hosts.yml"];
+    const find = `find /root /home /etc /usr/local /opt -xdev -path /opt/hostedtoolcache -prune -o \\( ${names.map((n) => `-name '${n}'`).join(" -o ")} \\) -print 2>/dev/null; true`;
+    const out = await this.ok(["run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c", find]);
+    return out.split("\n").filter(Boolean);
   }
 
   /** Image creation time in ms, or null if the image does not exist. */
@@ -142,10 +169,6 @@ export class Docker {
     await this.ok([kind === "networks" ? "network" : "volume", "rm", ...(kind === "volumes" ? ["-f"] : []), ...names]);
   }
 
-  /** `docker diff` of a container (A/C/D path lines). */
-  diff(name: string): Promise<string> {
-    return this.ok(["diff", name]);
-  }
 
   /** Exited GHAAR runner containers (#60); never anything else. */
   stoppedRunners(): Promise<string[]> {

@@ -128,6 +128,7 @@ export async function startApp(opts: AppOptions) {
     docker,
     commit: orch.commitCacheImage.bind(orch),
     cacheValid: orch.cacheValid.bind(orch),
+    cacheLabel: orch.cacheLabel.bind(orch),
     profile: store.getProfile.bind(store),
     targets: store.listTargets.bind(store),
     cacheRef: orch.cacheRef.bind(orch),

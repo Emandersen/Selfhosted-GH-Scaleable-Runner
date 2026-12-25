@@ -111,9 +111,11 @@ export interface PrewarmDeps {
     rm(names: string[]): Promise<void>;
     logs(name: string, onLine: (line: string) => void): StreamHandle;
   };
-  /** Commits the container as the cache image unless a fresh one exists (Host.commitCache). */
-  commit: (name: string, ref: string) => Promise<boolean>;
+  /** Commits the container as the cache image (replacing it), with labels. */
+  commit: (name: string, ref: string, labels: Record<string, string>) => Promise<boolean>;
   cacheValid: (ref: string) => Promise<boolean>;
+  /** The step hash the current cache image was pre-warmed with (null: none, or committed by an ordinary job). */
+  cacheLabel: (ref: string) => Promise<string | null>;
   profile: (id: number) => Profile | null;
   targets: () => Target[];
   cacheRef: (p: Profile) => string;
@@ -166,11 +168,15 @@ export class Prewarmer {
     if (!p) return;
     if (!p.autoCommitCache || p.isolated) return this.set(p.id, "skipped", p.isolated ? "isolated profiles are never pre-warmed" : "turn on AUTO_COMMIT_CACHE to pre-warm");
     const ref = this.d.cacheRef(p);
-    if (!force && (await this.d.cacheValid(ref))) return this.set(p.id, "ready", "cache image is fresh");
     this.set(p.id, "warming", "reading workflows");
     const texts = (await Promise.all(targets.map((t) => this.d.files(t).catch(() => [] as string[])))).flat().concat(targets.flatMap((t) => this.learned.get(t.id) ?? []));
     const steps = extractSetupSteps(texts);
-    if (!steps.length) return this.set(p.id, "skipped", "no setup actions found in the workflows");
+    const fresh = await this.d.cacheValid(ref);
+    if (!steps.length) return fresh ? this.set(p.id, "ready", "cache image is fresh") : this.set(p.id, "skipped", "no setup actions found in the workflows");
+    // A fresh image only counts when it was pre-warmed with these exact steps: one committed after an
+    // unrelated job (say, a lint job without PHP) would otherwise block the warm-up forever.
+    const hash = Bun.hash(JSON.stringify(steps)).toString(16);
+    if (!force && fresh && (await this.d.cacheLabel(ref)) === hash) return this.set(p.id, "ready", "cache image is fresh", steps.length);
     this.set(p.id, "warming", `running ${steps.map((s) => s.action).join(", ")}`, steps.length);
     const name = `ghaar-prewarm-${p.id}`;
     await this.d.docker.rm([name]);
@@ -187,8 +193,8 @@ export class Prewarmer {
       logs = this.d.docker.logs(name, (line) => this.d.log(name, line));
       const code = await this.d.docker.wait(name);
       if (code !== 0) return this.set(p.id, "failed", `warm-up exited ${code}; see the ${name} log lines`, steps.length);
-      const saved = await this.d.commit(name, ref);
-      this.set(p.id, "ready", saved ? `cache image ${ref} built` : "a fresh cache image already exists", steps.length);
+      const saved = await this.d.commit(name, ref, { "ghaar.prewarm": hash });
+      this.set(p.id, "ready", saved ? `cache image ${ref} built` : "another commit of this image was in progress", steps.length);
     } catch (e) {
       this.set(p.id, "failed", (e as Error).message, steps.length);
     } finally {

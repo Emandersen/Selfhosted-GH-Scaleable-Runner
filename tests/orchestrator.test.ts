@@ -181,7 +181,10 @@ describe("Orchestrator", () => {
     c.exec.exit(r.name, 0);
     await r.exited;
     expect(c.exec.calls).toContainEqual(["docker", "rm", "-f", "leaked"]);
-    expect(c.exec.calls).toContainEqual(["docker", "commit", r.name, "ghaar-cache/universal:latest"]);
+    // committed to a candidate tag, scanned for credentials, then promoted; the candidate tag is dropped
+    expect(c.exec.calls).toContainEqual(["docker", "commit", r.name, `ghaar-cache/universal:candidate-${r.name}`]);
+    expect(c.exec.calls).toContainEqual(["docker", "tag", `ghaar-cache/universal:candidate-${r.name}`, "ghaar-cache/universal:latest"]);
+    expect(c.exec.calls).toContainEqual(["docker", "rmi", "-f", `ghaar-cache/universal:candidate-${r.name}`]);
     expect(c.exec.killed).toContain(r.name);
     expect(existsSync(join(c.cfg.hostTmpDir, r.name))).toBe(false);
     expect(existsSync(join(c.cfg.dataDir, "runners", r.name))).toBe(false);
@@ -615,7 +618,9 @@ describe("Orchestrator", () => {
       const s = x.join(" ");
       if (x[1] === "network" && x[2] === "ls") return { stdout: leftNet ? "github_network_1" : "" };
       if (x[1] === "volume" && x[2] === "ls") return { stdout: leftNet ? "cachevol" : "" };
-      if (x[1] === "diff") return { stdout: "A /root/.docker/config.json\nC /usr/lib" };
+      // credential scan: the base image ships /etc/ssl/config.json-like noise; the job added a docker login
+      if (x[1] === "inspect" && x[2] === "-f") return { stdout: "catthehacker/ubuntu:full-latest" };
+      if (x[1] === "run" && x.includes("none")) return { stdout: x.includes("catthehacker/ubuntu:full-latest") ? "/home/runner/.docker/config.json\n" : "/home/runner/.docker/config.json\n/root/.docker/config.json\n/usr/local/x\n" };
       if (x[1] === "image" && x[2] === "inspect") return { code: 1 }; // no cache image yet
       return s.includes("network rm") || s.includes("volume rm") ? { stdout: "" } : undefined;
     });
@@ -629,12 +634,13 @@ describe("Orchestrator", () => {
     expect(job.cleanup).toEqual({ ok: false, leftover: { containers: 0, networks: 1, volumes: 1, dirs: 0 }, errors: [], commitRefused: ["/root/.docker/config.json"] });
     expect(c.exec.calls.some((x) => x.join(" ") === "docker network rm github_network_1")).toBe(true);
     expect(c.exec.calls.some((x) => x.join(" ") === "docker volume rm -f cachevol")).toBe(true);
-    expect(c.exec.calls.some((x) => x[1] === "commit")).toBe(false); // refused
+    expect(c.exec.calls.some((x) => x[1] === "tag")).toBe(false); // refused: candidate never promoted
+    expect(c.exec.calls.some((x) => x[1] === "rmi" && x[3]!.includes(":candidate-"))).toBe(true);
     expect(c.alerts.at(-1)).toMatchObject({ title: "Cleanup check: build", message: expect.stringContaining("left behind 1 networks, 1 volumes (removed); cache not saved: credential files /root/.docker/config.json") });
     expect(metrics.render({ runners: { active: 0, standby: 0 }, capacityMax: 1, jobsByStatus: {}, github: { requests: 0, notModified: 0, rateRemaining: null } })).toContain("ghaar_cleanup_leftovers_total 1");
     // a clean job records ok and alerts nothing
     leftNet = false;
-    c.exec.on((x) => (x[1] === "diff" ? { stdout: "C /usr/lib" } : undefined));
+    c.exec.on((x) => (x[1] === "run" && x.includes("none") ? { stdout: "" } : undefined));
     const before = c.alerts.length;
     await c.orch.dispatch(c.target, 2);
     const r2 = [...c.orch.runners.values()].find((x) => x.jobId === 2)!;
@@ -1059,8 +1065,22 @@ describe("Orchestrator", () => {
   test("commitCacheImage commits through the local host with the cache TTL (pre-warm, #79)", async () => {
     const c = setup();
     c.exec.on((x) => (x[1] === "image" && x[2] === "inspect" ? { code: 1 } : undefined));
-    expect(await c.orch.commitCacheImage("ghaar-prewarm-1", "ghaar-cache/universal:latest")).toBe(true);
-    expect(c.exec.find((x) => x[1] === "commit")[0]).toEqual(["docker", "commit", "ghaar-prewarm-1", "ghaar-cache/universal:latest"]);
+    expect(await c.orch.commitCacheImage("ghaar-prewarm-1", "ghaar-cache/universal:latest", {})).toBe(true);
+    // replaces a fresh image (pre-warm decides freshness itself, by label)
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" && x[4]?.startsWith("{{.Created") ? { stdout: new Date(c.clock.now).toISOString() } : undefined));
+    expect(await c.orch.commitCacheImage("ghaar-prewarm-1", "ghaar-cache/universal:latest", {})).toBe(true);
+    // label lookup: present, missing image, "<no value>"
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" && x[4]?.includes("ghaar.prewarm") ? { stdout: "abc\n" } : undefined));
+    expect(await c.orch.cacheLabel("ghaar-cache/universal:latest")).toBe("abc");
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" && x[4]?.includes("ghaar.prewarm") ? { stdout: "<no value>" } : undefined));
+    expect(await c.orch.cacheLabel("ghaar-cache/universal:latest")).toBeNull();
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" && x[4]?.includes("ghaar.prewarm") ? { code: 1 } : undefined));
+    expect(await c.orch.cacheLabel("ghaar-cache/universal:latest")).toBeNull();
+    expect(c.exec.find((x) => x[1] === "tag")[0]).toEqual(["docker", "tag", "ghaar-cache/universal:candidate-ghaar-prewarm-1", "ghaar-cache/universal:latest"]);
+    // labels (the pre-warm step hash) go onto the commit
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" ? { code: 1 } : undefined));
+    await (c.orch as any).local.commitCache("ghaar-prewarm-1", "ghaar-cache/universal:latest", 7, { "ghaar.prewarm": "abc" });
+    expect(c.exec.find((x) => x[1] === "commit").at(-1)).toEqual(["docker", "commit", "--change", "LABEL ghaar.prewarm=abc", "ghaar-prewarm-1", "ghaar-cache/universal:candidate-ghaar-prewarm-1"]);
   });
 
   test("default clock", () => {

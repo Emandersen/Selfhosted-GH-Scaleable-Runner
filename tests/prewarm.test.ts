@@ -127,8 +127,9 @@ function fakes(over: Partial<PrewarmDeps> = {}) {
       rm: async (n) => void calls.push(["rm", ...n]),
       logs: (name, on) => (on("[ghaar] prewarm: 1 ok, 0 failed"), { done: Promise.resolve(0), kill: () => void killed++ }),
     },
-    commit: async (n, r) => (calls.push(["commit", n, r]), true),
+    commit: async (n, r, l) => (calls.push(["commit", n, r, JSON.stringify(l)]), true),
     cacheValid: async () => false,
+    cacheLabel: async () => null,
     profile: (id) => profiles.get(id) ?? null,
     targets: () => [target(), target({ id: 2, name: "o/off", enabled: false }), target({ id: 3, name: "o/other", profileId: 2 })],
     cacheRef: (p) => `ghaar-cache/${p.name}:latest`,
@@ -153,23 +154,40 @@ describe("Prewarmer", () => {
     expect(run.join(" ")).toContain("/srv/data/.cache/toolcache:/opt/hostedtoolcache-shared");
     expect(run.at(-1)).toContain("shivammathur/setup-php");
     expect(f.calls.filter((c) => c[0] === "rm")).toHaveLength(2); // stale one first, then after
-    expect(f.calls).toContainEqual(["commit", "ghaar-prewarm-1", "ghaar-cache/universal:latest"]);
+    const commit = f.calls.find((c) => c[0] === "commit")!;
+    expect(commit.slice(0, 3)).toEqual(["commit", "ghaar-prewarm-1", "ghaar-cache/universal:latest"]);
+    expect(JSON.parse(commit[3]!)["ghaar.prewarm"]).toMatch(/^[0-9a-f]+$/);
     expect(f.logs).toEqual(["ghaar-prewarm-1 [ghaar] prewarm: 1 ok, 0 failed"]);
     expect(f.killed()).toBe(1);
     expect(p.states.get(1)).toEqual({ state: "ready", at: 42, steps: 3, message: "cache image ghaar-cache/universal:latest built" });
   });
 
   test("states: fresh cache, a cache that appeared meanwhile, failure exit, docker error, no steps, off, isolated, unknown profile", async () => {
-    const f = fakes({ cacheValid: async () => true });
+    // fresh image pre-warmed with these exact steps: nothing to do
+    const probe = fakes();
+    const pp = new Prewarmer(probe.d);
+    await pp.warm(1, [target()]);
+    const hash = JSON.parse(probe.calls.find((c) => c[0] === "commit")![3]!)["ghaar.prewarm"];
+    const f = fakes({ cacheValid: async () => true, cacheLabel: async () => hash });
     const p = new Prewarmer(f.d);
     await p.warm(1, [target()]);
-    expect(p.states.get(1)).toMatchObject({ state: "ready", message: "cache image is fresh" });
+    expect(p.states.get(1)).toMatchObject({ state: "ready", message: "cache image is fresh", steps: 3 });
     expect(f.calls).toEqual([]);
+    // fresh but committed by an ordinary job (no/other label): rebuilt
+    const j = fakes({ cacheValid: async () => true, cacheLabel: async () => null });
+    const jp = new Prewarmer(j.d);
+    await jp.warm(1, [target()]);
+    expect(j.calls.some((c) => c[0] === "commit")).toBe(true);
+    // fresh, and no setup steps to compare: ready as is
+    const k = fakes({ cacheValid: async () => true, files: async () => [] });
+    const kp = new Prewarmer(k.d);
+    await kp.warm(1, [target()]);
+    expect(kp.states.get(1)).toMatchObject({ state: "ready", message: "cache image is fresh", steps: 0 });
 
     const g = fakes({ commit: async () => false });
     const q = new Prewarmer(g.d);
     await q.warm(1, [target()], true);
-    expect(q.states.get(1)?.message).toBe("a fresh cache image already exists");
+    expect(q.states.get(1)?.message).toBe("another commit of this image was in progress");
 
     const h = fakes();
     h.setExit(3);
@@ -233,7 +251,7 @@ describe("Prewarmer", () => {
   });
 
   test("default clock", async () => {
-    const f = fakes({ now: undefined, cacheValid: async () => true });
+    const f = fakes({ now: undefined, cacheValid: async () => true, files: async () => [] });
     const p = new Prewarmer(f.d);
     await p.warm(1, []);
     expect(p.states.get(1)!.at).toBeGreaterThan(1_700_000_000_000);

@@ -78,7 +78,7 @@ export interface RunnerHost {
   oomKilled(name: string): Promise<boolean>;
   reapSiblings(name: string): Promise<void>;
   /** Commits the container as `ref` unless a fresh one exists. */
-  commitCache(name: string, ref: string, ttlDays: number): Promise<boolean>;
+  commitCache(name: string, ref: string, ttlDays: number, labels?: Record<string, string>, replace?: boolean): Promise<boolean>;
   /** Post-job cleanup verification (#62); hosts that can't check leave it out. */
   verifyCleanup?(name: string): Promise<CleanupResult>;
   /** Workflow + composite-action YAML from the repo a finished job checked out (pre-warm, #79). */
@@ -280,19 +280,37 @@ export class LocalHost implements RunnerHost {
     return created !== null && this.now() - created < ttlDays * 86_400_000;
   }
 
-  async commitCache(name: string, ref: string, ttlDays: number): Promise<boolean> {
+  async commitCache(name: string, ref: string, ttlDays: number, labels: Record<string, string> = {}, replace = false): Promise<boolean> {
     if (this.commitLocks.has(ref)) return false;
     this.commitLocks.add(ref);
     try {
-      if (await this.cacheValid(ref, ttlDays)) return false;
-      // Never bake credentials into an image every later job starts from (#62).
-      const creds = credentialFiles(await this.d.docker.diff(name));
-      if (creds.length) throw new CommitRefused(creds);
-      await this.d.docker.commit(name, ref);
-      return true;
+      if (!replace && (await this.cacheValid(ref, ttlDays))) return false;
+      // Commit to a candidate tag first and only promote it when clean: never bake credentials into an image
+      // every later job starts from (#62). Paths the base image already has are not the job's.
+      const candidate = `${ref.replace(/:[^:/]*$/, "")}:candidate-${name}`;
+      await this.d.docker.commit(name, candidate, labels);
+      try {
+        const base = await this.baseCredentials(await this.d.docker.containerImage(name));
+        const creds = credentialFiles((await this.d.docker.credentialScan(candidate)).map((p) => `A ${p}`).join("\n")).filter((p) => !base.has(p));
+        if (creds.length) throw new CommitRefused(creds);
+        await this.d.docker.tag(candidate, ref);
+        return true;
+      } finally {
+        await this.d.docker.rmi(candidate);
+      }
     } finally {
       this.commitLocks.delete(ref);
     }
+  }
+
+  private baseCreds = new Map<string, Set<string>>();
+
+  private async baseCredentials(image: string): Promise<Set<string>> {
+    const known = this.baseCreds.get(image);
+    if (known) return known;
+    const s = new Set(await this.d.docker.credentialScan(image));
+    this.baseCreds.set(image, s);
+    return s;
   }
 
   // ---------- runners ----------
