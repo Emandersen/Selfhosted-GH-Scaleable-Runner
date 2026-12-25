@@ -182,6 +182,7 @@ While deliveries keep arriving, polling relaxes to a 30-second safety net. If no
 
 ## Operations
 
+- **Upgrade or restart in place** (`docker compose up -d --build`, or a crash): runners that are still running are adopted when the orchestrator comes back, so their jobs finish and are recorded normally; only exited or orphaned containers are reaped. Containers whose profile was deleted are removed.
 - **Graceful Drain** (UI), or `docker compose stop`: stops dispatching new jobs, removes idle standbys, waits for active jobs, then exits. `stop_grace_period` is 65 minutes so jobs can finish. A second `SIGTERM`/`SIGINT` force-kills everything.
 - **Force Kill All** (UI): removes every runner and sibling container right away.
 - **Image pre-pull**: set `PREPULL_AT` (UTC `HH:MM`, in Settings) to `docker pull` every profile's image once a day, so the first job of the morning doesn't wait on a pull; or press **pull images** on the dashboard.
