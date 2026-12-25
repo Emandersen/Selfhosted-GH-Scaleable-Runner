@@ -17,4 +17,16 @@ JIT_FILE="${GHAAR_JIT_FILE:-/tmp/.jit}"
 echo "[ghaar] standby: waiting for JIT config"
 while [ ! -s "$JIT_FILE" ]; do sleep "${GHAAR_POLL_SECONDS:-0.2}"; done
 echo "[ghaar] JIT config received, starting runner"
+# Private tool cache seeded with links to every complete version in the shared one: concurrent jobs
+# installing the same version would otherwise delete each other's files mid-copy (cleanup-tmp.sh promotes new ones).
+S="${GHAAR_SHARED_TOOLCACHE:-}" T="${RUNNER_TOOL_CACHE:-}"
+if [ -n "$S" ] && [ -n "$T" ] && [ -d "$S" ]; then
+  shopt -s nullglob
+  for c in "$S"/*/*/*.complete; do
+    rel="${c#"$S"/}" && base="${rel%.complete}"
+    [ -d "$S/$base" ] || continue
+    mkdir -p "$T/${base%/*}" && ln -sfn "$S/$base" "$T/$base" && touch "$T/$rel"
+  done
+  shopt -u nullglob
+fi
 JIT="$(cat "$JIT_FILE")" && rm -f "$JIT_FILE" && exec ./run.sh --jitconfig "$JIT"

@@ -294,6 +294,7 @@ export class LocalHost implements RunnerHost {
       const tmp = join(this.localTmpRoot(s.name), "tmp");
       mkdirSync(tmp, { recursive: true });
       chmodSync(tmp, 0o1777);
+      mkdirSync(join(this.localTmpRoot(s.name), "toolcache"), { recursive: true });
       // fs.chmod drops the sticky bit under Bun; chmod(1) keeps it.
       await this.d.exec.run(["chmod", "1777", tmp]);
       const runnerDir = this.localRunnerDir(s.name);

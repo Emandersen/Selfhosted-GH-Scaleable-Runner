@@ -186,13 +186,14 @@ describe("buildRunArgs", () => {
       "/tmp/ghaar/ghaar-abc/tmp:/tmp",
       "/tmp/ghaar/ghaar-abc/tmp:/tmp/ghaar/ghaar-abc/tmp",
       "/srv/data/runners/ghaar-abc:/workspace/actions-runner",
-      "/srv/data/.cache/toolcache:/opt/hostedtoolcache",
+      "/tmp/ghaar/ghaar-abc/toolcache:/opt/hostedtoolcache ",
+      "/srv/data/.cache/toolcache:/opt/hostedtoolcache-shared ",
       "/srv/data/.cache/pkg:/cache/pkg",
       "/var/run/docker.sock:/var/run/docker.sock",
       "/srv/data/hooks/docker-tmp-wrapper.sh:/usr/local/bin/docker:ro",
       "/srv/data/hooks/cleanup-tmp.sh:/hooks/cleanup-tmp.sh:ro",
     ])
-      expect(joined).toContain(`-v ${v}`);
+      expect(`${joined} `).toContain(`-v ${v.trimEnd()} `);
     // The runner deletes and recreates dirs under _work at job start; a bind mount there fails with EBUSY.
     expect(a.filter((x, i) => a[i - 1] === "-v" && x.split(":")[1]!.startsWith("/workspace/actions-runner/"))).toEqual([]);
     for (const e of [
@@ -200,6 +201,7 @@ describe("buildRunArgs", () => {
       "RUNNER_CONTAINER_NAME=ghaar-abc",
       "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/hooks/cleanup-tmp.sh",
       "RUNNER_TOOL_CACHE=/opt/hostedtoolcache",
+      "GHAAR_SHARED_TOOLCACHE=/opt/hostedtoolcache-shared",
       "COMPOSER_CACHE_DIR=/cache/pkg/composer",
       "npm_config_cache=/cache/pkg/npm",
       "PIP_CACHE_DIR=/cache/pkg/pip",
@@ -372,8 +374,9 @@ describe("compatibility defaults (#6)", () => {
   });
   test("the tool cache is path-mapped for container jobs (-v /opt/hostedtoolcache:/__t)", () => {
     const env = (a: string[]) => a[a.findIndex((x) => x.startsWith("GHAAR_PATH_MAP="))]!;
-    expect(env(buildRunArgs(spec))).toBe("GHAAR_PATH_MAP=/workspace/actions-runner=/r;/tmp=/t;/opt/hostedtoolcache=/d/.cache/toolcache");
+    expect(env(buildRunArgs(spec))).toBe("GHAAR_PATH_MAP=/workspace/actions-runner=/r;/tmp=/t;/opt/hostedtoolcache=/toolcache;/opt/hostedtoolcache-shared=/d/.cache/toolcache");
     expect(env(buildRunArgs({ ...spec, isolated: true }))).toBe("GHAAR_PATH_MAP=/workspace/actions-runner=/r;/tmp=/t");
+    expect(buildRunArgs({ ...spec, isolated: true }).join(" ")).not.toContain("GHAAR_SHARED_TOOLCACHE");
   });
 });
 
