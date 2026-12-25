@@ -79,7 +79,7 @@ export function renderShell(tab: Tab, body: string, flash: string, meta = "", se
   return `<header class="bar">
       <span class="brand">GHAAR ▸</span>
       <nav class="tabs">${TABS.map(([id, label]) => `<button data-action="tab" data-tab="${id}" class="tab${id === tab ? " on" : ""}">${label}</button>`).join("")}</nav>
-      <span class="meta">${meta}<button data-action="logout" class="tab">logout</button></span>
+      <span class="meta"><span data-meta>${meta}</span><button data-action="logout" class="tab">logout</button></span>
     </header>
     ${flash ? `<div class="flash" data-flash>${h(flash)}</div>` : ""}
     ${setupPending && tab !== "setup" ? `<div class="flash" data-setup-banner>setup isn't finished — <button data-action="tab" data-tab="setup" class="tab">continue setup</button></div>` : ""}
@@ -810,10 +810,12 @@ export class App {
 
   async refreshStatus(): Promise<void> {
     if (this.verify && (this.tab === "targets" || this.tab === "setup")) return this.refreshVerify();
-    if (this.tab !== "dashboard" || this.term) return;
+    if (this.term) return;
     try {
       this.status = await this.api("GET", "/api/status");
-      this.render();
+      // Other tabs only get the top bar refreshed, so a form being edited is never re-rendered.
+      if (this.tab === "dashboard") this.render();
+      else this.root.querySelector("[data-meta]")?.replaceChildren(...this.metaNodes());
     } catch {
       /* transient; next poll retries */
     }
@@ -852,6 +854,16 @@ export class App {
     this.render();
   }
 
+  metaHtml(): string {
+    return `${this.user ? `<span class="dim" data-user>${h(this.user.name)} · ${h(this.user.role)}</span>` : ""}${this.status ? renderMeta(this.status) : ""}`;
+  }
+
+  private metaNodes(): Node[] {
+    const t = this.root.ownerDocument.createElement("template");
+    t.innerHTML = this.metaHtml();
+    return Array.from(t.content.childNodes);
+  }
+
   render(): void {
     if (!this.authed) return;
     const now = Date.now();
@@ -868,8 +880,7 @@ export class App {
     const active = document.activeElement as HTMLInputElement | null;
     // Avoid clobbering a form the operator is typing into during status polls.
     if (active && active.form && this.root.contains(active)) return;
-    const meta = `${this.user ? `<span class="dim" data-user>${h(this.user.name)} · ${h(this.user.role)}</span>` : ""}${this.status ? renderMeta(this.status) : ""}`;
-    this.root.innerHTML = renderShell(this.tab, views[this.tab](), this.flash, meta, setupIncomplete(this.data.setup ?? null));
+    this.root.innerHTML = renderShell(this.tab, views[this.tab](), this.flash, this.metaHtml(), setupIncomplete(this.data.setup ?? null));
   }
 
   async run(fn: () => Promise<unknown>, success: string): Promise<void> {

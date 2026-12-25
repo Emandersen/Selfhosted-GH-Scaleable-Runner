@@ -562,12 +562,17 @@ describe("App", () => {
     // poll error swallowed
     H.on("GET /api/status", () => ({ status: 500, body: { error: "x" } }));
     await H.app.refreshStatus();
-    // non-dashboard: no fetch, no logs element
+    // other tabs: only the top bar is refreshed (stale "paused" after a restart); no logs element
     await H.click('[data-tab="jobs"]');
-    const n = H.calls.length;
+    const main = H.q("main")!.innerHTML;
+    H.on("GET /api/status", status({ watcher: { ...status().watcher, running: false } }));
     await H.app.refreshStatus();
+    expect(H.q("[data-meta]").textContent).toContain("paused");
+    H.on("GET /api/status", status());
+    await H.app.refreshStatus();
+    expect(H.q("[data-meta]").textContent).toContain("polling");
+    expect(H.q("main")!.innerHTML).toBe(main);
     H.app.renderLogs();
-    expect(H.calls.length).toBe(n);
   });
 
   test("render skips when a form input is focused", async () => {
