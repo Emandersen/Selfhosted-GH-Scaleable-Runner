@@ -231,3 +231,29 @@ describe("egress plumbing (#61)", () => {
     expect(alerts).toEqual(["New domain contacted: y.ru"]);
   });
 });
+
+describe("egress log position and rotation (perf)", () => {
+  test("starts at the end of an existing log (no re-counting after a restart) and rotates once read past the limit", async () => {
+    const { appendFileSync, existsSync, writeFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const dir = tempDir();
+    const line = (name: string) => `${JSON.stringify({ ts: 1, local: "127.53.0.2", src: "127.0.0.1", name, type: 1 })}\n`;
+    writeFileSync(join(dir, "log.jsonl"), line("before-restart.example"));
+    const log = new EgressLog(join(dir, "db"));
+    const a = new EgressAudit({ dir, hostDir: "/h", log, owner: () => ({ repo: "o/r", job: "j" }), siblingOwner: async () => null, onNew: () => {}, rotateBytes: 200 });
+    a.assign("ghaar-a");
+    await a.poll();
+    expect(log.domains("o/r")).toEqual([]); // the old line was skipped
+    appendFileSync(join(dir, "log.jsonl"), line("after.example"));
+    await a.poll();
+    expect(log.domains("o/r").map((d) => d.domain)).toEqual(["after.example"]);
+    expect(existsSync(join(dir, "log.jsonl.1"))).toBe(false); // still under 200 bytes read
+    appendFileSync(join(dir, "log.jsonl"), line("x".repeat(150) + ".example"));
+    await a.poll();
+    expect(existsSync(join(dir, "log.jsonl.1"))).toBe(true); // rotated after reading everything
+    expect(existsSync(join(dir, "log.jsonl"))).toBe(false);
+    appendFileSync(join(dir, "log.jsonl"), line("fresh.example")); // the helper starts a new file
+    await a.poll();
+    expect(log.domains("o/r").map((d) => d.domain)).toContain("fresh.example");
+  });
+});

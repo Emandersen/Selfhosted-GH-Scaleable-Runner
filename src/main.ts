@@ -180,7 +180,7 @@ export async function startApp(opts: AppOptions) {
   const scanTimer = setInterval(scanStaleTargets.bind(null, scanner, store), 10 * 60_000);
   nodes.start();
   const debugSweep = setInterval(debug.sweep.bind(debug), 30_000);
-  const lagTimer = setInterval(lag.tick.bind(lag), lag.intervalMs);
+  const lagTimer = lag.start();
 
   const exit = opts.exit ?? process.exit.bind(process);
   let signalled = 0;

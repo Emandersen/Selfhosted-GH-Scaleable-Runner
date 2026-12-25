@@ -146,7 +146,11 @@ export interface Owner {
   job: string;
 }
 
+/** log.jsonl is rotated to log.jsonl.1 once this much has been read. */
+const LOG_ROTATE_BYTES = 4 * 1024 * 1024;
+
 export interface EgressAuditDeps {
+  rotateBytes?: number;
   /** $DATA_DIR/egress as GHAAR sees it, and the same directory on the host (for runner mounts). */
   dir: string;
   hostDir: string;
@@ -176,6 +180,9 @@ export class EgressAudit {
     this.now = d.now ?? Date.now;
     mkdirSync(join(d.dir, "resolv"), { recursive: true });
     this.writeMap();
+    // Lines from before a restart belong to runners that are gone (and were counted then): start at the end.
+    const f = join(d.dir, "log.jsonl");
+    this.offset = existsSync(f) ? statSync(f).size : 0;
   }
 
   /** A loopback address for a new audited runner; returns the host path of its resolv.conf. */
@@ -254,6 +261,11 @@ export class EgressAudit {
     const isNew = this.d.log.recordMany(batch.map((b) => ({ repo: b.owner.repo, job: b.owner.job, domain: b.domain })));
     batch.forEach((b, i) => isNew[i] && this.d.onNew(b.owner, b.domain));
     for (const [r, g] of this.gone) if (g.until <= this.now()) this.gone.delete(r);
+    // The helper only appends; once everything is read, start a fresh file so it can't grow without bound.
+    if (this.offset >= (this.d.rotateBytes ?? LOG_ROTATE_BYTES) && statSync(f).size === this.offset) {
+      renameSync(f, `${f}.1`);
+      this.offset = 0;
+    }
   }
 
 }

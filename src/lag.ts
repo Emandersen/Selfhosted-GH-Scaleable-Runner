@@ -26,7 +26,13 @@ export class LagMonitor {
     this.last = this.now();
   }
 
-  /** Call from setInterval(…, intervalMs). */
+  /** Starts measuring now (not at construction, which may be long before startup finishes). */
+  start(): ReturnType<typeof setInterval> {
+    this.last = this.now();
+    return setInterval(this.tick.bind(this), this.intervalMs);
+  }
+
+  /** Called every intervalMs (see start). */
   tick(): void {
     const t = this.now();
     const lag = Math.max(0, t - this.last - this.intervalMs);
