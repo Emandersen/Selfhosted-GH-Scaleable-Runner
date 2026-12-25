@@ -62,7 +62,7 @@ export const SETTINGS: SettingDef[] = [
   { key: "discordWebhook", env: "DISCORD_WEBHOOK", type: "string", editable: true, placeholder: "https://discord.com/api/webhooks/…" },
   { key: "ntfyUrl", env: "NTFY_URL", type: "string", editable: true, placeholder: "https://ntfy.sh/my-topic" },
   { key: "slackWebhook", env: "SLACK_WEBHOOK", type: "string", editable: true, placeholder: "https://hooks.slack.com/services/…", validate: httpUrl("slackWebhook") },
-  { key: "queueWaitSlo", env: "QUEUE_WAIT_SLO", type: "string", editable: true, placeholder: "p95 < 60s over 15m", hint: "alert once when jobs wait longer than this, and once when it recovers; blank = off", validate: (v) => void parseSlo(v) },
+  { key: "queueWaitSlo", env: "QUEUE_WAIT_SLO", type: "string", editable: true, placeholder: "p95 < 60s over 15m", hint: "alert when jobs wait longer than this (at most once an hour) and once when it's well under again; blank = off", validate: (v) => void parseSlo(v) },
   { key: "autoAddNewRepos", env: "AUTO_ADD_NEW_REPOS", type: "bool", editable: true, hint: "serve repos newly granted to the GitHub App automatically" },
   { key: "maintenanceWindows", env: "MAINTENANCE_WINDOWS", type: "string", editable: true, placeholder: "Sun 03:00-05:00; Mon-Fri 23:30-00:15", hint: "UTC; drains before each window and resumes after", validate: parseWindows },
   { key: "maintenanceLeadMinutes", env: "MAINTENANCE_LEAD_MINUTES", type: "int", min: 0, editable: true, hint: "stop taking new jobs this many minutes before a window" },
