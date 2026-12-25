@@ -447,6 +447,11 @@ export class Orchestrator {
     return `ghaar-cache/${slug(profile.name)}:latest`;
   }
 
+  /** Commits a container as a profile cache image unless a fresh one exists (pre-warm, #79). */
+  commitCacheImage(name: string, ref: string): Promise<boolean> {
+    return this.local.commitCache(name, ref, this.d.store.getSettings().cacheTtlDays);
+  }
+
   cacheValid(ref: string): Promise<boolean> {
     return this.local.cacheValid(ref, this.d.store.getSettings().cacheTtlDays);
   }

@@ -30,6 +30,7 @@ import { atLeast, GitHubLogin, parseRoleMap, requiredRole, roleFor, sameSecret, 
 import { MAX_DEBUG_MINUTES, type DebugSessions, type TermSocket, type Terminals } from "./debug.ts";
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
+import type { Prewarmer } from "./prewarm.ts";
 
 export interface ServerDeps {
   cfg: Config;
@@ -51,6 +52,8 @@ export interface ServerDeps {
   scanner?: WorkflowScanner<Target>;
   /** Egress audit records (#61). */
   egress?: EgressLog;
+  /** Builds profile cache images from workflow setup steps (#79). */
+  prewarm?: Prewarmer;
   /** Disk-pressure guard (#60), filled in once started. */
   disk?: { guard?: { status(): DiskStatus } };
   /** GitHub OAuth (injectable for tests). */
@@ -547,6 +550,10 @@ export function createHandler(d: ServerDeps) {
     return redirect("/", [sessionCookie(store.createSession(id.login, role), 604800, secure), clear]);
   }
 
+  function profileTargets(profileId: number): Target[] {
+    return store.listTargets().filter((t) => t.enabled && t.profileId === profileId);
+  }
+
   async function api(req: Request, server: ServerLike, url: URL, who: { actor: string; role: Role } | null): Promise<Response> {
     const actor = who?.actor ?? null;
     const path = url.pathname;
@@ -617,6 +624,7 @@ export function createHandler(d: ServerDeps) {
         versions: { ghaar: pkg.version, runner: orch.runnerVersion(), schema: Store.schemaVersion },
         queueWait: metrics.recentWaits(),
         maintenance: d.maintenance?.status() ?? null,
+        prewarm: Object.fromEntries(d.prewarm?.states ?? []),
         debug: d.debug?.list() ?? [],
         disk: d.disk?.guard?.status() ?? null,
       });
@@ -658,6 +666,13 @@ export function createHandler(d: ServerDeps) {
       void orch.reconcile();
       return json(p, 201);
     }
+    const pw = /^\/api\/profiles\/(\d+)\/prewarm$/.exec(path);
+    if (pw && method === "POST") {
+      if (!d.prewarm) throw new HttpError(404, "pre-warming is not available");
+      if (!store.getProfile(Number(pw[1]))) throw new HttpError(404, "profile not found");
+      void d.prewarm.warm(Number(pw[1]), profileTargets(Number(pw[1])), true);
+      return json({ ok: true }, 202);
+    }
     let m = /^\/api\/profiles\/(\d+)$/.exec(path);
     if (m) {
       const id = Number(m[1]);
@@ -665,6 +680,7 @@ export function createHandler(d: ServerDeps) {
         const p = store.updateProfile(id, parseProfileInput(await body(req)));
         if (!p) throw new HttpError(404, "profile not found");
         orch.resumeProfile(id); // saving is how a crash-looping profile gets fixed
+        void d.prewarm?.warm(id, profileTargets(id)); // e.g. AUTO_COMMIT_CACHE just turned on
         return json(p);
       }
       if (method === "DELETE") {
@@ -708,6 +724,7 @@ export function createHandler(d: ServerDeps) {
       void orch.reconcile();
       // risk scan in the background: it never blocks or fails the add (#63)
       d.scanner?.scan(t).catch((e: Error) => d.logs.publish("orchestrator", `[ghaar] workflow scan of ${t.name} failed: ${e.message}`));
+      void d.prewarm?.warm(t.profileId, profileTargets(t.profileId)); // cache the setup steps before the first job (#79)
       return json(t, 201);
     }
     const scanM = /^\/api\/targets\/(\d+)\/scan$/.exec(path);

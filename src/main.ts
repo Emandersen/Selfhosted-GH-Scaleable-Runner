@@ -25,6 +25,7 @@ import { SloMonitor, sloSetting } from "./slo.ts";
 import { auditPrune, DiskGuard, dockerDiskOps } from "./disk.ts";
 import { EgressAudit, EgressLog, egressNotice } from "./egress.ts";
 import { scanNotice, scanStaleTargets, WorkflowScanner } from "./workflow-scan.ts";
+import { Prewarmer, workflowFiles } from "./prewarm.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -122,6 +123,17 @@ export async function startApp(opts: AppOptions) {
   const slo = new SloMonitor({ slo: sloSetting.bind(null, store), waits: metrics.waitSamples.bind(metrics), pools: orch.pools.bind(orch), saturated: orch.saturated.bind(orch), alert });
 
   const scanner = new WorkflowScanner({ get: gh.request.bind(gh), repos: gh.reposFor.bind(gh), token: tokens.get.bind(tokens), load: store.scanResult.bind(store), save: store.saveScan.bind(store), onNew: scanNotice.bind(null, { logs, alert, settings: store.getSettings.bind(store) }) });
+  const prewarm = new Prewarmer({
+    files: workflowFiles.bind(null, { get: gh.request.bind(gh), repos: gh.reposFor.bind(gh), token: tokens.get.bind(tokens) }),
+    docker,
+    commit: orch.commitCacheImage.bind(orch),
+    cacheValid: orch.cacheValid.bind(orch),
+    profile: store.getProfile.bind(store),
+    cacheRef: orch.cacheRef.bind(orch),
+    defaultImage: cfg.defaultImage,
+    hostDataDir: cfg.hostDataDir,
+    log: logs.publish.bind(logs),
+  });
   const diskRef: { guard?: DiskGuard } = {};
   const handler = createHandler({
     cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app, detected,
@@ -134,6 +146,7 @@ export async function startApp(opts: AppOptions) {
     disk: diskRef,
     egress: egressLog,
     scanner,
+    prewarm,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
@@ -149,6 +162,7 @@ export async function startApp(opts: AppOptions) {
   if (detected) logs.publish("orchestrator", `[ghaar] host paths: data ${cfg.hostDataDir}, tmp ${cfg.hostTmpDir}`);
 
   await orch.init().catch((e: Error) => logs.publish("orchestrator", `[ghaar] error: init failed: ${e.message}`));
+  void prewarm.warmAll(store.listTargets());
   orch.start();
   watcher.start();
   maintenance.start();

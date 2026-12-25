@@ -1371,6 +1371,33 @@ describe("workflow risk scan API (#63)", () => {
   });
 });
 
+describe("pre-warm API (#79)", () => {
+  test("status shows states; adding a target and saving a profile warm in the background; manual pre-warm forces", async () => {
+    const c = setup();
+    await c.login();
+    const warms: [number, string[], boolean][] = [];
+    const prewarm = { states: new Map([[1, { state: "ready", at: 1, steps: 2, message: "built" }]]), warm: async (id: number, ts: { name: string }[], force = false) => void warms.push([id, ts.map((t) => t.name), force]) };
+    const handle = createHandler({ ...(c as any), cfg: c.cfg, store: c.store, orch: c.orch, watcher: c.watcher, gh: new GitHub(c.fetch.fn, "https://api"), docker: new Docker(c.exec), logs: c.logs, exec: c.exec, fetch: c.fetch.fn, tokens: c.tokens, app: c.app, prewarm: prewarm as never, indexHtml: "", appJs: "", detected: null });
+    const call = async (m: string, p: string, b?: unknown) => {
+      const r = await handle(new Request(`http://localhost${p}`, { method: m, headers: { cookie: c.getCookie(), "content-type": "application/json" }, body: b === undefined ? undefined : JSON.stringify(b) }), c.server);
+      return { status: r.status, body: await r.json().catch(() => null) };
+    };
+    expect((await call("GET", "/api/status")).body.prewarm).toEqual({ 1: { state: "ready", at: 1, steps: 2, message: "built" } });
+    const cred = c.store.createCredential("x", "ghp_x");
+    await call("POST", "/api/targets", { kind: "repo", name: "o/a", credentialId: cred.id });
+    await call("POST", "/api/targets", { kind: "repo", name: "o/off", credentialId: cred.id, enabled: false });
+    expect(warms[0]).toEqual([1, ["o/a"], false]);
+    await call("PUT", "/api/profiles/1", { ...c.store.universalProfile(), autoCommitCache: true });
+    expect(warms.at(-1)).toEqual([1, ["o/a"], false]);
+    expect((await call("POST", "/api/profiles/1/prewarm", {})).status).toBe(202);
+    expect(warms.at(-1)).toEqual([1, ["o/a"], true]);
+    expect((await call("POST", "/api/profiles/99/prewarm", {})).status).toBe(404);
+    // without a prewarmer (e.g. tests, remote-only setups) the route says so and status has an empty map
+    expect((await c.j("POST", "/api/profiles/1/prewarm", {})).status).toBe(404);
+    expect((await c.j("GET", "/api/status")).body.prewarm).toEqual({});
+  });
+});
+
 describe("target concurrency (#73)", () => {
   test("target maxConcurrency may exceed GLOBAL_MAX_RUNNERS when nodes add capacity", async () => {
     const c = setup();

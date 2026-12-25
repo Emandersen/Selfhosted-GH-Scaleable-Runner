@@ -695,6 +695,20 @@ describe("App", () => {
     expect(H.last("/api/auth/logout")).toBeTruthy();
   });
 
+  test("profiles: pre-warm state in the cache column and a pre-warm button (#79)", async () => {
+    const html = renderProfiles(profiles, null, { 1: { state: "warming", message: "running setup-php", at: NOW, steps: 1 } });
+    expect(html).toContain('class="warn" title="running setup-php">pre-warm: warming');
+    expect(html).toContain('data-action="profile-prewarm" data-id="1"');
+    expect(html).not.toContain('data-action="profile-prewarm" data-id="2"'); // cache off: nothing to warm
+    expect(renderProfiles([{ ...profiles[0], isolated: true }], null)).not.toContain("profile-prewarm");
+    H.authed().on("POST /api/profiles/1/prewarm", { ok: true });
+    await H.app.boot();
+    await H.click('[data-tab="profiles"]');
+    await H.click('[data-action="profile-prewarm"][data-id="1"]');
+    expect(H.last("/api/profiles/1/prewarm")).toBeTruthy();
+    expect(H.q("[data-flash]").textContent).toContain("Pre-warm started");
+  });
+
   test("profiles: edit, cancel, delete, create, update", async () => {
     H.authed()
       .on("DELETE /api/profiles/2", { ok: true })

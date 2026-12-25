@@ -1027,6 +1027,13 @@ describe("Orchestrator", () => {
     chmodSync(join(dir2, "sub"), 0o700);
   });
 
+  test("commitCacheImage commits through the local host with the cache TTL (pre-warm, #79)", async () => {
+    const c = setup();
+    c.exec.on((x) => (x[1] === "image" && x[2] === "inspect" ? { code: 1 } : undefined));
+    expect(await c.orch.commitCacheImage("ghaar-prewarm-1", "ghaar-cache/universal:latest")).toBe(true);
+    expect(c.exec.find((x) => x[1] === "commit")[0]).toEqual(["docker", "commit", "ghaar-prewarm-1", "ghaar-cache/universal:latest"]);
+  });
+
   test("default clock", () => {
     const c = setup();
     const o = new Orchestrator({ ...(c.orch as any).d, now: undefined });

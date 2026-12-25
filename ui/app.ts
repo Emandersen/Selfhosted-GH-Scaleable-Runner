@@ -188,7 +188,9 @@ export function limitsText(l: Json = {}): string {
   return parts.length ? h(parts.join(" · ")) : '<span class="dim">unlimited</span>';
 }
 
-export function renderProfiles(profiles: Json[], editing: Json | null): string {
+const PREWARM_CLASS: Record<string, string> = { ready: "ok", warming: "warn", failed: "err", skipped: "dim" };
+
+export function renderProfiles(profiles: Json[], editing: Json | null, prewarm: Record<string, Json> = {}): string {
   const p = editing ?? {};
   const form = `<form data-form="profile" data-id="${p.id ?? ""}" class="form">
     <div class="wide hi">${p.id ? `edit profile: ${h(p.name)}` : "new specialized profile"}</div>
@@ -217,8 +219,8 @@ export function renderProfiles(profiles: Json[], editing: Json | null): string {
     .map(
       (x) => `<tr><td class="hi">${h(x.name)}${x.isUniversal ? ' <span class="tag">default</span>' : ""}${x.isolated ? ' <span class="tag">isolated</span>' : ""}${x.nodeLabels?.length ? ` <span class="tag" title="required node labels">on ${h(x.nodeLabels.join(" + "))}</span>` : ""}</td>
       <td>${x.image ? h(x.image) : '<span class="dim">(default)</span>'}</td><td>${h(["self-hosted-autoscale", ...x.labels].join(", "))}</td>
-      <td class="r">${x.minStandby}</td><td class="r">${x.maxJobMinutes}m</td><td>${limitsText(x.limits)}</td><td>${x.autoCommitCache ? "on" : '<span class="dim">off</span>'}</td>
-      <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="profile-edit" data-id="${x.id}" class="btn">edit</button>${x.isUniversal ? "" : `<button data-action="profile-delete" data-id="${x.id}" class="btn bad">delete</button>`}</span></td></tr>`,
+      <td class="r">${x.minStandby}</td><td class="r">${x.maxJobMinutes}m</td><td>${limitsText(x.limits)}</td><td>${x.autoCommitCache ? "on" : '<span class="dim">off</span>'}${prewarm[x.id] ? ` <span data-prewarm class="${PREWARM_CLASS[prewarm[x.id].state]}" title="${h(prewarm[x.id].message)}">pre-warm: ${prewarm[x.id].state}</span>` : ""}</td>
+      <td class="r"><span class="row" style="justify-content:flex-end">${x.autoCommitCache && !x.isolated ? `<button data-action="profile-prewarm" data-id="${x.id}" class="btn" title="build the cache image from the targets' workflow setup steps now">pre-warm</button>` : ""}<button data-action="profile-edit" data-id="${x.id}" class="btn">edit</button>${x.isUniversal ? "" : `<button data-action="profile-delete" data-id="${x.id}" class="btn bad">delete</button>`}</span></td></tr>`,
     )
     .join("");
   return `<h2>runner profiles</h2>${table(["name", "image", "labels", ">standby", ">timeout", "limits", "cache", ""], rows, "no profiles")}<h2>${p.id ? "edit" : "add"}</h2>${form}`;
@@ -885,7 +887,7 @@ export class App {
     const views: Record<Tab, () => string> = {
       setup: () => renderSetup(this.data.setup ?? null, this.data.app ?? null, this.data.targets ?? [], this.data.profiles ?? [], this.data.picker ?? null, this.verify),
       dashboard: () => (this.status ? renderDashboard(this.status, [], this.filter, now) + renderDebug(this.status.debug ?? [], this.term, now) : ""),
-      profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
+      profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile, this.status?.prewarm ?? {}),
       nodes: () => (this.data.nodes ? renderNodes(this.data.nodes, this.editingNode, this.joinInfo, now) : ""),
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify, this.status?.watcher?.rateLimits ?? []) + renderScanFor(this.data.targets ?? [], this.scanOpen),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderEgress(this.data.egress ?? null, now) + renderFlaky(this.data.flaky ?? null) + renderSlowSteps(this.data.slow ?? null) + renderUsage(this.data.usage ?? null),
@@ -955,6 +957,8 @@ export class App {
         return this.run(() => this.api("POST", "/api/actions/kill-all", {}), "All runners killed.");
       case "spawn":
         return this.run(() => this.api("POST", "/api/actions/spawn", {}), "Spawned a standby runner.");
+      case "profile-prewarm":
+        return this.run(() => this.api("POST", `/api/profiles/${id}/prewarm`, {}), "Pre-warm started: the cache column shows progress, the dashboard log shows its output.");
       case "profile-edit":
         this.editingProfile = this.data.profiles.find((p: Json) => p.id === id);
         return this.render();
