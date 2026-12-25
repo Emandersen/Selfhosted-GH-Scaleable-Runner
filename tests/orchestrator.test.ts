@@ -1092,6 +1092,26 @@ describe("Orchestrator", () => {
   });
 
 
+  test("a docker that can't export runner layers turns job commits off once, without an error banner (#79)", async () => {
+    const c = setup();
+    c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0, autoCommitCache: true });
+    await c.orch.init();
+    c.exec.on((x) => (x[1] === "image" && x[2] === "inspect" ? { code: 1 } : x[1] === "commit" ? { code: 1, stderr: "failed to export layer: CreateDiff: mount callback failed: lstat …/hooks: no such file or directory" } : undefined));
+    const finish = async (id: number) => {
+      await c.orch.dispatch(c.target, id);
+      const r = [...c.orch.runners.values()].find((x) => x.jobId === id)!;
+      c.exec.log(r.name, "Running job: build");
+      r.result = "Succeeded";
+      c.exec.exit(r.name, 0);
+      await r.exited;
+    };
+    await finish(1);
+    expect(c.orch.commitUnsupported).toBe(true);
+    expect(c.orch.lastError).toBeNull();
+    await finish(2);
+    expect(c.exec.find((x) => x[1] === "commit")).toHaveLength(1); // not tried again
+  });
+
   test("default clock", () => {
     const c = setup();
     const o = new Orchestrator({ ...(c.orch as any).d, now: undefined });

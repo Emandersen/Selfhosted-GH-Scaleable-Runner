@@ -855,13 +855,23 @@ export class Orchestrator {
     return code === 0 && r.jobName ? "succeeded" : "failed";
   }
 
+  /**
+   * Docker on the containerd snapshotter can't commit runner containers: it fails to export the mountpoints
+   * created for their bind mounts. Once seen, job commits stop (until restart) and pre-warm builds the cache.
+   */
+  commitUnsupported = false;
+
   private async commitCache(r: RunnerState, host: RunnerHost): Promise<void> {
+    if (this.commitUnsupported) return;
     try {
       if (await host.commitCache(r.name, r.cacheRef, this.d.store.getSettings().cacheTtlDays)) this.d.logs.publish(r.name, `[ghaar] cached image saved as ${r.cacheRef}`);
     } catch (e) {
       if (e instanceof CommitRefused) {
         r.commitRefused = e.files;
         this.d.logs.publish(r.name, `[ghaar] ${e.message}`);
+      } else if (/failed to export layer|CreateDiff/.test((e as Error).message)) {
+        this.commitUnsupported = true;
+        this.d.logs.publish("orchestrator", "[ghaar] this Docker setup can't commit runner containers (containerd snapshotter + bind mounts), so cache images come from pre-warm builds only; job commits are off until restart");
       } else this.recordError(`cache commit failed: ${(e as Error).message}`);
     }
   }
