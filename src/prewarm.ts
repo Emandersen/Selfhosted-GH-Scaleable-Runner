@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { StreamHandle } from "./exec.ts";
 import type { Profile, Target } from "./types.ts";
 
@@ -122,7 +123,26 @@ export interface PrewarmDeps {
   defaultImage: string;
   hostDataDir: string;
   log: (runner: string, line: string) => void;
+  /** Keeps learned workflow files across restarts. */
+  persist?: { load(): Record<string, string[]>; save(data: Record<string, string[]>): void };
   now?: () => number;
+}
+
+/** JSON file for Prewarmer.learned; a missing or corrupt file starts empty. */
+export function learnedFile(path: string): NonNullable<PrewarmDeps["persist"]> {
+  return {
+    load: () => {
+      try {
+        return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Record<string, string[]>) : {};
+      } catch {
+        return {};
+      }
+    },
+    save: (data) => {
+      writeFileSync(`${path}.tmp`, JSON.stringify(data));
+      renameSync(`${path}.tmp`, path);
+    },
+  };
 }
 
 export class Prewarmer {
@@ -134,6 +154,7 @@ export class Prewarmer {
 
   constructor(private d: PrewarmDeps) {
     this.now = d.now ?? Date.now;
+    for (const [id, texts] of Object.entries(d.persist?.load() ?? {})) this.learned.set(Number(id), texts);
   }
 
   /** Warms every profile the given (enabled) targets use; concurrent calls for a profile share one run. */
@@ -147,6 +168,7 @@ export class Prewarmer {
   learn(targetId: number, texts: string[]): void {
     const changed = JSON.stringify(this.learned.get(targetId)) !== JSON.stringify(texts);
     this.learned.set(targetId, texts);
+    if (changed) this.d.persist?.save(Object.fromEntries(this.learned));
     const t = this.d.targets().find((x) => x.id === targetId);
     if (changed && t) void this.warm(t.profileId, this.d.targets().filter((x) => x.enabled && x.profileId === t.profileId));
   }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { extractSetupSteps, Prewarmer, workflowFiles, warmScript, type PrewarmDeps } from "../src/prewarm.ts";
+import { extractSetupSteps, learnedFile, Prewarmer, workflowFiles, warmScript, type PrewarmDeps } from "../src/prewarm.ts";
 import type { Profile, Target } from "../src/types.ts";
 import { tempDir } from "./helpers.ts";
 
@@ -255,6 +255,21 @@ describe("Prewarmer", () => {
     const p = new Prewarmer(f.d);
     await p.warm(1, []);
     expect(p.states.get(1)!.at).toBeGreaterThan(1_700_000_000_000);
+  });
+});
+
+describe("learned workflow persistence", () => {
+  test("learned files survive a restart; missing or corrupt file starts empty", async () => {
+    const path = join(tempDir(), "learned.json");
+    const store = learnedFile(path);
+    expect(store.load()).toEqual({});
+    const f = fakes({ files: async () => [], persist: store });
+    new Prewarmer(f.d).learn(1, [wf]);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ 1: [wf] });
+    const again = new Prewarmer(fakes({ persist: learnedFile(path) }).d);
+    expect(again.learned.get(1)).toEqual([wf]);
+    writeFileSync(path, "{not json");
+    expect(learnedFile(path).load()).toEqual({});
   });
 });
 

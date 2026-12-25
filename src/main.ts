@@ -25,7 +25,7 @@ import { SloMonitor, sloSetting } from "./slo.ts";
 import { auditPrune, DiskGuard, dockerDiskOps } from "./disk.ts";
 import { EgressAudit, EgressLog, egressNotice } from "./egress.ts";
 import { scanNotice, scanStaleTargets, WorkflowScanner } from "./workflow-scan.ts";
-import { Prewarmer, workflowFiles } from "./prewarm.ts";
+import { learnedFile, Prewarmer, workflowFiles } from "./prewarm.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -135,6 +135,7 @@ export async function startApp(opts: AppOptions) {
     defaultImage: cfg.defaultImage,
     hostDataDir: cfg.hostDataDir,
     log: logs.publish.bind(logs),
+    persist: learnedFile(join(cfg.dataDir, "prewarm-workflows.json")),
   });
   const diskRef: { guard?: DiskGuard } = {};
   const handler = createHandler({
