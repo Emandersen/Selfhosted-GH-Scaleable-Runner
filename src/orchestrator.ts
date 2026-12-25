@@ -84,6 +84,8 @@ export interface RunnerState {
   tail: string[];
   logHandle: LineStream | null;
   exited: Promise<void>;
+  /** Settles once the container start finished or failed; until then `exited` is only a placeholder. */
+  up?: Promise<void>;
 }
 
 const LOG_TAIL = 500;
@@ -533,6 +535,8 @@ export class Orchestrator {
       logHandle: null,
       exited: Promise.resolve(),
     };
+    let markUp!: () => void;
+    r.up = new Promise<void>((res) => (markUp = res));
     this.runners.set(name, r);
     try {
       const started = await host.start({
@@ -555,6 +559,7 @@ export class Orchestrator {
     } catch (e) {
       this.runners.delete(name);
       this.d.egress?.release(name);
+      markUp();
       throw e;
     }
     r.ready = true;
@@ -564,6 +569,7 @@ export class Orchestrator {
     r.exited = host.wait(name).then((code) => this.handleExit(r, code));
     // Drain / kill-all may have run while this container was still being created.
     if (r.cancelled || (r.kind === "standby" && (this.draining || this.stopping))) await host.rm([name]);
+    markUp();
     return r;
   }
 
@@ -860,6 +866,8 @@ export class Orchestrator {
     const all = [...this.runners.values()];
     for (const r of all) r.cancelled = true;
     await this.rmRunners(all);
+    // A runner still being created has no real exit promise yet: wait for its start to settle first.
+    await Promise.all(all.map((r) => r.up));
     await Promise.all(all.map((r) => r.exited));
     await this.startupHygiene();
   }
