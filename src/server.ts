@@ -664,7 +664,7 @@ export function createHandler(d: ServerDeps) {
       if (method === "PUT") {
         const p = store.updateProfile(id, parseProfileInput(await body(req)));
         if (!p) throw new HttpError(404, "profile not found");
-        void orch.reconcile();
+        orch.resumeProfile(id); // saving is how a crash-looping profile gets fixed
         return json(p);
       }
       if (method === "DELETE") {

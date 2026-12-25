@@ -17,7 +17,7 @@ fi
 # every sudo then waits on a DNS lookup (minutes per job). Map it to loopback.
 HOSTS="${GHAAR_HOSTS_FILE:-/etc/hosts}" HN="$(hostname 2>/dev/null)"
 if [ -n "$HN" ] && ! grep -qE "[[:space:]]$HN([[:space:]]|$)" "$HOSTS" 2>/dev/null; then
-  printf '127.0.0.1\t%s\n' "$HN" >> "$HOSTS" 2>/dev/null || printf '127.0.0.1\t%s\n' "$HN" | sudo -n tee -a "$HOSTS" >/dev/null 2>&1 || echo "[ghaar] could not map hostname $HN in $HOSTS"
+  { printf '127.0.0.1\t%s\n' "$HN" >> "$HOSTS"; } 2>/dev/null || printf '127.0.0.1\t%s\n' "$HN" | sudo -n tee -a "$HOSTS" >/dev/null 2>&1 || echo "[ghaar] could not map hostname $HN in $HOSTS"
 fi
 JIT_FILE="${GHAAR_JIT_FILE:-/tmp/.jit}"
 echo "[ghaar] standby: waiting for JIT config"

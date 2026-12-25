@@ -21,7 +21,7 @@ interface Ctx {
   fetch: FakeFetch;
   logs: LogBus;
   orch: Orchestrator;
-  alerts: { title: string; message: string }[];
+  alerts: { title: string; message: string; fields?: { name: string; value: string }[] }[];
   target: Target;
   clock: { now: number };
 }
@@ -746,6 +746,62 @@ describe("Orchestrator", () => {
     expect(c.orch.jobStatus({ ...base, jobName: "b" }, 2)).toBe("failed");
     // never picked up a job (crashed at boot): failed even on exit 0
     expect(c.orch.jobStatus({ ...base, jobName: null }, 0)).toBe("failed");
+  });
+
+  test("crash-loop breaker: runners dying before any job pause their profile with a single alert", async () => {
+    const c = setup();
+    await c.orch.init();
+    const standby = async () => {
+      await until(() => [...c.orch.runners.values()].some((r) => r.kind === "standby" && r.ready));
+      return [...c.orch.runners.values()].find((r) => r.kind === "standby" && r.ready)!;
+    };
+    const crash = async (line: string) => {
+      const r = await standby();
+      r.tail.push(line);
+      c.exec.exit(r.name, 1);
+      await r.exited;
+    };
+    // two crashes, then a runner that actually starts a job: the count resets
+    await crash("boom 0");
+    await crash("boom 1");
+    const ok = await standby();
+    c.orch.onLog(ok, "Running job: build");
+    ok.result = "Succeeded";
+    c.exec.exit(ok.name, 0);
+    await ok.exited;
+    expect(c.orch.crashPaused.size).toBe(0);
+    // three in a row trip it: one alert carrying the last output, no per-job spam
+    await crash("boom 2");
+    await crash("boom 3");
+    await crash("permission denied: /tmp/.jit");
+    expect(c.orch.crashPaused.has(1)).toBe(true);
+    expect(c.alerts.map((a) => a.title)).toEqual(["Runners keep failing at startup: universal"]);
+    expect(c.alerts[0]!.fields![0]!.value).toContain("permission denied: /tmp/.jit");
+    expect(c.orch.lastError).toContain("spawning paused");
+    // paused: no standby refill, dispatch refuses and says why
+    await c.orch.reconcile();
+    expect(c.orch.counts().standby).toBe(0);
+    expect(await c.orch.dispatch(c.target, 42)).toBe(false);
+    expect(c.orch.status().waiting).toMatchObject([{ jobId: 42, reason: "profile universal paused: its runners keep failing at startup" }]);
+    expect(await c.orch.dispatch(c.target)).toBe(false);
+    // resume (drain's resume button, or saving the profile) lifts it
+    c.orch.resume();
+    expect(c.orch.crashPaused.size).toBe(0);
+    await until(() => c.orch.counts().standby === 1);
+  });
+
+  test("a runner with no tail still produces a readable breaker alert", async () => {
+    const c = setup();
+    await c.orch.init();
+    for (let i = 0; i < 3; i++) {
+      await until(() => [...c.orch.runners.values()].some((r) => r.kind === "standby" && r.ready));
+      const r = [...c.orch.runners.values()].find((x) => x.kind === "standby" && x.ready)!;
+      c.exec.exit(r.name, 1);
+      await r.exited;
+    }
+    expect(c.alerts[0]!.fields![0]!.value).toBe("(none)");
+    c.orch.resumeProfile(1);
+    expect(c.orch.crashPaused.size).toBe(0);
   });
 
   test("standby crash is replaced without history", async () => {

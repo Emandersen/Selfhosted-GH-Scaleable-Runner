@@ -100,6 +100,10 @@ export function buildRunArgs(s: RunnerSpec): string[] {
     ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
     ...limitFlags(s.limits),
     // Like GitHub-hosted runners, steps reach published service/sibling ports on localhost.
+    // Our hooks and handoff files assume root (as act images do); images like catthehacker full set USER 1001.
+    // A --user in the profile's extra flags still wins, since those come later.
+    "--user",
+    "0:0",
     ...(s.isolated ? [] : ["--network", "host"]),
     ...(s.addHosts ?? []).flatMap((h) => ["--add-host", h]),
     ...shellSplit(s.extraFlags),
