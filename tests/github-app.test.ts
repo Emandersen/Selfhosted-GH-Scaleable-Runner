@@ -4,6 +4,7 @@ import { createVerify, generateKeyPairSync } from "node:crypto";
 import { join } from "node:path";
 import { appJwt, appManifest, APP_PERMISSIONS, GitHubApp, Tokens, type AppConfig } from "../src/github-app.ts";
 import { GitHub, GitHubAuthError } from "../src/github.ts";
+import { encrypt } from "../src/crypto.ts";
 import { FakeFetch, jsonRes, tempDir, testStore } from "./helpers.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -84,7 +85,8 @@ describe("GitHubApp", () => {
     expect(app.settingsUrl(r)).toBe("https://gh/settings/apps/s/permissions");
     expect(app.settingsUrl({ ...r, owner: undefined })).toBe("https://gh/settings/apps/s/permissions");
     expect(app.config()!.pem).toBe(PEM);
-    expect(store.getRaw("githubApp")).not.toContain("PRIVATE KEY");
+    expect(store.getRaw("githubApps")).not.toContain("PRIVATE KEY");
+    expect(app.config()!.webhookSecret).toBe("whs"); // per app (#75)
     await expect(app.convert("bad")).rejects.toThrow("GitHub App creation failed: HTTP 404");
   });
 
@@ -328,5 +330,67 @@ describe("org installation (#2)", () => {
     // a PAT still lists the org's repos
     const pat = await new GitHub(f.fn, "https://api").reposFor(org, "ghp_pat");
     expect(pat).toEqual(["acme/public-not-selected"]);
+  });
+});
+
+describe("multiple GitHub Apps (#75)", () => {
+  const ORG_APP: AppConfig = { id: 7, slug: "ghaar-org", clientId: "Iv1.o", pem: PEM, htmlUrl: "https://gh/apps/ghaar-org", owner: { login: "acme", type: "Organization" }, webhookSecret: "orgsec" };
+  const iss = (init: RequestInit) => decode(String((init.headers as Record<string, string>).Authorization).replace(/^Bearer /, "").split(".")[1]!).iss;
+
+  function twoApps() {
+    const c = setup();
+    c.store.setGitHubApp(ORG_APP);
+    // each app's JWT only lists its own installations
+    c.f.on("GET", /\/app\/installations\?per_page=100$/, (_u, init) =>
+      jsonRes(iss(init) === "42" ? [{ id: 100, account: { login: "me", type: "User" }, repository_selection: "selected" }] : [{ id: 200, account: { login: "acme", type: "Organization" }, repository_selection: "all" }]),
+    );
+    c.f.on("POST", /\/app\/installations\/(100|200)\/access_tokens$/, (u, init) => jsonRes({ token: `ghs_${/(\d+)\/access/.exec(u)![1]}_by_${iss(init)}`, expires_at: new Date(NOW + 3600_000).toISOString() }, 201));
+    c.f.on("GET", /\/installation\/repositories/, () => jsonRes({ repositories: [{ full_name: "me/tool", archived: false }] }));
+    return c;
+  }
+
+  test("store keeps a list; the single-app key of older versions is read and migrated on the next write", () => {
+    const s = testStore();
+    expect(s.getGitHubApps()).toEqual([]);
+    s.setRaw("githubApp", encrypt((s as any).key, JSON.stringify(CFG)));
+    expect(s.getGitHubApps()).toEqual([CFG]);
+    s.setGitHubApp(ORG_APP);
+    expect(s.getRaw("githubApp")).toBeNull();
+    expect(s.getGitHubApps()).toEqual([CFG, ORG_APP]);
+    s.setGitHubApp({ ...CFG, slug: "renamed" }); // same id: replaced in place
+    expect(s.getGitHubApps().map((a) => a.slug)).toEqual(["renamed", "ghaar-org"]);
+    s.removeGitHubApp(42);
+    expect(s.getGitHubApp()).toEqual(ORG_APP);
+    // a legacy key that duplicates a listed app isn't shown twice
+    s.setRaw("githubApp", encrypt((s as any).key, JSON.stringify(ORG_APP)));
+    expect(s.getGitHubApps()).toEqual([ORG_APP]);
+    s.clearGitHubApp();
+    expect(s.getGitHubApps()).toEqual([]);
+  });
+
+  test("tokens are minted by the app that owns the installation; sync and the picker cover every app", async () => {
+    const c = twoApps();
+    expect(await c.app.installationToken(200)).toBe("ghs_200_by_7");
+    expect(await c.app.installationToken(100)).toBe("ghs_100_by_42");
+    expect(await c.app.installationToken(999)).toBeNull(); // nobody's installation, with two apps connected
+    const r = await c.app.sync();
+    expect(r.installations.map((i) => i.account)).toEqual(["me", "acme"]);
+    expect(c.store.listTargets().map((t) => t.name).sort()).toEqual(["acme", "me/tool"]);
+    expect((await c.app.available()).map((i) => i.account)).toEqual(["me", "acme"]);
+    expect(c.app.byId(7)?.slug).toBe("ghaar-org");
+    expect(c.app.byId(1)).toBeNull();
+    expect(c.app.oauthConfig()).toBeNull();
+    c.store.setGitHubApp({ ...ORG_APP, clientSecret: "s".repeat(40) });
+    expect(c.app.oauthConfig()?.id).toBe(7);
+  });
+
+  test("disconnecting one app keeps the other; disconnecting all clears them", async () => {
+    const c = twoApps();
+    c.app.disconnect(42);
+    expect(c.app.configs().map((a) => a.id)).toEqual([7]);
+    c.app.disconnect();
+    expect(c.app.configs()).toEqual([]);
+    await expect(c.app.sync()).rejects.toThrow("no GitHub App is connected");
+    await expect(c.app.available()).rejects.toThrow("no GitHub App is connected");
   });
 });

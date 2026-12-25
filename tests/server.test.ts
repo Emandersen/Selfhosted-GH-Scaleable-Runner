@@ -435,7 +435,8 @@ describe("GitHub App routes", () => {
     const cb = await c.call("GET", `/api/github-app/callback?code=c1&state=${state}`);
     expect(cb.status).toBe(302);
     expect(cb.headers.get("location")).toBe("https://gh/apps/ghaar-x/installations/new");
-    expect(c.store.getSettings().webhookSecret).toBe("whsec");
+    expect(c.store.getGitHubApp()!.webhookSecret).toBe("whsec"); // stored on the app, not the global setting (#75)
+    expect(c.store.getSettings().webhookSecret).toBe("");
     expect(c.logs.recent().some((l) => l.line.includes("GitHub App ghaar-x created"))).toBe(true);
     // state is single-use
     expect((await c.j("GET", `/api/github-app/callback?code=c1&state=${state}`)).status).toBe(400);
@@ -514,6 +515,28 @@ describe("GitHub App webhooks", () => {
     await until(() => c.logs.recent().some((l) => l.line.includes("GitHub App sync after installation failed: no GitHub App is connected")));
   });
 
+  test("several GitHub Apps (#75): each app's own webhook secret verifies; status lists every app; ?app= picks one", async () => {
+    const c = setup();
+    await c.login();
+    c.store.setGitHubApp({ id: 1, slug: "s", clientId: "c", pem: PEM, htmlUrl: "https://gh/apps/s", webhookSecret: "first" });
+    c.store.setGitHubApp({ id: 2, slug: "org-app", clientId: "c2", pem: PEM, htmlUrl: "https://gh/apps/org-app", owner: { login: "acme", type: "Organization" }, webhookSecret: "second" });
+    const signWith = (secret: string) => `sha256=${hmacSha256Hex(secret, "{}")}`;
+    expect((await c.j("POST", "/api/webhooks/github", "{}", { "x-github-event": "ping", "x-hub-signature-256": signWith("second") })).status).toBe(200);
+    expect((await c.j("POST", "/api/webhooks/github", "{}", { "x-github-event": "ping", "x-hub-signature-256": signWith("first") })).status).toBe(200);
+    expect((await c.j("POST", "/api/webhooks/github", "{}", { "x-github-event": "ping", "x-hub-signature-256": signWith("nope") })).status).toBe(401);
+    // one app answers, the other errors: both listed, installations merged
+    let calls = 0;
+    c.fetch.on("GET", /\/app\/installations/, () => (++calls === 1 ? jsonRes([{ id: 3, account: { login: "me", type: "User" }, repository_selection: "all" }]) : jsonRes({ message: "Bad credentials" }, 401)));
+    const st = (await c.j("GET", "/api/github-app")).body;
+    expect(st.apps.map((a: { slug: string; owner: string | null; error: string | null }) => [a.slug, a.owner, !!a.error])).toEqual([["s", null, false], ["org-app", "acme", true]]);
+    expect(st.installations).toHaveLength(1);
+    expect(st.apps[1].installUrl).toBe("https://gh/apps/org-app/installations/new");
+    // ?app= targets one app; unknown ids are "not connected"; DELETE ?app= removes just that one
+    expect((await c.j("POST", "/api/github-app/webhook/test?app=99", {})).status).toBe(400);
+    expect((await c.j("DELETE", "/api/github-app?app=2", {})).body).toEqual({ ok: true });
+    expect(c.store.getGitHubApps().map((a) => a.id)).toEqual([1]);
+  });
+
   test("status shows hook health; public URL and test endpoints", async () => {
     const c = setup();
     await c.login();
@@ -546,12 +569,12 @@ describe("GitHub App webhooks", () => {
       secretCreated: true,
     });
     // a secret is minted, stored, and sent to GitHub in the same call; later saves keep it
-    const secret = c.store.getSettings().webhookSecret;
+    const secret = c.store.getGitHubApp()!.webhookSecret;
     expect(secret).toMatch(/^[0-9a-f]{64}$/);
     expect(patches[0]).toEqual({ url: "https://ghaar.example.com/api/webhooks/github", content_type: "json", insecure_ssl: "0", secret });
     expect((await c.j("POST", "/api/github-app/webhook", { publicUrl: "https://b.example.com" })).body.secretCreated).toBe(false);
     expect(patches[1].secret).toBeUndefined();
-    expect(c.store.getSettings().webhookSecret).toBe(secret);
+    expect(c.store.getGitHubApp()!.webhookSecret).toBe(secret);
     expect((await c.j("POST", "/api/github-app/webhook/test", {})).body.error).toContain("no deliveries to resend yet");
     deliveries = [{ id: 77, event: "workflow_job", action: "queued", status_code: 502, delivered_at: "2026-01-01T00:00:00Z", redelivery: false }];
     expect((await c.j("POST", "/api/github-app/webhook/test", {})).body).toEqual({ ok: true });

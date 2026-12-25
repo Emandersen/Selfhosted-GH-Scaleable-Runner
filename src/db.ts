@@ -558,18 +558,41 @@ export class Store {
     this.setRaw(`scan:${targetId}`, JSON.stringify(r));
   }
 
-  // ---- GitHub App ----
-  getGitHubApp(): AppConfig | null {
-    const raw = this.getRaw("githubApp");
-    return raw ? (JSON.parse(decrypt(this.key, raw)) as AppConfig) : null;
+  // ---- GitHub Apps (#75: one per account/org; the single "githubApp" key of older versions is read too) ----
+  getGitHubApps(): AppConfig[] {
+    const raw = this.getRaw("githubApps");
+    const apps = raw ? (JSON.parse(decrypt(this.key, raw)) as AppConfig[]) : [];
+    const legacy = this.getRaw("githubApp");
+    const old = legacy ? (JSON.parse(decrypt(this.key, legacy)) as AppConfig) : null;
+    return old && !apps.some((a) => a.id === old.id) ? [old, ...apps] : apps;
   }
 
+  /** The first app (Sign in with GitHub and single-app callers). */
+  getGitHubApp(): AppConfig | null {
+    return this.getGitHubApps()[0] ?? null;
+  }
+
+  /** Adds an app or replaces the one with the same id. */
   setGitHubApp(cfg: AppConfig): void {
-    this.setRaw("githubApp", encrypt(this.key, JSON.stringify(cfg)));
+    const apps = this.getGitHubApps();
+    const i = apps.findIndex((a) => a.id === cfg.id);
+    if (i >= 0) apps[i] = cfg;
+    else apps.push(cfg);
+    this.writeApps(apps);
+  }
+
+  removeGitHubApp(id: number): void {
+    this.writeApps(this.getGitHubApps().filter((a) => a.id !== id));
   }
 
   clearGitHubApp(): void {
+    this.writeApps([]);
+  }
+
+  private writeApps(apps: AppConfig[]): void {
     this.db.query("DELETE FROM settings WHERE key = 'githubApp'").run();
+    if (apps.length) this.setRaw("githubApps", encrypt(this.key, JSON.stringify(apps)));
+    else this.db.query("DELETE FROM settings WHERE key = 'githubApps'").run();
   }
 
   // ---- targets ----

@@ -227,28 +227,38 @@ export function renderProfiles(profiles: Json[], editing: Json | null, prewarm: 
 }
 
 /** GitHub App panel: one-click app creation, then GitHub's own install / repo-access screen. */
-export function renderGitHubApp(a: Json | null, now = Date.now()): string {
-  if (!a) return `<p class="note">loading github app status…</p>`;
-  if (!a.configured) {
-    return `<form data-form="github-app" class="form">
-      <div class="wide"><span class="hi">connect github</span> <span class="dim">— creates a private GitHub App for this orchestrator, then lets you pick which repos/orgs it can use. No PATs needed; tokens are short-lived and minted automatically.</span></div>
-      ${field("orchestrator url", `<input name="baseUrl" required value="${h(a.suggestedBaseUrl)}">`, "where your browser reaches this UI; GitHub redirects back here")}
+function appForm(a: Json, title: string, blurb: string): string {
+  return `<form data-form="github-app" class="form">
+      <div class="wide"><span class="hi">${title}</span> <span class="dim">— ${blurb}</span></div>
+      ${field("orchestrator url", `<input name="baseUrl" required value="${h(a.suggestedBaseUrl ?? "")}">`, "where your browser reaches this UI; GitHub redirects back here")}
       ${field("app owner org", `<input name="owner" placeholder="(your personal account)">`, "optional: create the app under an organization")}
       <div class="wide row"><button class="btn pri">connect github ↗</button></div>
     </form>`;
+}
+
+export function renderGitHubApp(a: Json | null, now = Date.now()): string {
+  if (!a) return `<p class="note">loading github app status…</p>`;
+  if (!a.configured) {
+    return appForm(a, "connect github", "creates a private GitHub App for this orchestrator, then lets you pick which repos/orgs it can use. No PATs needed; tokens are short-lived and minted automatically.");
   }
+  // One row per connected app (#75); a private app can only be installed on the account that owns it.
+  const apps: Json[] = a.apps ?? [{ id: null, slug: a.slug, owner: null, htmlUrl: a.htmlUrl, installUrl: a.installUrl, error: null }];
+  const appRows = apps
+    .map((x) => `<tr><td class="hi"><a href="${h(x.htmlUrl)}" target="_blank" rel="noopener">${h(x.slug)}</a></td><td>${x.owner ? h(x.owner) : '<span class="dim">personal</span>'}</td>
+      <td>${x.error ? `<span class="err">${h(x.error)}</span>` : ""}</td>
+      <td class="r"><span class="row" style="justify-content:flex-end"><a class="btn" href="${h(x.installUrl)}">install / change repo access ↗</a><button data-action="app-disconnect" data-id="${x.id ?? ""}" class="btn bad">disconnect</button></span></td></tr>`)
+    .join("");
   const rows = (a.installations as Json[])
     .map((i) => `<tr><td class="hi">${h(i.account)}</td><td>${i.type === "Organization" ? "org" : "user"}</td><td>${i.selection === "all" ? "all repos" : "selected repos"}</td></tr>`)
     .join("");
-  return `<div class="row">
-      <span>github app <a href="${h(a.htmlUrl)}" target="_blank" rel="noopener">${h(a.slug)}</a></span>
-      <a class="btn pri" href="${h(a.installUrl)}">install / change repo access ↗</a>
-      <button data-action="app-pick" class="btn">choose repositories</button>
+  return `${table(["github app", "owner", "", ""], appRows, "")}
+    <div class="row">
+      <button data-action="app-pick" class="btn pri">choose repositories</button>
       <button data-action="app-sync" class="btn">sync targets</button>
-      <button data-action="app-disconnect" class="btn bad">disconnect</button>
     </div>
-    ${a.error ? `<p class="err">${h(a.error)}</p>` : ""}
+    ${a.error && !a.apps ? `<p class="err">${h(a.error)}</p>` : ""}
     ${table(["installed on", "type", "access"], rows, "not installed anywhere yet — use “install”")}
+    <details data-add-app><summary>add another GitHub App <span class="dim">· e.g. owned by an organization</span></summary>${appForm(a, "add a GitHub App", "a private app can only be installed on its owner, so create one under each organization you want to serve")}</details>
     <details data-more><summary>webhooks &amp; sign in with github <span class="dim">· optional</span></summary>
     ${renderWebhook(a, now)}
     <form data-form="oauth-secret" class="form" data-oauth>
@@ -1068,8 +1078,8 @@ export class App {
         this.data.picker = null;
         return this.render();
       case "app-disconnect":
-        if (!this.d.confirm("Disconnect the GitHub App? Targets using it stop working until reconnected. (Delete the app itself on GitHub.)")) return;
-        return this.run(() => this.api("DELETE", "/api/github-app", {}), "GitHub App disconnected.");
+        if (!this.d.confirm("Disconnect this GitHub App? Targets using it stop working until reconnected. (Delete the app itself on GitHub.)")) return;
+        return this.run(() => this.api("DELETE", `/api/github-app${el.dataset.id ? `?app=${el.dataset.id}` : ""}`, {}), "GitHub App disconnected.");
       case "prepull":
         return this.run(() => this.api("POST", "/api/actions/prepull", {}), "Pulling profile images — progress in the log.");
       case "token-revoke":
