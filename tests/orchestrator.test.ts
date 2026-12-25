@@ -635,6 +635,8 @@ describe("Orchestrator", () => {
     expect(c.exec.calls.some((x) => x.join(" ") === "docker network rm github_network_1")).toBe(true);
     expect(c.exec.calls.some((x) => x.join(" ") === "docker volume rm -f cachevol")).toBe(true);
     expect(c.exec.calls.some((x) => x[1] === "tag")).toBe(false); // refused: candidate never promoted
+    // both scans run as root: as the image's USER, find would skip homes it can't read and the two would differ
+    for (const scan of c.exec.find((x) => x[1] === "run" && x.includes("none"))) expect(scan.slice(2, 8)).toEqual(["--rm", "--network", "none", "--user", "0:0", "--entrypoint"]);
     expect(c.exec.calls.some((x) => x[1] === "rmi" && x[3]!.includes(":candidate-"))).toBe(true);
     expect(c.alerts.at(-1)).toMatchObject({ title: "Cleanup check: build", message: expect.stringContaining("left behind 1 networks, 1 volumes (removed); cache not saved: credential files /root/.docker/config.json") });
     expect(metrics.render({ runners: { active: 0, standby: 0 }, capacityMax: 1, jobsByStatus: {}, github: { requests: 0, notModified: 0, rateRemaining: null } })).toContain("ghaar_cleanup_leftovers_total 1");

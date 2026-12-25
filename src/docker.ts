@@ -100,7 +100,8 @@ export class Docker {
   async credentialScan(image: string): Promise<string[]> {
     const names = [".jit", ".credentials", ".credentials_rsaparams", ".runner", "config.json", ".git-credentials", ".npmrc", ".netrc", ".pypirc", "id_*", "credentials", "config", "hosts.yml"];
     const find = `find /root /home /etc /usr/local /opt -xdev -path /opt/hostedtoolcache -prune -o \\( ${names.map((n) => `-name '${n}'`).join(" -o ")} \\) -print 2>/dev/null; true`;
-    const out = await this.ok(["run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c", find]);
+    // as root: as the image's own USER (e.g. 1001) find skips unreadable homes, and base/candidate scans differ
+    const out = await this.ok(["run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "sh", image, "-c", find]);
     return out.split("\n").filter(Boolean);
   }
 
