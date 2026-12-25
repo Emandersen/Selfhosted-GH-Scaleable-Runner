@@ -7,7 +7,7 @@ import type { Store } from "./db.ts";
 import type { Docker } from "./docker.ts";
 import type { Exec } from "./exec.ts";
 import { GitHubError, type FetchFn, type GitHub } from "./github.ts";
-import { CommitRefused, LocalHost, type LineStream, type RunnerHost } from "./host.ts";
+import { CommitRefused, LocalHost, type LineStream, type RunnerHost, type Adoptable } from "./host.ts";
 import { schedule, type NodeView, type PlacementRequest } from "./scheduler.ts";
 import { splitSized, sizedLimits, type SizeCaps } from "./runner-spec.ts";
 import { gpuLabels } from "./gpu.ts";
@@ -249,8 +249,47 @@ export class Orchestrator {
   }
 
   async init(): Promise<void> {
-    await this.local.init();
+    // Runners still running from before a restart keep their jobs (#83).
+    for (const a of await this.local.init()) this.adopt(a);
     await this.reconcile();
+  }
+
+  private adopt(a: Adoptable): void {
+    const profile = this.d.store.getProfile(a.profileId);
+    const target = a.assignment ? this.d.store.getTarget(a.assignment.targetId) : null;
+    if (!profile) {
+      void this.local.rm([a.name]).then(() => this.local.cleanup(a.name));
+      return;
+    }
+    const r: RunnerState = {
+      name: a.name,
+      kind: target ? "active" : "standby",
+      node: "local",
+      profileId: profile.id,
+      profileName: profile.name,
+      target: target?.name ?? null,
+      targetId: target?.id ?? null,
+      jobId: a.assignment?.jobId ?? null,
+      jobName: null,
+      result: null,
+      startedAt: this.now(),
+      assignedAt: target ? a.assignment!.assignedAt : null,
+      ready: true,
+      fromCache: false,
+      cacheRef: this.cacheRef(profile),
+      timedOut: false,
+      cancelled: false,
+      lost: false,
+      cold: false,
+      tail: [],
+      logHandle: null,
+      exited: Promise.resolve(),
+    };
+    this.runners.set(a.name, r);
+    // Full log from the start: "Running job" / result lines are parsed again, so the job is recorded correctly.
+    r.logHandle = this.local.logs(a.name, (line) => this.onLog(r, line));
+    r.exited = this.local.wait(a.name).then((code) => this.handleExit(r, code));
+    this.d.logs.publish(a.name, `[ghaar] adopted after an orchestrator restart (${target ? `job for ${target.name}` : "standby"})`);
   }
 
   startupHygiene(): Promise<void> {
@@ -586,6 +625,7 @@ export class Orchestrator {
       throw e;
     }
     r.ready = true;
+    if (assign) host.writeAssignment?.(name, { targetId: assign.target.id, jobId: assign.jobId ?? null, assignedAt: r.assignedAt! });
     const where = host.id === "local" ? "" : ` on ${host.id}`;
     this.d.logs.publish(name, `[ghaar] ${kind} runner started${where} (${profile.name}${r.fromCache ? ", cached image" : ""})`);
     r.logHandle = host.logs(name, (line) => this.onLog(r, line));
@@ -686,6 +726,7 @@ export class Orchestrator {
     }
     if (standby) {
       await place.host.writeJit(name, jit);
+      place.host.writeAssignment?.(name, { targetId: target.id, jobId: jobId ?? null, assignedAt: standby.assignedAt! });
       this.d.logs.publish(name, `[ghaar] standby assigned to ${target.name}`);
     } else {
       // Starting a container can take minutes on slow storage: don't make the next queued job wait for it.

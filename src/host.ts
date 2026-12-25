@@ -88,7 +88,9 @@ export interface RunnerHost {
   cleanup(name: string): Promise<void>;
   pull(image: string): Promise<void>;
   /** Removes leftovers of earlier runs (containers, directories). */
-  hygiene(): Promise<void>;
+  hygiene(keep?: string[]): Promise<void>;
+  /** Which target/job a runner serves, kept next to it so a restarted orchestrator can adopt it (#83). */
+  writeAssignment?(name: string, a: Assignment): void;
 }
 
 const RUNNER_VERSION_FILE = ".ghaar-runner-version";
@@ -96,6 +98,19 @@ const RUNNER_VERSION_FILE = ".ghaar-runner-version";
 const HYGIENE_FILTERS = ["name=^ghaar-", "label=ghaar.parent", "name=^ghr-", "label=ghr.parent"];
 const HOOKS = ["docker-tmp-wrapper.sh", "cleanup-tmp.sh", "runner-entrypoint.sh"];
 export const CACHE_DIRS = ["toolcache", "pkg/composer", "pkg/npm", "pkg/pip", "pkg/go"];
+
+export interface Assignment {
+  targetId: number;
+  jobId: number | null;
+  assignedAt: number;
+}
+
+/** A runner container that was still running when the orchestrator started (#83). */
+export interface Adoptable {
+  name: string;
+  profileId: number;
+  assignment: Assignment | null;
+}
 
 export interface LocalHostConfig {
   /** Data dir as seen by this process / by the docker host (bind mounts). */
@@ -158,12 +173,29 @@ export class LocalHost implements RunnerHost {
 
   // ---------- lifecycle ----------
   /** Hooks, cache dirs, leftovers from earlier runs, and the actions runner. */
-  async init(): Promise<void> {
+  /** Prepares the host; returns runner containers that are still running, to be adopted rather than killed (#83). */
+  async init(): Promise<Adoptable[]> {
     this.installHooks();
     for (const dir of CACHE_DIRS) mkdirSync(join(this.d.cfg.dataDir, ".cache", dir), { recursive: true });
     mkdirSync(this.d.cfg.hostTmpDir, { recursive: true });
-    await this.hygiene();
+    const live = (await this.d.docker.runningRunners()).filter((r) => /^ghaar-[0-9a-f]+$/.test(r.name));
+    const adopt = live.map((r) => ({ name: r.name, profileId: r.profileId, assignment: this.readAssignment(r.name) }));
+    await this.hygiene(adopt.map((a) => a.name));
     await this.ensureRunnerDist();
+    return adopt;
+  }
+
+  writeAssignment(name: string, a: Assignment): void {
+    writeFileSync(join(this.localTmpRoot(name), "assignment.json"), JSON.stringify(a));
+  }
+
+  private readAssignment(name: string): Assignment | null {
+    const f = join(this.localTmpRoot(name), "assignment.json");
+    try {
+      return JSON.parse(readFileSync(f, "utf8")) as Assignment;
+    } catch {
+      return null;
+    }
   }
 
   installHooks(): void {
@@ -175,14 +207,18 @@ export class LocalHost implements RunnerHost {
     }
   }
 
-  async hygiene(): Promise<void> {
+  /** Reaps GHAAR containers and their directories, except the runners in `keep` (adopted after a restart). */
+  async hygiene(keep: string[] = []): Promise<void> {
     // Also reaps containers from installs that predate the GHAAR rename (ghr-* / ghr.parent).
     const names = new Set<string>();
     for (const filter of HYGIENE_FILTERS) for (const n of await this.d.docker.ps([filter])) names.add(n);
-    await this.d.docker.rm([...names]);
-    await this.wipeChildren(this.d.cfg.hostTmpDir, this.d.cfg.hostTmpDir, (n) => n.startsWith("ghaar-") || n.startsWith("ghr-"));
+    // Siblings a kept runner's job started (services, container jobs) belong to it too.
+    const kept = new Set(keep);
+    for (const k of keep) for (const n of await this.d.docker.ps([`label=ghaar.parent=${k}`])) kept.add(n);
+    await this.d.docker.rm([...names].filter((n) => !kept.has(n)));
+    await this.wipeChildren(this.d.cfg.hostTmpDir, this.d.cfg.hostTmpDir, (n) => (n.startsWith("ghaar-") || n.startsWith("ghr-")) && !kept.has(n));
     const runners = join(this.d.cfg.dataDir, "runners");
-    await this.wipeChildren(runners, join(this.d.cfg.hostDataDir, "runners"), () => true);
+    await this.wipeChildren(runners, join(this.d.cfg.hostDataDir, "runners"), (n) => !kept.has(n));
   }
 
   private async wipeChildren(localDir: string, hostDir: string, filter: (n: string) => boolean): Promise<void> {

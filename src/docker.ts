@@ -58,6 +58,16 @@ export class Docker {
     return out ? out.split("\n") : [];
   }
 
+  /** Running GHAAR runner containers with their profile and kind labels (#83: adopted after a restart). */
+  async runningRunners(): Promise<{ name: string; profileId: number; kind: string }[]> {
+    const out = await this.ok(["ps", "--filter", "label=ghaar.managed=1", "--filter", "status=running", "--format", '{{.Names}}\t{{.Label "ghaar.profile"}}\t{{.Label "ghaar.kind"}}']);
+    return out
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => l.split("\t"))
+      .map(([name, profile, kind]) => ({ name: name!, profileId: Number(profile), kind: kind ?? "" }));
+  }
+
   async reapSiblings(parent: string): Promise<string[]> {
     const names = await this.ps([`label=ghaar.parent=${parent}`]);
     await this.rm(names);

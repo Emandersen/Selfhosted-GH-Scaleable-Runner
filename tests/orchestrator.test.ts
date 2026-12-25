@@ -878,6 +878,52 @@ describe("Orchestrator", () => {
     expect(lost).toEqual([3]);
   });
 
+  test("restart adopts running runners instead of killing their jobs (#83)", async () => {
+    const c = setup();
+    c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });
+    const tmp = (n: string) => join(c.cfg.hostTmpDir, n);
+    mkdirSync(tmp("ghaar-aa11"), { recursive: true });
+    writeFileSync(join(tmp("ghaar-aa11"), "assignment.json"), JSON.stringify({ targetId: c.target.id, jobId: 77, assignedAt: c.clock.now - 60_000 }));
+    mkdirSync(join(c.cfg.dataDir, "runners", "ghaar-aa11"), { recursive: true });
+    mkdirSync(tmp("ghaar-stale"), { recursive: true });
+    c.exec.on((x) => {
+      const s = x.join(" ");
+      if (s.includes("status=running")) return { stdout: "ghaar-aa11\t1\tactive\nghaar-bb22\t1\tstandby\nghaar-cc33\t99\tstandby\nghaar-prewarm-1\t1\t\n" };
+      if (s.includes("label=ghaar.parent=ghaar-aa11")) return { stdout: "aa11-postgres" };
+      if (x[1] === "ps" && s.includes("name=^ghaar-")) return { stdout: "ghaar-aa11\nghaar-bb22\nghaar-cc33\nghaar-stale\nghaar-prewarm-1" };
+      if (x[1] === "ps" && x.includes("label=ghaar.parent")) return { stdout: "aa11-postgres\nold-sibling" };
+      return undefined;
+    });
+    await c.orch.init();
+    const aa = c.orch.runners.get("ghaar-aa11")!;
+    expect(aa).toMatchObject({ kind: "active", targetId: c.target.id, target: "o/r", jobId: 77, assignedAt: c.clock.now - 60_000, ready: true });
+    expect(c.orch.runners.get("ghaar-bb22")).toMatchObject({ kind: "standby", targetId: null, assignedAt: null });
+    expect(c.orch.runners.has("ghaar-cc33")).toBe(false); // its profile is gone
+    const removed = c.exec.find((x) => x[1] === "rm").flat();
+    for (const kept of ["ghaar-aa11", "ghaar-bb22", "aa11-postgres"]) expect(removed).not.toContain(kept);
+    for (const gone of ["ghaar-stale", "ghaar-prewarm-1", "old-sibling", "ghaar-cc33"]) expect(removed).toContain(gone);
+    expect(existsSync(tmp("ghaar-aa11"))).toBe(true); // its workspace is kept
+    expect(existsSync(tmp("ghaar-stale"))).toBe(false);
+    expect(c.logs.recent("ghaar-aa11").at(-1)!.line).toBe("[ghaar] adopted after an orchestrator restart (job for o/r)");
+    // its job finishes normally and is recorded from the original assignment time
+    c.exec.log("ghaar-aa11", "2026-01-01 Running job: build");
+    c.exec.log("ghaar-aa11", "2026-01-01 Job build completed with result: Succeeded");
+    c.exec.exit("ghaar-aa11", 0);
+    await aa.exited;
+    expect(c.store.listJobs()[0]).toMatchObject({ jobName: "build", status: "succeeded", startedAt: c.clock.now - 60_000 });
+  });
+
+  test("runners record their assignment next to them (fresh and claimed standby) for adoption (#83)", async () => {
+    const c = setup();
+    await c.orch.init(); // one standby
+    const sb = [...c.orch.runners.values()][0]!;
+    await c.orch.dispatch(c.target, 5); // claims the standby
+    expect(JSON.parse(readFileSync(join(c.cfg.hostTmpDir, sb.name, "assignment.json"), "utf8"))).toEqual({ targetId: c.target.id, jobId: 5, assignedAt: c.clock.now });
+    await c.orch.dispatch(c.target, 6); // fresh runner
+    const fresh = [...c.orch.runners.values()].find((r) => r.jobId === 6)!;
+    expect(JSON.parse(readFileSync(join(c.cfg.hostTmpDir, fresh.name, "assignment.json"), "utf8"))).toMatchObject({ jobId: 6 });
+  });
+
   test("standby crash is replaced without history", async () => {
     const c = setup();
     await c.orch.init();
