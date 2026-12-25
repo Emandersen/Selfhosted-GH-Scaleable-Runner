@@ -695,6 +695,13 @@ describe("App", () => {
     expect(H.last("/api/auth/logout")).toBeTruthy();
   });
 
+  test("top bar shows an event-loop stall (#76)", () => {
+    const s = status({ eventLoop: { lagMs: 10, maxLagMs: 2400 } });
+    expect(renderMeta(s)).toContain('data-lag');
+    expect(renderMeta(s)).toContain("stalled 2.4s");
+    expect(renderMeta(status({ eventLoop: { lagMs: 0, maxLagMs: 300 } }))).not.toContain("data-lag");
+  });
+
   test("profiles: pre-warm state in the cache column and a pre-warm button (#79)", async () => {
     const html = renderProfiles(profiles, null, { 1: { state: "warming", message: "running setup-php", at: NOW, steps: 1 } });
     expect(html).toContain('class="warn" title="running setup-php">pre-warm: warming');

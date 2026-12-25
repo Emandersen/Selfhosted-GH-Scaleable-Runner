@@ -92,7 +92,9 @@ export function renderMeta(s: Json): string {
   const api = s.watcher.api;
   const rate = s.watcher.rate;
   const low = rate.remaining !== null && rate.remaining < rate.limit * 0.2;
-  return `<span class="${polling ? "ok" : "warn"} dot">${s.draining ? "draining" : polling ? "polling" : "paused"}</span>
+  const lag = s.eventLoop?.maxLagMs ?? 0;
+  const loop = lag >= 1000 ? `<span class="warn" data-lag title="the orchestrator's event loop was blocked; the UI was unresponsive meanwhile">stalled ${(lag / 1000).toFixed(1)}s</span> ` : "";
+  return `${loop}<span class="${polling ? "ok" : "warn"} dot">${s.draining ? "draining" : polling ? "polling" : "paused"}</span>
     <span data-rate title="${rate.remaining === null ? "rate limit not known yet" : `${rate.remaining}/${rate.limit} requests left this hour`}">api <span class="${low ? "warn" : "hi"}">${api?.lastHour ?? 0} req/h</span>${api?.requests ? ` <span class="dim" title="polls answered 304 Not Modified (free)">· ${Math.round((api.notModified / api.requests) * 100)}% free</span>` : ""}</span>`;
 }
 

@@ -31,6 +31,7 @@ import { MAX_DEBUG_MINUTES, type DebugSessions, type TermSocket, type Terminals 
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
 import type { Prewarmer } from "./prewarm.ts";
+import type { LagMonitor } from "./lag.ts";
 
 export interface ServerDeps {
   cfg: Config;
@@ -54,6 +55,8 @@ export interface ServerDeps {
   egress?: EgressLog;
   /** Builds profile cache images from workflow setup steps (#79). */
   prewarm?: Prewarmer;
+  /** Event-loop lag (#76). */
+  lag?: LagMonitor;
   /** Disk-pressure guard (#60), filled in once started. */
   disk?: { guard?: { status(): DiskStatus } };
   /** GitHub OAuth (injectable for tests). */
@@ -632,6 +635,7 @@ export function createHandler(d: ServerDeps) {
         queueWait: metrics.recentWaits(),
         maintenance: d.maintenance?.status() ?? null,
         prewarm: Object.fromEntries(d.prewarm?.states ?? []),
+        eventLoop: d.lag?.status() ?? null,
         debug: d.debug?.list() ?? [],
         disk: d.disk?.guard?.status() ?? null,
       });
@@ -1050,6 +1054,7 @@ export function createHandler(d: ServerDeps) {
       const jobsByStatus: Record<string, number> = {};
       for (const j of store.listJobs(JOB_HISTORY_LIMIT)) jobsByStatus[j.status] = (jobsByStatus[j.status] ?? 0) + 1;
       const body = metrics.render({
+        ...(d.lag ? { loop: d.lag.status() } : {}),
         runners: { active: st.capacity.active, standby: st.capacity.standby },
         capacityMax: st.capacity.max,
         jobsByStatus,

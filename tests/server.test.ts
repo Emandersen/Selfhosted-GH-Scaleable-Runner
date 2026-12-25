@@ -1406,6 +1406,7 @@ describe("pre-warm API (#79)", () => {
       return { status: r.status, body: await r.json().catch(() => null) };
     };
     expect((await call("GET", "/api/status")).body.prewarm).toEqual({ 1: { state: "ready", at: 1, steps: 2, message: "built" } });
+    expect((await call("GET", "/api/status")).body.eventLoop).toBeNull(); // no lag monitor in this handler
     const cred = c.store.createCredential("x", "ghp_x");
     await call("POST", "/api/targets", { kind: "repo", name: "o/a", credentialId: cred.id });
     await call("POST", "/api/targets", { kind: "repo", name: "o/off", credentialId: cred.id, enabled: false });

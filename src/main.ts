@@ -26,6 +26,7 @@ import { auditPrune, DiskGuard, dockerDiskOps } from "./disk.ts";
 import { EgressAudit, EgressLog, egressNotice } from "./egress.ts";
 import { scanNotice, scanStaleTargets, WorkflowScanner } from "./workflow-scan.ts";
 import { learnedFile, Prewarmer, workflowFiles } from "./prewarm.ts";
+import { LagMonitor } from "./lag.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -136,6 +137,7 @@ export async function startApp(opts: AppOptions) {
     log: logs.publish.bind(logs),
     persist: learnedFile(join(cfg.dataDir, "prewarm-workflows.json")),
   });
+  const lag = new LagMonitor({ log: logs.publish.bind(logs, "orchestrator") });
   const diskRef: { guard?: DiskGuard } = {};
   const handler = createHandler({
     cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app, detected,
@@ -149,6 +151,7 @@ export async function startApp(opts: AppOptions) {
     egress: egressLog,
     scanner,
     prewarm,
+    lag,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
@@ -177,6 +180,7 @@ export async function startApp(opts: AppOptions) {
   const scanTimer = setInterval(scanStaleTargets.bind(null, scanner, store), 10 * 60_000);
   nodes.start();
   const debugSweep = setInterval(debug.sweep.bind(debug), 30_000);
+  const lagTimer = setInterval(lag.tick.bind(lag), lag.intervalMs);
 
   const exit = opts.exit ?? process.exit.bind(process);
   let signalled = 0;
@@ -186,6 +190,7 @@ export async function startApp(opts: AppOptions) {
     maintenance.stop();
     nodes.stop();
     clearInterval(debugSweep);
+    clearInterval(lagTimer);
     clearInterval(sloTimer);
     clearInterval(diskTimer);
     clearInterval(egressTimer);
