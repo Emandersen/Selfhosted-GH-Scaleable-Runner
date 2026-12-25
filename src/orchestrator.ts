@@ -501,7 +501,7 @@ export class Orchestrator {
       const ok = gw !== null && (await this.d.docker.probeDns(gw, this.d.cfg.agentImage));
       this.siblingDns = ok ? gw : null;
       this.d.egress!.setSiblingDns(this.siblingDns);
-      if (!ok) this.d.logs.publish("orchestrator", `[ghaar] egress audit: containers can't reach the resolver on ${gw ?? "the bridge gateway"} (host firewall?); sibling-container lookups are not audited`);
+      if (!ok) this.d.logs.publish("orchestrator", `[ghaar] egress audit: containers can't reach the resolver on ${gw ?? "the bridge gateway"} (host firewall?); sibling-container lookups are not audited. Allow DNS (UDP+TCP 53) from docker0 to the host, e.g. NixOS: networking.firewall.interfaces.docker0.allowedUDPPorts = [ 53 ] (and allowedTCPPorts), or ufw allow in on docker0 to any port 53`);
     }
   }
 
