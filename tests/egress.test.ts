@@ -28,6 +28,9 @@ describe("egress audit (#61)", () => {
     // per repo and job: counts, first/last seen, the jobs that did it (most recent first)
     let now = 1000;
     const log = new EgressLog(tempDir(), () => now);
+    const pragma = (q: string) => Object.values((log as any).db.query(`PRAGMA ${q}`).get())[0];
+    expect(pragma("journal_mode")).toBe("wal"); // no fsync per recorded lookup
+    expect(pragma("synchronous")).toBe(1);
     expect(log.record("o/r", "build", "registry.npmjs.org")).toBe(true);
     now = 2000;
     expect(log.record("o/r", "test", "registry.npmjs.org")).toBe(false);

@@ -76,6 +76,9 @@ export class EgressLog {
   ) {
     mkdirSync(dir, { recursive: true });
     this.db = new Database(join(dir, "egress.sqlite"));
+    // One write per DNS lookup a job makes: with the default rollback journal each was several fsyncs on the
+    // event loop, which froze the web UI for 30s+ during busy builds.
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     this.db.run(`CREATE TABLE IF NOT EXISTS domains (repo TEXT NOT NULL, domain TEXT NOT NULL, count INTEGER NOT NULL,
       first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, jobs TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (repo, domain))`);
   }
