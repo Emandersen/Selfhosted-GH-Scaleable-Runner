@@ -129,6 +129,7 @@ export class Orchestrator {
   /** Remote nodes (#15), by name. Set by the node registry. */
   private remotes = new Map<string, PlacedHost>();
   private jobLostHandlers = new Set<(jobId: number) => void>();
+  private workflowHandlers = new Set<(targetId: number, texts: string[]) => void>();
   private jobReleasedHandlers = new Set<(jobId: number) => void>();
   private reconcileRunning: Promise<void> | null = null;
   private reconcileAgain = false;
@@ -705,6 +706,8 @@ export class Orchestrator {
       }
       if (!(await this.keepForDebug(r, code, oom, profile?.debugMinutes ?? 0, host))) {
         await host.rm([r.name]);
+        const texts = r.kind === "active" && r.targetId !== null && r.jobName ? ((await host.workflowTexts?.(r.name)) ?? []) : [];
+        if (texts.length) for (const fn of this.workflowHandlers) fn(r.targetId!, texts);
         await host.cleanup(r.name);
         const verified = await host.verifyCleanup?.(r.name);
         cleanup = verified || r.commitRefused ? { ...verified, ...(r.commitRefused ? { commitRefused: r.commitRefused } : {}) } : null;
@@ -817,6 +820,11 @@ export class Orchestrator {
   }
 
   /** Called with the GitHub job id when a dispatched runner exits without ever running its job. */
+  /** Workflow files seen in a finished job's checkout: pre-warming works without Contents API access (#79). */
+  onWorkflows(fn: (targetId: number, texts: string[]) => void): void {
+    this.workflowHandlers.add(fn);
+  }
+
   onJobLost(fn: (jobId: number) => void): void {
     this.jobLostHandlers.add(fn);
   }

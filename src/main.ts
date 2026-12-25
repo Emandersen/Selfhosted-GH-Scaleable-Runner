@@ -129,6 +129,7 @@ export async function startApp(opts: AppOptions) {
     commit: orch.commitCacheImage.bind(orch),
     cacheValid: orch.cacheValid.bind(orch),
     profile: store.getProfile.bind(store),
+    targets: store.listTargets.bind(store),
     cacheRef: orch.cacheRef.bind(orch),
     defaultImage: cfg.defaultImage,
     hostDataDir: cfg.hostDataDir,
@@ -162,6 +163,7 @@ export async function startApp(opts: AppOptions) {
   if (detected) logs.publish("orchestrator", `[ghaar] host paths: data ${cfg.hostDataDir}, tmp ${cfg.hostTmpDir}`);
 
   await orch.init().catch((e: Error) => logs.publish("orchestrator", `[ghaar] error: init failed: ${e.message}`));
+  orch.onWorkflows(prewarm.learn.bind(prewarm));
   void prewarm.warmAll(store.listTargets());
   orch.start();
   watcher.start();

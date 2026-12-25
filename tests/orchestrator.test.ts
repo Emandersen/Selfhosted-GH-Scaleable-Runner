@@ -804,6 +804,35 @@ describe("Orchestrator", () => {
     expect(c.orch.crashPaused.size).toBe(0);
   });
 
+  test("a finished job's checked-out workflow files reach onWorkflows before the workspace is wiped (#79)", async () => {
+    const c = setup();
+    await c.orch.init();
+    const seen: [number, string[]][] = [];
+    c.orch.onWorkflows((id, texts) => seen.push([id, texts]));
+    await c.orch.dispatch(c.target);
+    const r = [...c.orch.runners.values()].find((x) => x.kind === "active")!;
+    const repo = join(c.cfg.dataDir, "runners", r.name, "_work", "app", "app", ".github");
+    mkdirSync(join(repo, "workflows"), { recursive: true });
+    mkdirSync(join(repo, "actions", "build-env"), { recursive: true });
+    writeFileSync(join(repo, "workflows", "ci.yml"), "ci");
+    writeFileSync(join(repo, "workflows", "notes.txt"), "no");
+    writeFileSync(join(repo, "actions", "build-env", "action.yaml"), "composite");
+    c.orch.onLog(r, "Running job: build");
+    r.result = "Succeeded";
+    c.exec.exit(r.name, 0);
+    await r.exited;
+    expect(seen).toHaveLength(1);
+    expect(seen[0]![0]).toBe(c.target.id);
+    expect(seen[0]![1].sort()).toEqual(["ci", "composite"]);
+    // a standby (no job) never reports workflows
+    const s = [...c.orch.runners.values()].find((x) => x.kind === "standby");
+    if (s) {
+      c.exec.exit(s.name, 1);
+      await s.exited;
+    }
+    expect(seen).toHaveLength(1);
+  });
+
   test("standby crash is replaced without history", async () => {
     const c = setup();
     await c.orch.init();

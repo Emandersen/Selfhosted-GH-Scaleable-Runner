@@ -81,6 +81,8 @@ export interface RunnerHost {
   commitCache(name: string, ref: string, ttlDays: number): Promise<boolean>;
   /** Post-job cleanup verification (#62); hosts that can't check leave it out. */
   verifyCleanup?(name: string): Promise<CleanupResult>;
+  /** Workflow + composite-action YAML from the repo a finished job checked out (pre-warm, #79). */
+  workflowTexts?(name: string): Promise<string[]>;
   rm(names: string[]): Promise<void>;
   /** Removes the runner's directories. */
   cleanup(name: string): Promise<void>;
@@ -368,6 +370,17 @@ export class LocalHost implements RunnerHost {
   async cleanup(name: string): Promise<void> {
     await this.wipe(this.localTmpRoot(name), join(this.d.cfg.hostTmpDir, name));
     await this.wipe(this.localRunnerDir(name), this.hostRunnerDir(name));
+  }
+
+  async workflowTexts(name: string): Promise<string[]> {
+    const work = join(this.localRunnerDir(name), "_work");
+    const texts: string[] = [];
+    // _work/<repo>/<repo>/ is where actions/checkout puts the repository
+    // (Bun.Glob doesn't support nested braces, hence two patterns; dot: true because of .github)
+    for (const pat of ["*/*/.github/workflows/*.{yml,yaml}", "*/*/.github/actions/*/action.{yml,yaml}"]) {
+      if (existsSync(work)) for await (const f of new Bun.Glob(pat).scan({ cwd: work, onlyFiles: true, dot: true })) texts.push(await Bun.file(join(work, f)).text());
+    }
+    return texts;
   }
 
   /** After cleanup: nothing of the job may be left; whatever is gets removed and reported (#62). */

@@ -130,6 +130,7 @@ function fakes(over: Partial<PrewarmDeps> = {}) {
     commit: async (n, r) => (calls.push(["commit", n, r]), true),
     cacheValid: async () => false,
     profile: (id) => profiles.get(id) ?? null,
+    targets: () => [target(), target({ id: 2, name: "o/off", enabled: false }), target({ id: 3, name: "o/other", profileId: 2 })],
     cacheRef: (p) => `ghaar-cache/${p.name}:latest`,
     defaultImage: "img:default",
     hostDataDir: "/srv/data",
@@ -215,6 +216,20 @@ describe("Prewarmer", () => {
     await Promise.all([a, b]);
     expect(f.calls.filter((c) => c[0] === "run")).toHaveLength(1);
     expect(f.calls.find((c) => c[0] === "run")).toContain("img:php");
+  });
+
+  test("workflow files learned from finished jobs: used when the API returns none; new ones trigger a warm, repeats don't", async () => {
+    const f = fakes({ files: async () => [] });
+    const p = new Prewarmer(f.d);
+    p.learn(1, [wf]);
+    for (let i = 0; i < 50 && p.states.get(1)?.state !== "ready"; i++) await new Promise((r) => setTimeout(r, 1));
+    expect(f.calls.filter((c) => c[0] === "run")).toHaveLength(1);
+    expect(p.states.get(1)).toMatchObject({ state: "ready", steps: 3 });
+    p.learn(1, [wf]); // unchanged: no new run
+    p.learn(99, [wf]); // unknown target: remembered, nothing to warm
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.calls.filter((c) => c[0] === "run")).toHaveLength(1);
+    expect(p.learned.get(99)).toEqual([wf]);
   });
 
   test("default clock", async () => {

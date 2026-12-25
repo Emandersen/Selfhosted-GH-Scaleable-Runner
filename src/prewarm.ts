@@ -115,6 +115,7 @@ export interface PrewarmDeps {
   commit: (name: string, ref: string) => Promise<boolean>;
   cacheValid: (ref: string) => Promise<boolean>;
   profile: (id: number) => Profile | null;
+  targets: () => Target[];
   cacheRef: (p: Profile) => string;
   defaultImage: string;
   hostDataDir: string;
@@ -124,6 +125,8 @@ export interface PrewarmDeps {
 
 export class Prewarmer {
   readonly states = new Map<number, PrewarmState>();
+  /** Workflow files seen in jobs' checkouts, per target: used when the token can't read repo contents. */
+  readonly learned = new Map<number, string[]>();
   private running = new Map<number, Promise<void>>();
   private now: () => number;
 
@@ -136,6 +139,14 @@ export class Prewarmer {
     const byProfile = new Map<number, Target[]>();
     for (const t of targets.filter((x) => x.enabled)) byProfile.set(t.profileId, [...(byProfile.get(t.profileId) ?? []), t]);
     await Promise.all([...byProfile].map(([id, ts]) => this.warm(id, ts, force)));
+  }
+
+  /** Records a target's workflow files from a finished job; new or changed ones trigger a pre-warm. */
+  learn(targetId: number, texts: string[]): void {
+    const changed = JSON.stringify(this.learned.get(targetId)) !== JSON.stringify(texts);
+    this.learned.set(targetId, texts);
+    const t = this.d.targets().find((x) => x.id === targetId);
+    if (changed && t) void this.warm(t.profileId, this.d.targets().filter((x) => x.enabled && x.profileId === t.profileId));
   }
 
   warm(profileId: number, targets: Target[], force = false): Promise<void> {
@@ -157,7 +168,7 @@ export class Prewarmer {
     const ref = this.d.cacheRef(p);
     if (!force && (await this.d.cacheValid(ref))) return this.set(p.id, "ready", "cache image is fresh");
     this.set(p.id, "warming", "reading workflows");
-    const texts = (await Promise.all(targets.map((t) => this.d.files(t).catch(() => [] as string[])))).flat();
+    const texts = (await Promise.all(targets.map((t) => this.d.files(t).catch(() => [] as string[])))).flat().concat(targets.flatMap((t) => this.learned.get(t.id) ?? []));
     const steps = extractSetupSteps(texts);
     if (!steps.length) return this.set(p.id, "skipped", "no setup actions found in the workflows");
     this.set(p.id, "warming", `running ${steps.map((s) => s.action).join(", ")}`, steps.length);
