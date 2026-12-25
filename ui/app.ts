@@ -79,7 +79,7 @@ export function renderShell(tab: Tab, body: string, flash: string, meta = "", se
   return `<header class="bar">
       <span class="brand">GHAAR ▸</span>
       <nav class="tabs">${TABS.map(([id, label]) => `<button data-action="tab" data-tab="${id}" class="tab${id === tab ? " on" : ""}">${label}</button>`).join("")}</nav>
-      <span class="meta">${meta}<button data-action="logout" class="tab">logout</button></span>
+      <span class="meta"><span data-meta>${meta}</span><button data-action="logout" class="tab">logout</button></span>
     </header>
     ${flash ? `<div class="flash" data-flash>${h(flash)}</div>` : ""}
     ${setupPending && tab !== "setup" ? `<div class="flash" data-setup-banner>setup isn't finished — <button data-action="tab" data-tab="setup" class="tab">continue setup</button></div>` : ""}
@@ -247,12 +247,14 @@ export function renderGitHubApp(a: Json | null, now = Date.now()): string {
     </div>
     ${a.error ? `<p class="err">${h(a.error)}</p>` : ""}
     ${table(["installed on", "type", "access"], rows, "not installed anywhere yet — use “install”")}
+    <details data-more><summary>webhooks &amp; sign in with github <span class="dim">· optional</span></summary>
     ${renderWebhook(a, now)}
     <form data-form="oauth-secret" class="form" data-oauth>
       <div class="wide"><span class="hi">sign in with github</span> <span class="dim">— team members log in with their GitHub account; GITHUB_ROLE_MAP (Settings) decides their role. ${a.oauthSecretSet ? '<span class="ok">client secret set</span>' : "needs the app's client secret"}</span></div>
       ${field("client secret", `<input name="secret" type="text" class="secret" autocomplete="off" spellcheck="false" placeholder="${a.oauthSecretSet ? "set — paste a new one to replace" : "from the app's settings → generate a new client secret"}">`, `<a href="${h(a.settingsUrl ?? a.htmlUrl)}" target="_blank" rel="noopener">app settings ↗</a>`)}
       <div class="wide row"><button class="btn pri">save</button>${a.oauthSecretSet ? '<button type="button" data-action="oauth-secret-clear" class="btn bad">turn off</button>' : ""}</div>
-    </form>`;
+    </form>
+    </details>`;
 }
 
 /** Repo picker: everything the GitHub App can reach, with checkboxes for what GHAAR should serve. */
@@ -341,6 +343,7 @@ export function renderVerify(name: string, v: Json | null): string {
     ${field("github pat", `<input name="token" type="text" class="secret" autocomplete="off" spellcheck="false" placeholder="${t.id ? "blank = keep" : "ghp_… / github_pat_…"}">`, "stored encrypted, never shown again")}
     ${field("credential name", `<input name="credentialName" placeholder="defaults to target name">`)}
     ${field("max concurrency", `<input name="maxConcurrency" type="number" min="1" value="${t.maxConcurrency ?? 2}">`, "jobs at once for this target; the controller (GLOBAL_MAX_RUNNERS) and each node's max runners still apply")}
+    <details class="wide" data-advanced><summary>advanced — warm runners, quotas, nodes, labels, forks</summary><div class="form">
     ${field("MIN_WARM_RUNNERS", `<input name="minWarm" type="number" min="0" value="${t.minWarm ?? 0}">`)}
     ${field("daily runner-minutes", `<input name="dailyMinutes" type="number" min="0" value="${t.dailyMinutes ?? 0}">`, "0 = unlimited; over quota, jobs wait until the next UTC day")}
     ${field("prefer nodes", `<input name="preferNodes" value="${h(csv(t.preferNodes))}" placeholder="gpu-box">`, "node names (local = this controller) used first while they have room")}
@@ -350,6 +353,7 @@ export function renderVerify(name: string, v: Json | null): string {
     <label class="check"><input type="checkbox" name="acceptUnlabelled" ${t.acceptUnlabelled ? "checked" : ""}> also run jobs without self-hosted-autoscale (e.g. runs-on: [self-hosted, linux])</label>
     ${field("fork pull requests", `<select name="forkPolicy">${[["block", "block (recommended)"], ["allow", "allow — runs untrusted code with docker access"], ["profile", "run on a separate profile"]].map(([v, l]) => `<option value="${v}" ${(t.forkPolicy ?? "block") === v ? "selected" : ""}>${l}</option>`).join("")}</select>`, "jobs from PRs opened from forks")}
     ${field("fork profile", `<select name="forkProfileId"><option value="">—</option>${profiles.map((p) => `<option value="${p.id}" ${t.forkProfileId === p.id ? "selected" : ""}>${h(p.name)}${p.isolated ? " (isolated)" : ""}</option>`).join("")}</select>`, "used when fork PRs run on a separate profile; pick an isolated one with the same labels")}
+    </div></details>
     <label class="check"><input type="checkbox" name="enabled" ${t.enabled === false ? "" : "checked"}> enabled</label>
     <div class="wide row"><button class="btn pri">save</button>
       <button type="button" data-action="test-token" class="btn">test token</button>
@@ -360,10 +364,11 @@ export function renderVerify(name: string, v: Json | null): string {
     .map((c) => `<tr><td class="hi">${h(c.name)}</td><td>${c.kind === "app" ? "github app" : "pat"}</td><td data-quota="${c.id}">${quotaText(rates.find((r: Json) => r.credentialId === c.id))}</td><td class="r"><button data-action="cred-delete" data-id="${c.id}" class="btn bad">delete</button></td></tr>`)
     .join("");
   const verifying = verify && targets.find((x) => x.id === verify.targetId);
-  return `<h2>github app</h2>${renderGitHubApp(app)}${renderPicker(picker, profiles)}${verifying ? renderVerify(verifying.name, verify.data) : ""}
-    <h2>targets</h2>${table(["target", "profile", "credential", ">active", ">warm", "status", ""], rows, "no targets yet — connect github above, or add one manually")}
-    <h2>${t.id ? "edit" : "add manually"}</h2>${form}
-    <h2>saved credentials</h2>${table(["name", "kind", "github api quota", ""], credRows, "none")}`;
+  return `<h2>targets</h2>${table(["target", "profile", "credential", ">active", ">warm", "status", ""], rows, "no targets yet — connect github below, or add one with a token")}
+    ${verifying ? renderVerify(verifying.name, verify.data) : ""}
+    <h2>github app</h2>${renderGitHubApp(app)}${renderPicker(picker, profiles)}
+    <details data-manual ${t.id ? "open" : ""}><summary>${t.id ? `edit ${h(t.name)}` : "add with a personal access token"}</summary>${form}</details>
+    <details data-creds><summary>saved credentials (${creds.length})</summary>${table(["name", "kind", "github api quota", ""], credRows, "none")}</details>`;
 }
 
 const STATUS_CLASS: Record<string, string> = { succeeded: "ok", failed: "err", timeout: "warn", cancelled: "dim", infra: "warn" };
@@ -666,6 +671,9 @@ export class App {
   verify: { targetId: number; since: number; data: Json | null } | null = null;
   private es: EventSource | null = null;
   private poll: ReturnType<typeof setInterval> | null = null;
+  /** Busy jobs stream hundreds of lines a second: batch them and redraw the log at most every 250ms. */
+  private logFlush: ReturnType<typeof setInterval> | null = null;
+  private logsDirty = false;
   private data: Json = {};
 
   constructor(
@@ -711,6 +719,7 @@ export class App {
     }
     this.connectLogs();
     this.poll = this.d.setInterval(() => void this.refreshStatus(), 2000);
+    this.logFlush = this.d.setInterval(() => this.flushLogs(), 250);
     await this.show(this.tab);
     if (fromHash?.pick) await this.openPicker();
   }
@@ -732,6 +741,8 @@ export class App {
     this.es = null;
     if (this.poll) this.d.clearInterval(this.poll);
     this.poll = null;
+    if (this.logFlush) this.d.clearInterval(this.logFlush);
+    this.logFlush = null;
   }
 
   openTerm(id: string): void {
@@ -768,9 +779,15 @@ export class App {
     this.es = new this.d.EventSource("/api/logs/stream");
     this.es.onmessage = (ev) => {
       this.logs.push(JSON.parse(ev.data));
-      if (this.logs.length > 3000) this.logs.shift();
-      this.renderLogs();
+      this.logsDirty = true;
     };
+  }
+
+  flushLogs(): void {
+    if (!this.logsDirty) return;
+    this.logsDirty = false;
+    if (this.logs.length > 3000) this.logs.splice(0, this.logs.length - 3000);
+    this.renderLogs();
   }
 
   renderLogs(): void {
@@ -793,10 +810,12 @@ export class App {
 
   async refreshStatus(): Promise<void> {
     if (this.verify && (this.tab === "targets" || this.tab === "setup")) return this.refreshVerify();
-    if (this.tab !== "dashboard" || this.term) return;
+    if (this.term) return;
     try {
       this.status = await this.api("GET", "/api/status");
-      this.render();
+      // Other tabs only get the top bar refreshed, so a form being edited is never re-rendered.
+      if (this.tab === "dashboard") this.render();
+      else this.root.querySelector("[data-meta]")?.replaceChildren(...this.metaNodes());
     } catch {
       /* transient; next poll retries */
     }
@@ -835,6 +854,16 @@ export class App {
     this.render();
   }
 
+  metaHtml(): string {
+    return `${this.user ? `<span class="dim" data-user>${h(this.user.name)} · ${h(this.user.role)}</span>` : ""}${this.status ? renderMeta(this.status) : ""}`;
+  }
+
+  private metaNodes(): Node[] {
+    const t = this.root.ownerDocument.createElement("template");
+    t.innerHTML = this.metaHtml();
+    return Array.from(t.content.childNodes);
+  }
+
   render(): void {
     if (!this.authed) return;
     const now = Date.now();
@@ -851,8 +880,7 @@ export class App {
     const active = document.activeElement as HTMLInputElement | null;
     // Avoid clobbering a form the operator is typing into during status polls.
     if (active && active.form && this.root.contains(active)) return;
-    const meta = `${this.user ? `<span class="dim" data-user>${h(this.user.name)} · ${h(this.user.role)}</span>` : ""}${this.status ? renderMeta(this.status) : ""}`;
-    this.root.innerHTML = renderShell(this.tab, views[this.tab](), this.flash, meta, setupIncomplete(this.data.setup ?? null));
+    this.root.innerHTML = renderShell(this.tab, views[this.tab](), this.flash, this.metaHtml(), setupIncomplete(this.data.setup ?? null));
   }
 
   async run(fn: () => Promise<unknown>, success: string): Promise<void> {

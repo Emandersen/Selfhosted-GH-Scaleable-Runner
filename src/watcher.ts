@@ -71,6 +71,8 @@ export class Watcher {
   running = false;
   lastPollAt: number | null = null;
   lastError: string | null = null;
+  /** Target behind lastError: the banner clears once that target recovers or is removed. */
+  private lastErrorTarget: number | null = null;
   targetErrors = new Map<number, string>();
   /** job id -> time it was dispatched */
   private dispatched = new Map<number, number>();
@@ -161,6 +163,8 @@ export class Watcher {
   private async pollAll(only?: (t: Target) => boolean): Promise<void> {
     if (this.d.orch.draining || this.d.orch.stopping) return;
     const targets = this.d.store.listTargets().filter((t) => t.enabled && (!only || only(t)));
+    // Disabled or deleted targets are no longer polled, so their errors would never clear.
+    if (!only) for (const id of this.targetErrors.keys()) if (!targets.some((t) => t.id === id)) this.targetErrors.delete(id);
     const found = await Promise.all(targets.map((t) => this.fetchTarget(t)));
     this.backlog = await this.offer(found.flat());
     const cutoff = this.now() - DISPATCH_TTL_MS;
@@ -369,6 +373,7 @@ export class Watcher {
   }  private async fail(target: Target, e: Error): Promise<void> {
     this.targetErrors.set(target.id, e.message);
     this.lastError = `${target.name}: ${e.message}`;
+    this.lastErrorTarget = target.id;
     if (e instanceof GitHubAuthError && !this.authAlerted.has(target.id)) {
       this.authAlerted.add(target.id);
       await this.d.alert({ title: `GitHub credential expired or invalid`, message: `Target ${target.name}: ${e.message}` });
@@ -379,7 +384,7 @@ export class Watcher {
     return {
       running: this.running,
       lastPollAt: this.lastPollAt,
-      lastError: this.lastError,
+      lastError: this.lastErrorTarget !== null && this.targetErrors.has(this.lastErrorTarget) ? this.lastError : null,
       targetErrors: Object.fromEntries(this.targetErrors),
       rate: this.d.gh.rate,
       api: { ...this.d.gh.stats, lastHour: this.d.gh.requestsLastHour() },

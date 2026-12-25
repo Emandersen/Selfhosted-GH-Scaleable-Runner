@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./helpers.ts";
 
@@ -67,6 +67,59 @@ describe("runner-entrypoint.sh", () => {
     expect(r.out).toContain("[ghaar] JIT config received");
     expect(readFileSync(join(d, "args"), "utf8")).toBe("--jitconfig\nENCODED==\n");
     expect(existsSync(jit)).toBe(false);
+  });
+
+  test("seeds a private tool cache with links to complete shared versions only", async () => {
+    const d = runnerDir();
+    const shared = tempDir();
+    const priv = join(tempDir(), "tc");
+    mkdirSync(join(shared, "node", "26.1.0", "x64"), { recursive: true });
+    writeFileSync(join(shared, "node", "26.1.0", "x64.complete"), "");
+    mkdirSync(join(shared, "node", "27.0.0", "x64"), { recursive: true }); // being written: no .complete
+    mkdirSync(join(shared, "go", "1.0.0"), { recursive: true });
+    writeFileSync(join(shared, "go", "1.0.0", "x64.complete"), ""); // marker without its dir: skipped
+    const jit = join(d, ".jit");
+    writeFileSync(jit, "J");
+    const r = await sh(ep, [], { GHAAR_RUNNER_DIR: d, GHAAR_JIT_FILE: jit, GHAAR_SHARED_TOOLCACHE: shared, RUNNER_TOOL_CACHE: priv });
+    expect(r.code).toBe(0);
+    expect(readlinkSync(join(priv, "node", "26.1.0", "x64"))).toBe(join(shared, "node", "26.1.0", "x64"));
+    expect(existsSync(join(priv, "node", "26.1.0", "x64.complete"))).toBe(true);
+    expect(existsSync(join(priv, "node", "27.0.0"))).toBe(false);
+    expect(existsSync(join(priv, "go"))).toBe(false);
+    // no shared cache (isolated profiles): nothing seeded, runner still starts
+    writeFileSync(jit, "J");
+    const priv2 = join(tempDir(), "tc");
+    expect((await sh(ep, [], { GHAAR_RUNNER_DIR: d, GHAAR_JIT_FILE: jit, RUNNER_TOOL_CACHE: priv2 })).code).toBe(0);
+    expect(existsSync(priv2)).toBe(false);
+  });
+
+  test("maps the container's hostname to loopback once; reports when /etc/hosts isn't writable", async () => {
+    const d = runnerDir();
+    const bin = tempDir();
+    writeFileSync(join(bin, "hostname"), "#!/usr/bin/env bash\necho myhost\n");
+    writeFileSync(join(bin, "sudo"), "#!/usr/bin/env bash\nexit 1\n");
+    chmodSync(join(bin, "hostname"), 0o755);
+    chmodSync(join(bin, "sudo"), 0o755);
+    const hosts = join(tempDir(), "hosts");
+    writeFileSync(hosts, "127.0.0.1\tlocalhost\n127.0.0.1\tmyhost-other\n");
+    const jit = join(d, ".jit");
+    const env = { PATH: `${bin}:${process.env.PATH}`, GHAAR_RUNNER_DIR: d, GHAAR_JIT_FILE: jit, GHAAR_HOSTS_FILE: hosts };
+    writeFileSync(jit, "J");
+    expect((await sh(ep, [], env)).code).toBe(0);
+    writeFileSync(jit, "J");
+    expect((await sh(ep, [], env)).code).toBe(0); // already mapped: not added twice
+    expect(readFileSync(hosts, "utf8")).toBe("127.0.0.1\tlocalhost\n127.0.0.1\tmyhost-other\n127.0.0.1\tmyhost\n");
+    if (process.getuid?.() !== 0) {
+      chmodSync(hosts, 0o444);
+      writeFileSync(join(hosts + "-x"), "");
+      const ro = join(tempDir(), "hosts");
+      writeFileSync(ro, "");
+      chmodSync(ro, 0o444);
+      writeFileSync(jit, "J");
+      const r = await sh(ep, [], { ...env, GHAAR_HOSTS_FILE: ro });
+      expect(r.code).toBe(0);
+      expect(r.out).toContain(`[ghaar] could not map hostname myhost in ${ro}`);
+    }
   });
 
   test("ignores an empty .jit until it has content", async () => {
@@ -140,6 +193,41 @@ describe("cleanup-tmp.sh", () => {
     expect(readdirSync(join(d, "ghr"))).toEqual(["ghaar-x"]);
     expect(readdirSync(join(d, "ghr", "ghaar-x"))).toEqual(["tmp"]);
     expect(readFileSync(join(keep, "inner", "f"), "utf8")).toBe("keep");
+  });
+
+  test("promotes newly installed complete tool versions into the shared cache, atomically and only once", async () => {
+    const d = tempDir();
+    const shared = tempDir();
+    const priv = tempDir();
+    const mk = (root: string, tool: string, ver: string, complete = true) => {
+      mkdirSync(join(root, tool, ver, "x64", "bin"), { recursive: true });
+      writeFileSync(join(root, tool, ver, "x64", "bin", "t"), ver);
+      if (complete) writeFileSync(join(root, tool, ver, "x64.complete"), "");
+    };
+    mk(priv, "node", "26.1.0"); // new: promoted
+    mk(priv, "node", "27.0.0", false); // install never finished: skipped
+    mk(shared, "python", "3.13.0");
+    mkdirSync(join(priv, "python", "3.13.0"), { recursive: true });
+    symlinkSync(join(shared, "python", "3.13.0", "x64"), join(priv, "python", "3.13.0", "x64")); // seeded link: skipped
+    writeFileSync(join(priv, "python", "3.13.0", "x64.complete"), "");
+    mk(shared, "go", "1.24.0");
+    mk(priv, "go", "1.24.0"); // someone else promoted it first: skipped
+    writeFileSync(join(priv, "go", "stray.complete"), ""); // marker without a dir: skipped
+    mkdirSync(join(priv, "ruby", "3.4.0", "x64"), { recursive: true });
+    writeFileSync(join(priv, "ruby", "3.4.0", "x64.complete"), "");
+    mkdirSync(join(shared, "ruby", "3.4.0", "x64", "busy"), { recursive: true }); // lost a race: dir exists, no marker yet
+    const r = await sh(cl, [], { GHAAR_CLEANUP_DIR: d, GHAAR_SHARED_TOOLCACHE: shared, RUNNER_TOOL_CACHE: priv });
+    expect(r.code).toBe(0);
+    expect(readFileSync(join(shared, "node", "26.1.0", "x64", "bin", "t"), "utf8")).toBe("26.1.0");
+    expect(existsSync(join(shared, "node", "26.1.0", "x64.complete"))).toBe(true);
+    expect(r.out).toContain("[ghaar] toolcache: shared node/26.1.0/x64");
+    expect(existsSync(join(shared, "node", "27.0.0"))).toBe(false);
+    expect(lstatSync(join(shared, "python", "3.13.0", "x64")).isSymbolicLink()).toBe(false);
+    expect(r.out).not.toContain("python");
+    expect(existsSync(join(shared, "ruby", "3.4.0", "x64.complete"))).toBe(false);
+    expect(readdirSync(join(shared, "ruby", "3.4.0")).filter((f) => f.startsWith(".ghaar-"))).toEqual([]);
+    // no shared cache configured: cleanup still succeeds
+    expect((await sh(cl, [], { GHAAR_CLEANUP_DIR: d, RUNNER_TOOL_CACHE: priv })).code).toBe(0);
   });
 
   test("without RUNNER_HOST_TMP everything goes", async () => {

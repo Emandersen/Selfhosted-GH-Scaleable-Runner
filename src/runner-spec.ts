@@ -39,15 +39,18 @@ export function limitFlags(l: ResourceLimits = {}): string[] {
 }
 
 export const CONTAINER_RUNNER_DIR = "/workspace/actions-runner";
+const SHARED_TOOLCACHE = "/opt/hostedtoolcache-shared";
 
 /** Builds `docker run` args. JIT config is never passed via env (see .jit handoff). */
 export function buildRunArgs(s: RunnerSpec): string[] {
   const cache = `${s.hostDataDir}/.cache`;
   const hooks = `${s.hostDataDir}/hooks`;
+  // Per-runner tool cache next to its tmp dir; the shared one is only linked from and promoted into.
+  const toolcache = `${s.hostTmp.replace(/\/[^/]*$/, "")}/toolcache`;
   const pathMap = [
     `${CONTAINER_RUNNER_DIR}=${s.hostRunnerDir}`,
     `/tmp=${s.hostTmp}`,
-    ...(s.isolated ? [] : [`/opt/hostedtoolcache=${cache}/toolcache`]),
+    ...(s.isolated ? [] : [`/opt/hostedtoolcache=${toolcache}`, `${SHARED_TOOLCACHE}=${cache}/toolcache`]),
   ].join(";");
   const env: Record<string, string> = {
     RUNNER_HOST_TMP: s.hostTmp,
@@ -56,6 +59,7 @@ export function buildRunArgs(s: RunnerSpec): string[] {
     ACTIONS_RUNNER_HOOK_JOB_COMPLETED: "/hooks/cleanup-tmp.sh",
     RUNNER_ALLOW_RUNASROOT: "1",
     RUNNER_TOOL_CACHE: "/opt/hostedtoolcache",
+    ...(s.isolated ? {} : { GHAAR_SHARED_TOOLCACHE: SHARED_TOOLCACHE }),
     COMPOSER_CACHE_DIR: "/cache/pkg/composer",
     npm_config_cache: "/cache/pkg/npm",
     PIP_CACHE_DIR: "/cache/pkg/pip",
@@ -72,7 +76,8 @@ export function buildRunArgs(s: RunnerSpec): string[] {
     ...(s.isolated
       ? []
       : [
-          `${cache}/toolcache:/opt/hostedtoolcache`,
+          `${toolcache}:/opt/hostedtoolcache`,
+          `${cache}/toolcache:${SHARED_TOOLCACHE}`,
           `${cache}/pkg:/cache/pkg`,
           "/var/run/docker.sock:/var/run/docker.sock",
           `${hooks}/docker-tmp-wrapper.sh:/usr/local/bin/docker:ro`,

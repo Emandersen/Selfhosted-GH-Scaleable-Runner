@@ -5,6 +5,7 @@
  * through a RemoteHost (src/nodes.ts) that implements the same interface.
  */
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { cpus, totalmem } from "node:os";
 import { join } from "node:path";
 import type { Docker } from "./docker.ts";
@@ -187,14 +188,18 @@ export class LocalHost implements RunnerHost {
     for (const n of readdirSync(localDir).filter(filter)) await this.wipe(join(localDir, n), join(hostDir, n));
   }
 
-  /** Removes a directory; falls back to a root container when job files are root-owned. */
+  /**
+   * Removes a directory; falls back to a root container when job files are root-owned.
+   * Async rm runs off the event loop: a job's workspace can be 100k+ files, and a synchronous
+   * delete froze the web UI for tens of seconds after every job on a busy disk.
+   */
   async wipe(localPath: string, hostPath: string): Promise<void> {
     try {
-      rmSync(localPath, { recursive: true, force: true });
+      await rm(localPath, { recursive: true, force: true });
     } catch {
       await this.d.exec.run([this.d.cfg.dockerBin, "run", "--rm", "-v", `${hostPath}:/wipe`, this.d.cfg.wipeImage, "sh", "-c", "rm -rf /wipe/* /wipe/.[!.]* /wipe/..?*"]);
       try {
-        rmSync(localPath, { recursive: true, force: true });
+        await rm(localPath, { recursive: true, force: true });
       } catch (e) {
         this.d.error(`could not remove ${localPath}: ${(e as Error).message}`);
       }
@@ -294,6 +299,7 @@ export class LocalHost implements RunnerHost {
       const tmp = join(this.localTmpRoot(s.name), "tmp");
       mkdirSync(tmp, { recursive: true });
       chmodSync(tmp, 0o1777);
+      mkdirSync(join(this.localTmpRoot(s.name), "toolcache"), { recursive: true });
       // fs.chmod drops the sticky bit under Bun; chmod(1) keeps it.
       await this.d.exec.run(["chmod", "1777", tmp]);
       const runnerDir = this.localRunnerDir(s.name);

@@ -27,4 +27,21 @@ clean() {
 }
 clean "${DIR%/}"
 echo "[ghaar] cleanup: tmp wiped"
+
+# Promote tool versions this job installed into the shared cache: copy aside, then an atomic rename,
+# so other runners never see a half-written version and a concurrent promotion of the same one just loses.
+S="${GHAAR_SHARED_TOOLCACHE:-}" T="${RUNNER_TOOL_CACHE:-}"
+if [ -n "$S" ] && [ -n "$T" ] && [ -d "$S" ] && [ -d "$T" ]; then
+  shopt -s nullglob
+  for c in "$T"/*/*/*.complete; do
+    rel="${c#"$T"/}" && base="${rel%.complete}"
+    if [ -L "$T/$base" ] || [ ! -d "$T/$base" ] || [ -e "$S/$rel" ]; then continue; fi
+    part="$S/${base%/*}/.ghaar-$-${base##*/}"
+    if mkdir -p "$S/${base%/*}" && cp -a "$T/$base" "$part" && mv -T "$part" "$S/$base" 2>/dev/null; then
+      touch "$S/$rel" && echo "[ghaar] toolcache: shared $base"
+    else
+      rm -rf -- "$part"
+    fi
+  done
+fi
 exit 0

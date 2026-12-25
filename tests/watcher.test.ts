@@ -453,9 +453,18 @@ describe("Watcher", () => {
     c.setFail(null);
     await c.w.tick();
     expect(c.w.status().targetErrors).toEqual({});
+    expect(c.w.status().lastError).toBeNull(); // banner clears once the target recovers
     c.setFail(new GitHubAuthError("again"));
     await c.w.tick();
     expect(c.alerts).toHaveLength(2);
+    // a target that is deleted (or disabled) while failing doesn't keep its error forever
+    c.setFail(new Error("gone"));
+    await c.w.tick();
+    expect(c.w.status().lastError).toBe("o/r: gone");
+    c.store.deleteTarget(c.target.id);
+    await c.w.tick();
+    expect(c.w.status().targetErrors).toEqual({});
+    expect(c.w.status().lastError).toBeNull();
   });
 
   test("token resolution failures (e.g. revoked app installation) are recorded and alerted", async () => {
