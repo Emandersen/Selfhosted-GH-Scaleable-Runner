@@ -15,6 +15,7 @@ import { FakeExec, FakeFetch, flush, jsonRes, patTokens, seedRunnerDist, testCon
 const HOOKS = new URL("../hooks", import.meta.url).pathname;
 
 interface Ctx {
+  dispatchRaw: Orchestrator["dispatch"];
   cfg: Config;
   store: Store;
   exec: FakeExec;
@@ -49,7 +50,14 @@ function setup(opts: { seed?: boolean; env?: Record<string, string> } = {}): Ctx
     tokens: patTokens(store),
     now: () => clock.now,
   });
-  return { cfg, store, exec, fetch, logs, orch, alerts, target, clock };
+  // dispatch no longer waits for container starts; most tests assert on the started runner, so wait for it here
+  const raw = orch.dispatch.bind(orch);
+  orch.dispatch = async (...a: Parameters<typeof raw>) => {
+    const ok = await raw(...a);
+    await Promise.all([...orch.runners.values()].map((r) => r.up));
+    return ok;
+  };
+  return { cfg, store, exec, fetch, logs, orch, alerts, target, clock, dispatchRaw: raw };
 }
 
 const runs = (c: Ctx) => c.exec.find((x) => x[1] === "run" && x[2] === "-d");
@@ -582,7 +590,8 @@ describe("Orchestrator", () => {
     expect(egress.audited()).toBe(1);
     // a failing runner start releases its address
     c.exec.on((x) => (x[1] === "run" && x.includes("-d") && !x.includes("ghaar_egress_dns") ? { code: 1, stderr: "no space" } : undefined));
-    await expect(c.orch.dispatch(t, 4)).rejects.toThrow();
+    expect(await c.orch.dispatch(t, 4)).toBe(true); // the start fails in the background
+    await until(() => (c.orch.lastError ?? "").includes("runner start"));
     expect(egress.audited()).toBe(1);
   });
 
@@ -839,6 +848,34 @@ describe("Orchestrator", () => {
       await s.exited;
     }
     expect(seen).toHaveLength(1);
+  });
+
+  test("dispatch doesn't wait for the container to start; a failed start hands the job back (perf)", async () => {
+    const c = setup();
+    c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });
+    c.store.updateTarget(c.target.id, { ...c.target, maxConcurrency: 10 });
+    c.target = c.store.getTarget(c.target.id)!;
+    await c.orch.init();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    c.exec.on((x) => (x[1] === "run" && x[2] === "-d" ? gate.then(() => ({ stdout: "id" })) : undefined));
+    expect(await c.dispatchRaw(c.target, 1)).toBe(true); // returned while docker run is still pending
+    expect(await c.dispatchRaw(c.target, 2)).toBe(true);
+    expect([...c.orch.runners.values()].filter((r) => r.kind === "active" && !r.ready)).toHaveLength(2); // both count against capacity
+    release();
+    await Promise.all([...c.orch.runners.values()].map((r) => r.up));
+    // a start that fails: error recorded, job handed back to the watcher
+    const lost: number[] = [];
+    c.orch.onJobLost((id) => lost.push(id));
+    c.exec.handlers.unshift((x) => (x[1] === "run" && x[2] === "-d" ? { code: 125, stderr: "no space left" } : undefined));
+    expect(await c.dispatchRaw(c.target, 3)).toBe(true);
+    await until(() => lost.length === 1);
+    expect(lost).toEqual([3]);
+    expect(c.orch.lastError).toContain("runner start for o/r failed");
+    // and without a job id (manual/burst dispatch) nothing is handed back
+    expect(await c.dispatchRaw(c.target)).toBe(true);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(lost).toEqual([3]);
   });
 
   test("standby crash is replaced without history", async () => {

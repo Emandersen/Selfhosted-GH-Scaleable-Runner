@@ -688,11 +688,19 @@ export class Orchestrator {
       await place.host.writeJit(name, jit);
       this.d.logs.publish(name, `[ghaar] standby assigned to ${target.name}`);
     } else {
-      await this.spawn(profile, "active", { target, jit, name, jobId, ...(limits ? { limits } : {}) }, place.host);
+      // Starting a container can take minutes on slow storage: don't make the next queued job wait for it.
+      // The runner counts against capacity from here on (spawn registers it before its first await).
+      void this.spawn(profile, "active", { target, jit, name, jobId, ...(limits ? { limits } : {}) }, place.host).catch(this.spawnFailed.bind(this, target.name, jobId));
     }
     this.d.metrics?.dispatched(createdAt, !!standby);
     void this.reconcile();
     return true;
+  }
+
+  /** A dispatched runner never came up: record it and hand the job back so it is offered again. */
+  private spawnFailed(target: string, jobId: number | undefined, e: Error): void {
+    this.recordError(`runner start for ${target} failed: ${e.message}`);
+    if (jobId !== undefined) for (const fn of this.jobLostHandlers) fn(jobId);
   }
 
   async manualSpawn(profileId: number): Promise<RunnerState> {
