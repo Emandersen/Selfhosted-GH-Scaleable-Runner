@@ -317,13 +317,6 @@ describe("limitFlags (#13)", () => {
     ]);
   });
 
-  test("host-network runners map the host's hostname to loopback (sudo DNS stall); isolated ones don't", () => {
-    const spec = { name: "r", kind: "standby" as const, profileId: 1, image: "i", entrypoint: "", extraFlags: "", hostTmp: "/t", hostRunnerDir: "/r", hostDataDir: "/d" };
-    expect(buildRunArgs({ ...spec, hostName: "nixos" }).join(" ")).toContain("--network host --add-host nixos:127.0.0.1");
-    expect(buildRunArgs({ ...spec, hostName: "nixos", isolated: true }).join(" ")).not.toContain("nixos:127.0.0.1");
-    expect(buildRunArgs(spec).join(" ")).not.toContain("127.0.0.1");
-  });
-
   test("buildRunArgs places limit flags before user extra flags (so extra flags can still override)", () => {
     const a = buildRunArgs({ name: "ghaar-x", kind: "active", profileId: 1, image: "img", entrypoint: "", extraFlags: "--cpus 1", limits: { cpus: "4" }, hostTmp: "/t", hostRunnerDir: "/r", hostDataDir: "/d" });
     expect(a.indexOf("4")).toBeLessThan(a.lastIndexOf("1"));

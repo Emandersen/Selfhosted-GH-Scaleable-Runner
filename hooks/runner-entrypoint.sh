@@ -13,6 +13,12 @@ if [ -z "${DOTNET_SYSTEM_GLOBALIZATION_INVARIANT:-}" ] && ! ldconfig -p 2>/dev/n
   echo "[ghaar] libicu not found in image; running the runner with invariant globalization"
   export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 fi
+# Host-network runners inherit the host's hostname, which the image's /etc/hosts doesn't list:
+# every sudo then waits on a DNS lookup (minutes per job). Map it to loopback.
+HOSTS="${GHAAR_HOSTS_FILE:-/etc/hosts}" HN="$(hostname 2>/dev/null)"
+if [ -n "$HN" ] && ! grep -qE "[[:space:]]$HN([[:space:]]|$)" "$HOSTS" 2>/dev/null; then
+  printf '127.0.0.1\t%s\n' "$HN" >> "$HOSTS" 2>/dev/null || printf '127.0.0.1\t%s\n' "$HN" | sudo -n tee -a "$HOSTS" >/dev/null 2>&1 || echo "[ghaar] could not map hostname $HN in $HOSTS"
+fi
 JIT_FILE="${GHAAR_JIT_FILE:-/tmp/.jit}"
 echo "[ghaar] standby: waiting for JIT config"
 while [ ! -s "$JIT_FILE" ]; do sleep "${GHAAR_POLL_SECONDS:-0.2}"; done

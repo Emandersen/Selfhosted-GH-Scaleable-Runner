@@ -23,8 +23,6 @@ export interface RunnerSpec extends RunnerPaths {
   env?: Record<string, string>;
   /** docker --add-host entries (`name:ip`). */
   addHosts?: string[];
-  /** The host's hostname: host-network runners inherit it, so it must resolve locally or every sudo stalls on DNS. */
-  hostName?: string;
   /** Mounted over /etc/resolv.conf (egress audit, #61). */
   resolvConf?: string;
 }
@@ -103,7 +101,6 @@ export function buildRunArgs(s: RunnerSpec): string[] {
     ...limitFlags(s.limits),
     // Like GitHub-hosted runners, steps reach published service/sibling ports on localhost.
     ...(s.isolated ? [] : ["--network", "host"]),
-    ...(!s.isolated && s.hostName ? ["--add-host", `${s.hostName}:127.0.0.1`] : []),
     ...(s.addHosts ?? []).flatMap((h) => ["--add-host", h]),
     ...shellSplit(s.extraFlags),
     "--entrypoint",

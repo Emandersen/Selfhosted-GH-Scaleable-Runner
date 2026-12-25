@@ -93,6 +93,35 @@ describe("runner-entrypoint.sh", () => {
     expect(existsSync(priv2)).toBe(false);
   });
 
+  test("maps the container's hostname to loopback once; reports when /etc/hosts isn't writable", async () => {
+    const d = runnerDir();
+    const bin = tempDir();
+    writeFileSync(join(bin, "hostname"), "#!/usr/bin/env bash\necho myhost\n");
+    writeFileSync(join(bin, "sudo"), "#!/usr/bin/env bash\nexit 1\n");
+    chmodSync(join(bin, "hostname"), 0o755);
+    chmodSync(join(bin, "sudo"), 0o755);
+    const hosts = join(tempDir(), "hosts");
+    writeFileSync(hosts, "127.0.0.1\tlocalhost\n127.0.0.1\tmyhost-other\n");
+    const jit = join(d, ".jit");
+    const env = { PATH: `${bin}:${process.env.PATH}`, GHAAR_RUNNER_DIR: d, GHAAR_JIT_FILE: jit, GHAAR_HOSTS_FILE: hosts };
+    writeFileSync(jit, "J");
+    expect((await sh(ep, [], env)).code).toBe(0);
+    writeFileSync(jit, "J");
+    expect((await sh(ep, [], env)).code).toBe(0); // already mapped: not added twice
+    expect(readFileSync(hosts, "utf8")).toBe("127.0.0.1\tlocalhost\n127.0.0.1\tmyhost-other\n127.0.0.1\tmyhost\n");
+    if (process.getuid?.() !== 0) {
+      chmodSync(hosts, 0o444);
+      writeFileSync(join(hosts + "-x"), "");
+      const ro = join(tempDir(), "hosts");
+      writeFileSync(ro, "");
+      chmodSync(ro, 0o444);
+      writeFileSync(jit, "J");
+      const r = await sh(ep, [], { ...env, GHAAR_HOSTS_FILE: ro });
+      expect(r.code).toBe(0);
+      expect(r.out).toContain(`[ghaar] could not map hostname myhost in ${ro}`);
+    }
+  });
+
   test("ignores an empty .jit until it has content", async () => {
     const d = runnerDir();
     const jit = join(d, ".jit");
