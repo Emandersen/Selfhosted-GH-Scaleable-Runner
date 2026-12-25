@@ -23,7 +23,10 @@ jobs:
       - name: node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version-file: .nvmrc
+          node-version-file: .nvmrc   # no checkout in the warm-up: dropped
+          node-version: 22
+          cache: npm
+          cache-dependency-path: resources/angular/package-lock.json
       - uses: actions/setup-python@v5
       - run: echo hi
         with:
@@ -34,7 +37,7 @@ describe("extractSetupSteps", () => {
   test("finds runnable setup actions with literal inputs; skips expressions, other actions and other steps' keys", () => {
     expect(extractSetupSteps([wf])).toEqual([
       { action: "shivammathur/setup-php", ref: "c91f2a269170e088f7ac26baf75b2ed61772ce8a", inputs: { "php-version": "8.4", extensions: "pdo_pgsql, sqlite3", coverage: "none" } },
-      { action: "actions/setup-node", ref: "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", inputs: { "node-version-file": ".nvmrc" } },
+      { action: "actions/setup-node", ref: "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", inputs: { "node-version": "22" } },
       { action: "actions/setup-python", ref: "v5", inputs: {} },
     ]);
   });

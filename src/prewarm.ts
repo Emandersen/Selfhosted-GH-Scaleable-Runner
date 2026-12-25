@@ -19,6 +19,9 @@ export interface SetupStep {
   inputs: Record<string, string>;
 }
 
+/** Inputs that read files from the repository (version files, lockfiles for caching). */
+const CHECKOUT_INPUT = /-file$|^cache(-dependency-path)?$/;
+
 const indentOf = (l: string) => l.length - l.trimStart().length;
 
 /** Setup steps (deduplicated) found in workflow / composite-action YAML. */
@@ -59,7 +62,8 @@ function readInputs(lines: string[], from: number, parentIndent: number, inputs:
       while (k + 1 < lines.length && (!lines[k + 1]!.trim() || indentOf(lines[k + 1]!) > indentOf(l))) block.push(lines[++k]!.trim());
       v = block.filter(Boolean).join(kv[2] === "|" ? "\n" : " ");
     } else v = v.replace(/^(["'])(.*)\1$/, "$2");
-    if (!v.includes("${{")) inputs[kv[1]!] = v;
+    // The warm-up has no checkout: inputs naming repo files or lockfiles could only fail there.
+    if (!v.includes("${{") && !CHECKOUT_INPUT.test(kv[1]!)) inputs[kv[1]!] = v;
   }
 }
 
