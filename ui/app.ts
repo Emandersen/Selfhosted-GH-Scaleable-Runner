@@ -247,12 +247,14 @@ export function renderGitHubApp(a: Json | null, now = Date.now()): string {
     </div>
     ${a.error ? `<p class="err">${h(a.error)}</p>` : ""}
     ${table(["installed on", "type", "access"], rows, "not installed anywhere yet — use “install”")}
+    <details data-more><summary>webhooks &amp; sign in with github <span class="dim">· optional</span></summary>
     ${renderWebhook(a, now)}
     <form data-form="oauth-secret" class="form" data-oauth>
       <div class="wide"><span class="hi">sign in with github</span> <span class="dim">— team members log in with their GitHub account; GITHUB_ROLE_MAP (Settings) decides their role. ${a.oauthSecretSet ? '<span class="ok">client secret set</span>' : "needs the app's client secret"}</span></div>
       ${field("client secret", `<input name="secret" type="text" class="secret" autocomplete="off" spellcheck="false" placeholder="${a.oauthSecretSet ? "set — paste a new one to replace" : "from the app's settings → generate a new client secret"}">`, `<a href="${h(a.settingsUrl ?? a.htmlUrl)}" target="_blank" rel="noopener">app settings ↗</a>`)}
       <div class="wide row"><button class="btn pri">save</button>${a.oauthSecretSet ? '<button type="button" data-action="oauth-secret-clear" class="btn bad">turn off</button>' : ""}</div>
-    </form>`;
+    </form>
+    </details>`;
 }
 
 /** Repo picker: everything the GitHub App can reach, with checkboxes for what GHAAR should serve. */
@@ -341,6 +343,7 @@ export function renderVerify(name: string, v: Json | null): string {
     ${field("github pat", `<input name="token" type="text" class="secret" autocomplete="off" spellcheck="false" placeholder="${t.id ? "blank = keep" : "ghp_… / github_pat_…"}">`, "stored encrypted, never shown again")}
     ${field("credential name", `<input name="credentialName" placeholder="defaults to target name">`)}
     ${field("max concurrency", `<input name="maxConcurrency" type="number" min="1" value="${t.maxConcurrency ?? 2}">`, "jobs at once for this target; the controller (GLOBAL_MAX_RUNNERS) and each node's max runners still apply")}
+    <details class="wide" data-advanced><summary>advanced — warm runners, quotas, nodes, labels, forks</summary><div class="form">
     ${field("MIN_WARM_RUNNERS", `<input name="minWarm" type="number" min="0" value="${t.minWarm ?? 0}">`)}
     ${field("daily runner-minutes", `<input name="dailyMinutes" type="number" min="0" value="${t.dailyMinutes ?? 0}">`, "0 = unlimited; over quota, jobs wait until the next UTC day")}
     ${field("prefer nodes", `<input name="preferNodes" value="${h(csv(t.preferNodes))}" placeholder="gpu-box">`, "node names (local = this controller) used first while they have room")}
@@ -350,6 +353,7 @@ export function renderVerify(name: string, v: Json | null): string {
     <label class="check"><input type="checkbox" name="acceptUnlabelled" ${t.acceptUnlabelled ? "checked" : ""}> also run jobs without self-hosted-autoscale (e.g. runs-on: [self-hosted, linux])</label>
     ${field("fork pull requests", `<select name="forkPolicy">${[["block", "block (recommended)"], ["allow", "allow — runs untrusted code with docker access"], ["profile", "run on a separate profile"]].map(([v, l]) => `<option value="${v}" ${(t.forkPolicy ?? "block") === v ? "selected" : ""}>${l}</option>`).join("")}</select>`, "jobs from PRs opened from forks")}
     ${field("fork profile", `<select name="forkProfileId"><option value="">—</option>${profiles.map((p) => `<option value="${p.id}" ${t.forkProfileId === p.id ? "selected" : ""}>${h(p.name)}${p.isolated ? " (isolated)" : ""}</option>`).join("")}</select>`, "used when fork PRs run on a separate profile; pick an isolated one with the same labels")}
+    </div></details>
     <label class="check"><input type="checkbox" name="enabled" ${t.enabled === false ? "" : "checked"}> enabled</label>
     <div class="wide row"><button class="btn pri">save</button>
       <button type="button" data-action="test-token" class="btn">test token</button>
@@ -360,10 +364,11 @@ export function renderVerify(name: string, v: Json | null): string {
     .map((c) => `<tr><td class="hi">${h(c.name)}</td><td>${c.kind === "app" ? "github app" : "pat"}</td><td data-quota="${c.id}">${quotaText(rates.find((r: Json) => r.credentialId === c.id))}</td><td class="r"><button data-action="cred-delete" data-id="${c.id}" class="btn bad">delete</button></td></tr>`)
     .join("");
   const verifying = verify && targets.find((x) => x.id === verify.targetId);
-  return `<h2>github app</h2>${renderGitHubApp(app)}${renderPicker(picker, profiles)}${verifying ? renderVerify(verifying.name, verify.data) : ""}
-    <h2>targets</h2>${table(["target", "profile", "credential", ">active", ">warm", "status", ""], rows, "no targets yet — connect github above, or add one manually")}
-    <h2>${t.id ? "edit" : "add manually"}</h2>${form}
-    <h2>saved credentials</h2>${table(["name", "kind", "github api quota", ""], credRows, "none")}`;
+  return `<h2>targets</h2>${table(["target", "profile", "credential", ">active", ">warm", "status", ""], rows, "no targets yet — connect github below, or add one with a token")}
+    ${verifying ? renderVerify(verifying.name, verify.data) : ""}
+    <h2>github app</h2>${renderGitHubApp(app)}${renderPicker(picker, profiles)}
+    <details data-manual ${t.id ? "open" : ""}><summary>${t.id ? `edit ${h(t.name)}` : "add with a personal access token"}</summary>${form}</details>
+    <details data-creds><summary>saved credentials (${creds.length})</summary>${table(["name", "kind", "github api quota", ""], credRows, "none")}</details>`;
 }
 
 const STATUS_CLASS: Record<string, string> = { succeeded: "ok", failed: "err", timeout: "warn", cancelled: "dim", infra: "warn" };
