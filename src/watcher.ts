@@ -166,6 +166,8 @@ export class Watcher {
     // Disabled or deleted targets are no longer polled, so their errors would never clear.
     if (!only) for (const id of this.targetErrors.keys()) if (!targets.some((t) => t.id === id)) this.targetErrors.delete(id);
     const found = await Promise.all(targets.map((t) => this.fetchTarget(t)));
+    // GitHub has answered: that's the poll. Starting runners below can take a while in a burst.
+    this.lastPollAt = this.now();
     this.backlog = await this.offer(found.flat());
     const cutoff = this.now() - DISPATCH_TTL_MS;
     for (const [id, at] of this.dispatched) {
@@ -176,7 +178,6 @@ export class Watcher {
     }
     this.round++;
     await this.checkRates();
-    this.lastPollAt = this.now();
   }
 
   async pollTarget(target: Target): Promise<void> {
