@@ -92,7 +92,9 @@ export function renderMeta(s: Json): string {
   const api = s.watcher.api;
   const rate = s.watcher.rate;
   const low = rate.remaining !== null && rate.remaining < rate.limit * 0.2;
-  return `<span class="${polling ? "ok" : "warn"} dot">${s.draining ? "draining" : polling ? "polling" : "paused"}</span>
+  const lag = s.eventLoop?.maxLagMs ?? 0;
+  const loop = lag >= 1000 ? `<span class="warn" data-lag title="the orchestrator's event loop was blocked; the UI was unresponsive meanwhile">stalled ${(lag / 1000).toFixed(1)}s</span> ` : "";
+  return `${loop}<span class="${polling ? "ok" : "warn"} dot">${s.draining ? "draining" : polling ? "polling" : "paused"}</span>
     <span data-rate title="${rate.remaining === null ? "rate limit not known yet" : `${rate.remaining}/${rate.limit} requests left this hour`}">api <span class="${low ? "warn" : "hi"}">${api?.lastHour ?? 0} req/h</span>${api?.requests ? ` <span class="dim" title="polls answered 304 Not Modified (free)">· ${Math.round((api.notModified / api.requests) * 100)}% free</span>` : ""}</span>`;
 }
 
@@ -188,7 +190,9 @@ export function limitsText(l: Json = {}): string {
   return parts.length ? h(parts.join(" · ")) : '<span class="dim">unlimited</span>';
 }
 
-export function renderProfiles(profiles: Json[], editing: Json | null): string {
+const PREWARM_CLASS: Record<string, string> = { ready: "ok", warming: "warn", failed: "err", skipped: "dim" };
+
+export function renderProfiles(profiles: Json[], editing: Json | null, prewarm: Record<string, Json> = {}): string {
   const p = editing ?? {};
   const form = `<form data-form="profile" data-id="${p.id ?? ""}" class="form">
     <div class="wide hi">${p.id ? `edit profile: ${h(p.name)}` : "new specialized profile"}</div>
@@ -217,36 +221,46 @@ export function renderProfiles(profiles: Json[], editing: Json | null): string {
     .map(
       (x) => `<tr><td class="hi">${h(x.name)}${x.isUniversal ? ' <span class="tag">default</span>' : ""}${x.isolated ? ' <span class="tag">isolated</span>' : ""}${x.nodeLabels?.length ? ` <span class="tag" title="required node labels">on ${h(x.nodeLabels.join(" + "))}</span>` : ""}</td>
       <td>${x.image ? h(x.image) : '<span class="dim">(default)</span>'}</td><td>${h(["self-hosted-autoscale", ...x.labels].join(", "))}</td>
-      <td class="r">${x.minStandby}</td><td class="r">${x.maxJobMinutes}m</td><td>${limitsText(x.limits)}</td><td>${x.autoCommitCache ? "on" : '<span class="dim">off</span>'}</td>
-      <td class="r"><span class="row" style="justify-content:flex-end"><button data-action="profile-edit" data-id="${x.id}" class="btn">edit</button>${x.isUniversal ? "" : `<button data-action="profile-delete" data-id="${x.id}" class="btn bad">delete</button>`}</span></td></tr>`,
+      <td class="r">${x.minStandby}</td><td class="r">${x.maxJobMinutes}m</td><td>${limitsText(x.limits)}</td><td>${x.autoCommitCache ? "on" : '<span class="dim">off</span>'}${prewarm[x.id] ? ` <span data-prewarm class="${PREWARM_CLASS[prewarm[x.id].state]}" title="${h(prewarm[x.id].message)}">pre-warm: ${prewarm[x.id].state}</span>` : ""}</td>
+      <td class="r"><span class="row" style="justify-content:flex-end">${x.autoCommitCache && !x.isolated ? `<button data-action="profile-prewarm" data-id="${x.id}" class="btn" title="build the cache image from the targets' workflow setup steps now">pre-warm</button>` : ""}<button data-action="profile-edit" data-id="${x.id}" class="btn">edit</button>${x.isUniversal ? "" : `<button data-action="profile-delete" data-id="${x.id}" class="btn bad">delete</button>`}</span></td></tr>`,
     )
     .join("");
   return `<h2>runner profiles</h2>${table(["name", "image", "labels", ">standby", ">timeout", "limits", "cache", ""], rows, "no profiles")}<h2>${p.id ? "edit" : "add"}</h2>${form}`;
 }
 
 /** GitHub App panel: one-click app creation, then GitHub's own install / repo-access screen. */
-export function renderGitHubApp(a: Json | null, now = Date.now()): string {
-  if (!a) return `<p class="note">loading github app status…</p>`;
-  if (!a.configured) {
-    return `<form data-form="github-app" class="form">
-      <div class="wide"><span class="hi">connect github</span> <span class="dim">— creates a private GitHub App for this orchestrator, then lets you pick which repos/orgs it can use. No PATs needed; tokens are short-lived and minted automatically.</span></div>
-      ${field("orchestrator url", `<input name="baseUrl" required value="${h(a.suggestedBaseUrl)}">`, "where your browser reaches this UI; GitHub redirects back here")}
+function appForm(a: Json, title: string, blurb: string): string {
+  return `<form data-form="github-app" class="form">
+      <div class="wide"><span class="hi">${title}</span> <span class="dim">— ${blurb}</span></div>
+      ${field("orchestrator url", `<input name="baseUrl" required value="${h(a.suggestedBaseUrl ?? "")}">`, "where your browser reaches this UI; GitHub redirects back here")}
       ${field("app owner org", `<input name="owner" placeholder="(your personal account)">`, "optional: create the app under an organization")}
       <div class="wide row"><button class="btn pri">connect github ↗</button></div>
     </form>`;
+}
+
+export function renderGitHubApp(a: Json | null, now = Date.now()): string {
+  if (!a) return `<p class="note">loading github app status…</p>`;
+  if (!a.configured) {
+    return appForm(a, "connect github", "creates a private GitHub App for this orchestrator, then lets you pick which repos/orgs it can use. No PATs needed; tokens are short-lived and minted automatically.");
   }
+  // One row per connected app (#75); a private app can only be installed on the account that owns it.
+  const apps: Json[] = a.apps ?? [{ id: null, slug: a.slug, owner: null, htmlUrl: a.htmlUrl, installUrl: a.installUrl, error: null }];
+  const appRows = apps
+    .map((x) => `<tr><td class="hi"><a href="${h(x.htmlUrl)}" target="_blank" rel="noopener">${h(x.slug)}</a></td><td>${x.owner ? h(x.owner) : '<span class="dim">personal</span>'}</td>
+      <td>${x.error ? `<span class="err">${h(x.error)}</span>` : ""}</td>
+      <td class="r"><span class="row" style="justify-content:flex-end"><a class="btn" href="${h(x.installUrl)}">install / change repo access ↗</a><button data-action="app-disconnect" data-id="${x.id ?? ""}" class="btn bad">disconnect</button></span></td></tr>`)
+    .join("");
   const rows = (a.installations as Json[])
     .map((i) => `<tr><td class="hi">${h(i.account)}</td><td>${i.type === "Organization" ? "org" : "user"}</td><td>${i.selection === "all" ? "all repos" : "selected repos"}</td></tr>`)
     .join("");
-  return `<div class="row">
-      <span>github app <a href="${h(a.htmlUrl)}" target="_blank" rel="noopener">${h(a.slug)}</a></span>
-      <a class="btn pri" href="${h(a.installUrl)}">install / change repo access ↗</a>
-      <button data-action="app-pick" class="btn">choose repositories</button>
+  return `${table(["github app", "owner", "", ""], appRows, "")}
+    <div class="row">
+      <button data-action="app-pick" class="btn pri">choose repositories</button>
       <button data-action="app-sync" class="btn">sync targets</button>
-      <button data-action="app-disconnect" class="btn bad">disconnect</button>
     </div>
-    ${a.error ? `<p class="err">${h(a.error)}</p>` : ""}
+    ${a.error && !a.apps ? `<p class="err">${h(a.error)}</p>` : ""}
     ${table(["installed on", "type", "access"], rows, "not installed anywhere yet — use “install”")}
+    <details data-add-app><summary>add another GitHub App <span class="dim">· e.g. owned by an organization</span></summary>${appForm(a, "add a GitHub App", "a private app can only be installed on its owner, so create one under each organization you want to serve")}</details>
     <details data-more><summary>webhooks &amp; sign in with github <span class="dim">· optional</span></summary>
     ${renderWebhook(a, now)}
     <form data-form="oauth-secret" class="form" data-oauth>
@@ -885,7 +899,7 @@ export class App {
     const views: Record<Tab, () => string> = {
       setup: () => renderSetup(this.data.setup ?? null, this.data.app ?? null, this.data.targets ?? [], this.data.profiles ?? [], this.data.picker ?? null, this.verify),
       dashboard: () => (this.status ? renderDashboard(this.status, [], this.filter, now) + renderDebug(this.status.debug ?? [], this.term, now) : ""),
-      profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile),
+      profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile, this.status?.prewarm ?? {}),
       nodes: () => (this.data.nodes ? renderNodes(this.data.nodes, this.editingNode, this.joinInfo, now) : ""),
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify, this.status?.watcher?.rateLimits ?? []) + renderScanFor(this.data.targets ?? [], this.scanOpen),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderEgress(this.data.egress ?? null, now) + renderFlaky(this.data.flaky ?? null) + renderSlowSteps(this.data.slow ?? null) + renderUsage(this.data.usage ?? null),
@@ -955,6 +969,8 @@ export class App {
         return this.run(() => this.api("POST", "/api/actions/kill-all", {}), "All runners killed.");
       case "spawn":
         return this.run(() => this.api("POST", "/api/actions/spawn", {}), "Spawned a standby runner.");
+      case "profile-prewarm":
+        return this.run(() => this.api("POST", `/api/profiles/${id}/prewarm`, {}), "Pre-warm started: the cache column shows progress, the dashboard log shows its output.");
       case "profile-edit":
         this.editingProfile = this.data.profiles.find((p: Json) => p.id === id);
         return this.render();
@@ -1064,8 +1080,8 @@ export class App {
         this.data.picker = null;
         return this.render();
       case "app-disconnect":
-        if (!this.d.confirm("Disconnect the GitHub App? Targets using it stop working until reconnected. (Delete the app itself on GitHub.)")) return;
-        return this.run(() => this.api("DELETE", "/api/github-app", {}), "GitHub App disconnected.");
+        if (!this.d.confirm("Disconnect this GitHub App? Targets using it stop working until reconnected. (Delete the app itself on GitHub.)")) return;
+        return this.run(() => this.api("DELETE", `/api/github-app${el.dataset.id ? `?app=${el.dataset.id}` : ""}`, {}), "GitHub App disconnected.");
       case "prepull":
         return this.run(() => this.api("POST", "/api/actions/prepull", {}), "Pulling profile images — progress in the log.");
       case "token-revoke":

@@ -1,5 +1,5 @@
 # Orchestrator image: Bun + docker CLI (talks to the host daemon via the mounted socket).
-FROM docker:cli AS docker-cli
+FROM docker:29-cli AS docker-cli
 
 FROM oven/bun:1-debian
 # tar/gzip extract the actions runner; coreutils provides cp --reflink and du; tini forwards signals.
@@ -7,6 +7,8 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends tar gzip coreutils ca-certificates tini \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+# buildx: pre-warmed cache images are built with BuildKit (#79); docker commit is far slower on containerd
+COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 
 WORKDIR /app
 # No runtime npm dependencies: Bun.build bundles the UI at boot.

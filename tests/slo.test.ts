@@ -55,13 +55,45 @@ describe("queue-wait SLO (#55)", () => {
     await c.minute();
     expect(c.alerts.map((a) => a.title)).toEqual(["Queue-wait SLO breached", "Queue-wait SLO recovered"]);
     expect(c.alerts[1]).toMatchObject({ severity: "info", message: "p95 queue wait is back to 3s (target < 60s)." });
-    // turning the SLO off resets it
+    // turning the SLO off resets it (an hour after the last breach alert, so the cooldown is over)
     c.state.slo = "";
     await c.minute();
+    c.clock.now += 3_600_000;
     c.state.slo = "p95 < 60s over 15m";
     c.wait(999);
     await c.minute();
     expect(c.alerts).toHaveLength(3);
+  });
+
+  test("hovering at the target doesn't flap: recovery needs 20% headroom, re-breaches within the hour stay quiet", async () => {
+    const c = setup("p95 < 60s over 15m");
+    c.wait(70);
+    await c.minute();
+    expect(c.alerts.map((a) => a.title)).toEqual(["Queue-wait SLO breached"]);
+    // just under the target (55s > 48s): still breached, no "recovered"
+    c.waits.length = 0;
+    c.wait(55);
+    await c.minute();
+    expect(c.alerts).toHaveLength(1);
+    // well under: recovered once
+    c.waits.length = 0;
+    c.wait(40);
+    await c.minute();
+    expect(c.alerts.map((a) => a.title)).toEqual(["Queue-wait SLO breached", "Queue-wait SLO recovered"]);
+    // breached again 10 minutes later: cooldown, no alert; so its recovery isn't announced either
+    c.waits.length = 0;
+    c.wait(90);
+    await c.minute();
+    c.waits.length = 0;
+    c.wait(10);
+    await c.minute();
+    expect(c.alerts).toHaveLength(2);
+    // an hour on, a new breach alerts again
+    c.clock.now += 3_600_000;
+    c.waits.length = 0;
+    c.wait(90);
+    await c.minute();
+    expect(c.alerts.map((a) => a.title).at(-1)).toBe("Queue-wait SLO breached");
   });
 
   test("hint names the profile whose pool was empty", async () => {

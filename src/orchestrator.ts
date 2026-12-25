@@ -18,6 +18,7 @@ import type { EgressAudit, Owner } from "./egress.ts";
 import { CACHE_HOST } from "./cache-server.ts";
 import type { LogBus } from "./logs.ts";
 import { AUTOSCALE_LABEL, type JobCleanup, type JobStatus, type Profile, type ResourceLimits, type Target } from "./types.ts";
+import { PREWARM_LABEL } from "./prewarm.ts";
 
 export interface OrchestratorDeps {
   cfg: Config;
@@ -129,6 +130,7 @@ export class Orchestrator {
   /** Remote nodes (#15), by name. Set by the node registry. */
   private remotes = new Map<string, PlacedHost>();
   private jobLostHandlers = new Set<(jobId: number) => void>();
+  private workflowHandlers = new Set<(targetId: number, texts: string[]) => void>();
   private jobReleasedHandlers = new Set<(jobId: number) => void>();
   private reconcileRunning: Promise<void> | null = null;
   private reconcileAgain = false;
@@ -447,6 +449,21 @@ export class Orchestrator {
     return `ghaar-cache/${slug(profile.name)}:latest`;
   }
 
+  /** Builds a pre-warm image on the controller (#79). */
+  buildCacheImage(o: { dockerfile: string; files: Record<string, string>; tag: string; log: (line: string) => void }): Promise<number> {
+    return this.local.buildImage(o);
+  }
+
+  /** Promotes a pre-warm candidate to the profile cache image after the credential check (#79). */
+  promoteCacheImage(candidate: string, ref: string, baseImage: string): Promise<boolean> {
+    return this.local.promoteCache(candidate, ref, baseImage);
+  }
+
+  /** The setup-step hash a cache image was pre-warmed with, if any (#79). */
+  cacheLabel(ref: string): Promise<string | null> {
+    return this.d.docker.imageLabel(ref, PREWARM_LABEL);
+  }
+
   cacheValid(ref: string): Promise<boolean> {
     return this.local.cacheValid(ref, this.d.store.getSettings().cacheTtlDays);
   }
@@ -484,7 +501,7 @@ export class Orchestrator {
       const ok = gw !== null && (await this.d.docker.probeDns(gw, this.d.cfg.agentImage));
       this.siblingDns = ok ? gw : null;
       this.d.egress!.setSiblingDns(this.siblingDns);
-      if (!ok) this.d.logs.publish("orchestrator", `[ghaar] egress audit: containers can't reach the resolver on ${gw ?? "the bridge gateway"} (host firewall?); sibling-container lookups are not audited`);
+      if (!ok) this.d.logs.publish("orchestrator", `[ghaar] egress audit: containers can't reach the resolver on ${gw ?? "the bridge gateway"} (host firewall?); sibling-container lookups are not audited. Allow DNS (UDP+TCP 53) from docker0 to the host, e.g. NixOS: networking.firewall.interfaces.docker0.allowedUDPPorts = [ 53 ] (and allowedTCPPorts), or ufw allow in on docker0 to any port 53`);
     }
   }
 
@@ -671,11 +688,19 @@ export class Orchestrator {
       await place.host.writeJit(name, jit);
       this.d.logs.publish(name, `[ghaar] standby assigned to ${target.name}`);
     } else {
-      await this.spawn(profile, "active", { target, jit, name, jobId, ...(limits ? { limits } : {}) }, place.host);
+      // Starting a container can take minutes on slow storage: don't make the next queued job wait for it.
+      // The runner counts against capacity from here on (spawn registers it before its first await).
+      void this.spawn(profile, "active", { target, jit, name, jobId, ...(limits ? { limits } : {}) }, place.host).catch(this.spawnFailed.bind(this, target.name, jobId));
     }
     this.d.metrics?.dispatched(createdAt, !!standby);
     void this.reconcile();
     return true;
+  }
+
+  /** A dispatched runner never came up: record it and hand the job back so it is offered again. */
+  private spawnFailed(target: string, jobId: number | undefined, e: Error): void {
+    this.recordError(`runner start for ${target} failed: ${e.message}`);
+    if (jobId !== undefined) for (const fn of this.jobLostHandlers) fn(jobId);
   }
 
   async manualSpawn(profileId: number): Promise<RunnerState> {
@@ -700,6 +725,8 @@ export class Orchestrator {
       }
       if (!(await this.keepForDebug(r, code, oom, profile?.debugMinutes ?? 0, host))) {
         await host.rm([r.name]);
+        const texts = r.kind === "active" && r.targetId !== null && r.jobName ? ((await host.workflowTexts?.(r.name)) ?? []) : [];
+        if (texts.length) for (const fn of this.workflowHandlers) fn(r.targetId!, texts);
         await host.cleanup(r.name);
         const verified = await host.verifyCleanup?.(r.name);
         cleanup = verified || r.commitRefused ? { ...verified, ...(r.commitRefused ? { commitRefused: r.commitRefused } : {}) } : null;
@@ -812,6 +839,11 @@ export class Orchestrator {
   }
 
   /** Called with the GitHub job id when a dispatched runner exits without ever running its job. */
+  /** Workflow files seen in a finished job's checkout: pre-warming works without Contents API access (#79). */
+  onWorkflows(fn: (targetId: number, texts: string[]) => void): void {
+    this.workflowHandlers.add(fn);
+  }
+
   onJobLost(fn: (jobId: number) => void): void {
     this.jobLostHandlers.add(fn);
   }
@@ -831,13 +863,23 @@ export class Orchestrator {
     return code === 0 && r.jobName ? "succeeded" : "failed";
   }
 
+  /**
+   * Docker on the containerd snapshotter can't commit runner containers: it fails to export the mountpoints
+   * created for their bind mounts. Once seen, job commits stop (until restart) and pre-warm builds the cache.
+   */
+  commitUnsupported = false;
+
   private async commitCache(r: RunnerState, host: RunnerHost): Promise<void> {
+    if (this.commitUnsupported) return;
     try {
       if (await host.commitCache(r.name, r.cacheRef, this.d.store.getSettings().cacheTtlDays)) this.d.logs.publish(r.name, `[ghaar] cached image saved as ${r.cacheRef}`);
     } catch (e) {
       if (e instanceof CommitRefused) {
         r.commitRefused = e.files;
         this.d.logs.publish(r.name, `[ghaar] ${e.message}`);
+      } else if (/failed to export layer|CreateDiff/.test((e as Error).message)) {
+        this.commitUnsupported = true;
+        this.d.logs.publish("orchestrator", "[ghaar] this Docker setup can't commit runner containers (containerd snapshotter + bind mounts), so cache images come from pre-warm builds only; job commits are off until restart");
       } else this.recordError(`cache commit failed: ${(e as Error).message}`);
     }
   }

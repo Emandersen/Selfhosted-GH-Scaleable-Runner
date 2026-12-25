@@ -695,6 +695,27 @@ describe("App", () => {
     expect(H.last("/api/auth/logout")).toBeTruthy();
   });
 
+  test("top bar shows an event-loop stall (#76)", () => {
+    const s = status({ eventLoop: { lagMs: 10, maxLagMs: 2400 } });
+    expect(renderMeta(s)).toContain('data-lag');
+    expect(renderMeta(s)).toContain("stalled 2.4s");
+    expect(renderMeta(status({ eventLoop: { lagMs: 0, maxLagMs: 300 } }))).not.toContain("data-lag");
+  });
+
+  test("profiles: pre-warm state in the cache column and a pre-warm button (#79)", async () => {
+    const html = renderProfiles(profiles, null, { 1: { state: "warming", message: "running setup-php", at: NOW, steps: 1 } });
+    expect(html).toContain('class="warn" title="running setup-php">pre-warm: warming');
+    expect(html).toContain('data-action="profile-prewarm" data-id="1"');
+    expect(html).not.toContain('data-action="profile-prewarm" data-id="2"'); // cache off: nothing to warm
+    expect(renderProfiles([{ ...profiles[0], isolated: true }], null)).not.toContain("profile-prewarm");
+    H.authed().on("POST /api/profiles/1/prewarm", { ok: true });
+    await H.app.boot();
+    await H.click('[data-tab="profiles"]');
+    await H.click('[data-action="profile-prewarm"][data-id="1"]');
+    expect(H.last("/api/profiles/1/prewarm")).toBeTruthy();
+    expect(H.q("[data-flash]").textContent).toContain("Pre-warm started");
+  });
+
   test("profiles: edit, cancel, delete, create, update", async () => {
     H.authed()
       .on("DELETE /api/profiles/2", { ok: true })
@@ -843,6 +864,30 @@ describe("App", () => {
     await H.click('[data-action="app-disconnect"]');
     expect(H.last("/api/github-app")!.method).toBe("DELETE");
     expect(H.app.flash).toBe("GitHub App disconnected.");
+  });
+
+  test("github apps (#75): one row per app with owner and its own install link; disconnect removes just that one; add-another form", async () => {
+    const two = {
+      configured: true, slug: "ghaar-x", htmlUrl: "h", installUrl: "i", error: null, suggestedBaseUrl: "http://h:8080",
+      installations: [{ id: 1, account: "me", type: "User", selection: "all" }, { id: 2, account: "acme", type: "Organization", selection: "all" }],
+      apps: [
+        { id: 42, slug: "ghaar-x", owner: null, htmlUrl: "https://gh/apps/ghaar-x", installUrl: "https://gh/apps/ghaar-x/installations/new", error: null },
+        { id: 7, slug: "ghaar-acme", owner: "acme", htmlUrl: "https://gh/apps/ghaar-acme", installUrl: "https://gh/apps/ghaar-acme/installations/new", error: "Bad credentials" },
+      ],
+    };
+    const html = renderGitHubApp(two);
+    expect(html).toContain('href="https://gh/apps/ghaar-acme/installations/new"');
+    expect(html).toContain('<td>acme</td>');
+    expect(html).toContain('<span class="dim">personal</span>');
+    expect(html).toContain('<span class="err">Bad credentials</span>');
+    expect(html).toContain("data-add-app");
+    expect(html).toContain('value="http://h:8080"');
+    H.authed().on("GET /api/github-app", two).on("DELETE /api/github-app?app=7", { ok: true });
+    await H.app.boot();
+    await H.click('[data-tab="targets"]');
+    H.confirmAnswer = true;
+    await H.click('[data-action="app-disconnect"][data-id="7"]');
+    expect(H.last("/api/github-app?app=7")!.method).toBe("DELETE");
   });
 
   test("github app: connect posts the manifest to GitHub in a real form; errors flash", async () => {

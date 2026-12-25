@@ -5,7 +5,7 @@
  * through a RemoteHost (src/nodes.ts) that implements the same interface.
  */
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { cpus, totalmem } from "node:os";
 import { join } from "node:path";
 import type { Docker } from "./docker.ts";
@@ -78,9 +78,11 @@ export interface RunnerHost {
   oomKilled(name: string): Promise<boolean>;
   reapSiblings(name: string): Promise<void>;
   /** Commits the container as `ref` unless a fresh one exists. */
-  commitCache(name: string, ref: string, ttlDays: number): Promise<boolean>;
+  commitCache(name: string, ref: string, ttlDays: number, labels?: Record<string, string>, replace?: boolean): Promise<boolean>;
   /** Post-job cleanup verification (#62); hosts that can't check leave it out. */
   verifyCleanup?(name: string): Promise<CleanupResult>;
+  /** Workflow + composite-action YAML from the repo a finished job checked out (pre-warm, #79). */
+  workflowTexts?(name: string): Promise<string[]>;
   rm(names: string[]): Promise<void>;
   /** Removes the runner's directories. */
   cleanup(name: string): Promise<void>;
@@ -278,19 +280,54 @@ export class LocalHost implements RunnerHost {
     return created !== null && this.now() - created < ttlDays * 86_400_000;
   }
 
-  async commitCache(name: string, ref: string, ttlDays: number): Promise<boolean> {
+  async commitCache(name: string, ref: string, ttlDays: number, labels: Record<string, string> = {}, replace = false): Promise<boolean> {
     if (this.commitLocks.has(ref)) return false;
     this.commitLocks.add(ref);
     try {
-      if (await this.cacheValid(ref, ttlDays)) return false;
-      // Never bake credentials into an image every later job starts from (#62).
-      const creds = credentialFiles(await this.d.docker.diff(name));
-      if (creds.length) throw new CommitRefused(creds);
-      await this.d.docker.commit(name, ref);
-      return true;
+      if (!replace && (await this.cacheValid(ref, ttlDays))) return false;
+      // Commit to a candidate tag first and only promote it when clean: never bake credentials into an image
+      // every later job starts from (#62). Paths the base image already has are not the job's.
+      const candidate = `${ref.replace(/:[^:/]*$/, "")}:candidate-${name}`;
+      await this.d.docker.commit(name, candidate, labels);
+      return await this.promoteCache(candidate, ref, await this.d.docker.containerImage(name));
     } finally {
       this.commitLocks.delete(ref);
     }
+  }
+
+  /** Tags a candidate image as the cache image if it holds no credential files its base lacks; drops the candidate. */
+  async promoteCache(candidate: string, ref: string, baseImage: string): Promise<boolean> {
+    try {
+      const base = await this.baseCredentials(baseImage);
+      const creds = credentialFiles((await this.d.docker.credentialScan(candidate)).map((p) => `A ${p}`).join("\n")).filter((p) => !base.has(p));
+      if (creds.length) throw new CommitRefused(creds);
+      await this.d.docker.tag(candidate, ref);
+      return true;
+    } finally {
+      await this.d.docker.rmi(candidate);
+    }
+  }
+
+  /** Builds an image from a generated Dockerfile plus files, in a throwaway context dir. */
+  async buildImage(o: { dockerfile: string; files: Record<string, string>; tag: string; log: (line: string) => void }): Promise<number> {
+    const dir = await mkdtemp(join(this.d.cfg.dataDir, ".build-"));
+    try {
+      await Bun.write(join(dir, "Dockerfile"), o.dockerfile);
+      for (const [f, text] of Object.entries(o.files)) await Bun.write(join(dir, f), text);
+      return await this.d.docker.build(dir, o.tag, o.log);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  private baseCreds = new Map<string, Set<string>>();
+
+  private async baseCredentials(image: string): Promise<Set<string>> {
+    const known = this.baseCreds.get(image);
+    if (known) return known;
+    const s = new Set(await this.d.docker.credentialScan(image));
+    this.baseCreds.set(image, s);
+    return s;
   }
 
   // ---------- runners ----------
@@ -368,6 +405,17 @@ export class LocalHost implements RunnerHost {
   async cleanup(name: string): Promise<void> {
     await this.wipe(this.localTmpRoot(name), join(this.d.cfg.hostTmpDir, name));
     await this.wipe(this.localRunnerDir(name), this.hostRunnerDir(name));
+  }
+
+  async workflowTexts(name: string): Promise<string[]> {
+    const work = join(this.localRunnerDir(name), "_work");
+    const texts: string[] = [];
+    // _work/<repo>/<repo>/ is where actions/checkout puts the repository
+    // (Bun.Glob doesn't support nested braces, hence two patterns; dot: true because of .github)
+    for (const pat of ["*/*/.github/workflows/*.{yml,yaml}", "*/*/.github/actions/*/action.{yml,yaml}"]) {
+      if (existsSync(work)) for await (const f of new Bun.Glob(pat).scan({ cwd: work, onlyFiles: true, dot: true })) texts.push(await Bun.file(join(work, f)).text());
+    }
+    return texts;
   }
 
   /** After cleanup: nothing of the job may be left; whatever is gets removed and reported (#62). */

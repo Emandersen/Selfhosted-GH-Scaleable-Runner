@@ -1,6 +1,8 @@
 /**
  * Queue-wait SLO (#55): QUEUE_WAIT_SLO like "p95 < 60s over 15m". While the observed percentile over the window is
  * above the target, one alert goes out (with the likely fix); one recovery message follows when it's back under.
+ * To stay quiet when the percentile hovers at the target: recovery needs RECOVER_RATIO of the target, and breach
+ * alerts are at most one per cooldown (an hour, or the window if longer).
  */
 import type { Alert } from "./alerts.ts";
 
@@ -46,6 +48,9 @@ export function sloSetting(store: { getSettings(): { queueWaitSlo: string } }): 
   return store.getSettings().queueWaitSlo;
 }
 
+/** Recovered only once the percentile is this far under the target (hysteresis). */
+const RECOVER_RATIO = 0.8;
+
 function percentile(values: number[], p: number): number {
   const s = [...values].sort((a, b) => a - b);
   return s[Math.min(s.length - 1, Math.ceil((p / 100) * s.length) - 1)]!;
@@ -55,6 +60,9 @@ export class SloMonitor {
   private now: () => number;
   private samples: Sample[] = [];
   private breached = false;
+  /** When the last breach alert went out; recoveries are only announced for breaches that were. */
+  private alertedAt: number | null = null;
+  private announced = false;
 
   constructor(private d: SloDeps) {
     this.now = d.now ?? Date.now;
@@ -78,6 +86,9 @@ export class SloMonitor {
     const label = `p${slo.percentile} queue wait`;
     if (!this.breached && observed > slo.maxSec) {
       this.breached = true;
+      if (this.alertedAt !== null && now - this.alertedAt < Math.max(60, slo.windowMin) * 60_000) return;
+      this.alertedAt = now;
+      this.announced = true;
       await this.d.alert({
         title: "Queue-wait SLO breached",
         message: `${label} is ${Math.round(observed)}s over the last ${slo.windowMin} min (target < ${slo.maxSec}s, ${waits.length} jobs). ${this.hint()}`,
@@ -88,8 +99,10 @@ export class SloMonitor {
           { name: "window", value: `${slo.windowMin} min` },
         ],
       });
-    } else if (this.breached && observed <= slo.maxSec) {
+    } else if (this.breached && observed <= slo.maxSec * RECOVER_RATIO) {
       this.breached = false;
+      if (!this.announced) return;
+      this.announced = false;
       await this.d.alert({ title: "Queue-wait SLO recovered", message: `${label} is back to ${Math.round(observed)}s (target < ${slo.maxSec}s).`, severity: "info" });
     }
   }

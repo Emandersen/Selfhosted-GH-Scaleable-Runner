@@ -30,6 +30,8 @@ import { atLeast, GitHubLogin, parseRoleMap, requiredRole, roleFor, sameSecret, 
 import { MAX_DEBUG_MINUTES, type DebugSessions, type TermSocket, type Terminals } from "./debug.ts";
 import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type ResourceLimits, type Settings, type Target, type TargetKind } from "./types.ts";
 import type { Watcher } from "./watcher.ts";
+import type { Prewarmer } from "./prewarm.ts";
+import type { LagMonitor } from "./lag.ts";
 
 export interface ServerDeps {
   cfg: Config;
@@ -51,6 +53,10 @@ export interface ServerDeps {
   scanner?: WorkflowScanner<Target>;
   /** Egress audit records (#61). */
   egress?: EgressLog;
+  /** Builds profile cache images from workflow setup steps (#79). */
+  prewarm?: Prewarmer;
+  /** Event-loop lag (#76). */
+  lag?: LagMonitor;
   /** Disk-pressure guard (#60), filled in once started. */
   disk?: { guard?: { status(): DiskStatus } };
   /** GitHub OAuth (injectable for tests). */
@@ -450,9 +456,11 @@ export function createHandler(d: ServerDeps) {
 
   async function webhook(req: Request): Promise<Response> {
     const raw = await req.text();
-    const secret = store.getSettings().webhookSecret;
-    if (!secret) throw new HttpError(404, "webhooks are not configured");
-    if (!verifyGitHubSignature(secret, raw, req.headers.get("x-hub-signature-256"))) throw new HttpError(401, "bad signature");
+    // Each GitHub App signs with its own secret (#75); WEBHOOK_SECRET covers apps from older versions.
+    const secrets = [store.getSettings().webhookSecret, ...d.app.configs().map((a) => a.webhookSecret ?? "")].filter(Boolean);
+    if (!secrets.length) throw new HttpError(404, "webhooks are not configured");
+    const sig = req.headers.get("x-hub-signature-256");
+    if (!secrets.some((s) => verifyGitHubSignature(s, raw, sig))) throw new HttpError(401, "bad signature");
     d.watcher.webhookReceived();
     metrics.webhookDeliveries++;
     const event = req.headers.get("x-github-event");
@@ -514,7 +522,7 @@ export function createHandler(d: ServerDeps) {
 
   /** Sign in with GitHub (#24): a one-time state in a short-lived cookie, then GitHub's consent screen. */
   function githubLoginStart(req: Request, url: URL, secure: boolean): Response {
-    const cfg = d.app.config();
+    const cfg = d.app.oauthConfig();
     if (!cfg?.clientSecret || !store.getSettings().githubRoleMap) throw new HttpError(404, "Sign in with GitHub is not set up");
     const state = randomId(16);
     const cookie = `${OAUTH_COOKIE}=${state}; HttpOnly; SameSite=Lax; Path=/api/auth/github; Max-Age=600${secure ? "; Secure" : ""}`;
@@ -532,7 +540,7 @@ export function createHandler(d: ServerDeps) {
     const expected = parseCookies(req.headers.get("cookie"))[OAUTH_COOKIE] ?? "";
     // CSRF / login fixation: the state must be the one this browser was given.
     if (!state || !expected || !sameSecret(state, expected)) return fail("state mismatch", "error");
-    const cfg = d.app.config();
+    const cfg = d.app.oauthConfig();
     const code = url.searchParams.get("code") ?? "";
     if (!cfg?.clientSecret || !/^[A-Za-z0-9_-]{1,100}$/.test(code)) return fail("not set up or no code", "error");
     let id: GitHubIdentity;
@@ -547,6 +555,10 @@ export function createHandler(d: ServerDeps) {
     return redirect("/", [sessionCookie(store.createSession(id.login, role), 604800, secure), clear]);
   }
 
+  function profileTargets(profileId: number): Target[] {
+    return store.listTargets().filter((t) => t.enabled && t.profileId === profileId);
+  }
+
   async function api(req: Request, server: ServerLike, url: URL, who: { actor: string; role: Role } | null): Promise<Response> {
     const actor = who?.actor ?? null;
     const path = url.pathname;
@@ -554,10 +566,15 @@ export function createHandler(d: ServerDeps) {
     const secure = url.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
     const token = parseCookies(req.headers.get("cookie"))[COOKIE];
     const authed = actor !== null;
+    /** The GitHub App an endpoint acts on: ?app=<id>, or the first one (#75). */
+    const appParam = () => {
+      const id = url.searchParams.get("app");
+      return id ? d.app.byId(Number(id)) : d.app.config();
+    };
 
     // ---- public ----
     if (path === "/api/auth/state") {
-      const app = d.app.config();
+      const app = d.app.oauthConfig();
       return json({ setupRequired: !store.hasPassword(), authenticated: authed, user: who ? { name: who.actor, role: who.role } : null, githubLogin: !!(app?.clientSecret && store.getSettings().githubRoleMap) });
     }
     if (path === "/api/auth/github" && method === "GET") return githubLoginStart(req, url, secure);
@@ -617,6 +634,8 @@ export function createHandler(d: ServerDeps) {
         versions: { ghaar: pkg.version, runner: orch.runnerVersion(), schema: Store.schemaVersion },
         queueWait: metrics.recentWaits(),
         maintenance: d.maintenance?.status() ?? null,
+        prewarm: Object.fromEntries(d.prewarm?.states ?? []),
+        eventLoop: d.lag?.status() ?? null,
         debug: d.debug?.list() ?? [],
         disk: d.disk?.guard?.status() ?? null,
       });
@@ -658,6 +677,13 @@ export function createHandler(d: ServerDeps) {
       void orch.reconcile();
       return json(p, 201);
     }
+    const pw = /^\/api\/profiles\/(\d+)\/prewarm$/.exec(path);
+    if (pw && method === "POST") {
+      if (!d.prewarm) throw new HttpError(404, "pre-warming is not available");
+      if (!store.getProfile(Number(pw[1]))) throw new HttpError(404, "profile not found");
+      void d.prewarm.warm(Number(pw[1]), profileTargets(Number(pw[1])), true);
+      return json({ ok: true }, 202);
+    }
     let m = /^\/api\/profiles\/(\d+)$/.exec(path);
     if (m) {
       const id = Number(m[1]);
@@ -665,6 +691,7 @@ export function createHandler(d: ServerDeps) {
         const p = store.updateProfile(id, parseProfileInput(await body(req)));
         if (!p) throw new HttpError(404, "profile not found");
         orch.resumeProfile(id); // saving is how a crash-looping profile gets fixed
+        void d.prewarm?.warm(id, profileTargets(id)); // e.g. AUTO_COMMIT_CACHE just turned on
         return json(p);
       }
       if (method === "DELETE") {
@@ -708,6 +735,7 @@ export function createHandler(d: ServerDeps) {
       void orch.reconcile();
       // risk scan in the background: it never blocks or fails the add (#63)
       d.scanner?.scan(t).catch((e: Error) => d.logs.publish("orchestrator", `[ghaar] workflow scan of ${t.name} failed: ${e.message}`));
+      void d.prewarm?.warm(t.profileId, profileTargets(t.profileId)); // cache the setup steps before the first job (#79)
       return json(t, 201);
     }
     const scanM = /^\/api\/targets\/(\d+)\/scan$/.exec(path);
@@ -830,17 +858,21 @@ export function createHandler(d: ServerDeps) {
       const host = req.headers.get("x-forwarded-host") ?? url.host;
       const base = { suggestedBaseUrl: `${proto}://${host}` };
       if (!cfg) return json({ ...base, configured: false });
-      const info = { ...base, configured: true, slug: cfg.slug, htmlUrl: cfg.htmlUrl, installUrl: d.app.installUrl(cfg), settingsUrl: d.app.settingsUrl(cfg), oauthSecretSet: !!cfg.clientSecret };
+      // Every connected app (#75); the top-level fields describe the first one, as before.
+      const apps = await Promise.all(
+        d.app.configs().map(async (a) => {
+          const row = { id: a.id, slug: a.slug, owner: a.owner?.login ?? null, htmlUrl: a.htmlUrl, installUrl: d.app.installUrl(a), settingsUrl: d.app.settingsUrl(a) };
+          try {
+            return { ...row, installations: await d.app.listInstallations(a), error: null };
+          } catch (e) {
+            return { ...row, installations: [], error: (e as Error).message };
+          }
+        }),
+      );
+      const info = { ...base, configured: true, slug: cfg.slug, htmlUrl: cfg.htmlUrl, installUrl: d.app.installUrl(cfg), settingsUrl: d.app.settingsUrl(cfg), oauthSecretSet: !!d.app.oauthConfig(), apps };
       const received = d.watcher.status().webhook;
-      try {
-        const [installations, hook] = await Promise.all([
-          d.app.listInstallations(cfg),
-          d.app.hookStatus(cfg).catch((e: Error) => ({ error: e.message })),
-        ]);
-        return json({ ...info, installations, webhook: { ...hook, ...received, pollSeconds: d.watcher.pollSeconds() }, error: null });
-      } catch (e) {
-        return json({ ...info, installations: [], webhook: null, error: (e as Error).message });
-      }
+      const hook = await d.app.hookStatus(cfg).catch((e: Error) => ({ error: e.message }));
+      return json({ ...info, installations: apps.flatMap((a) => a.installations), webhook: { ...hook, ...received, pollSeconds: d.watcher.pollSeconds() }, error: apps[0]!.error });
     }
     if (path === "/api/github-app/manifest" && method === "POST") {
       const b = await body<{ baseUrl?: string; owner?: string }>(req);
@@ -861,7 +893,6 @@ export function createHandler(d: ServerDeps) {
       if (!state || url.searchParams.get("state") !== state || Number(exp) < Date.now()) throw new HttpError(400, "invalid or expired state");
       store.setRaw("githubAppState", ":0");
       const cfg = await d.app.convert(String(url.searchParams.get("code")));
-      if (cfg.webhookSecret) store.updateSettings({ webhookSecret: cfg.webhookSecret });
       d.logs.publish("orchestrator", `[ghaar] GitHub App ${cfg.slug} created`);
       return redirect(d.app.installUrl(cfg));
     }
@@ -904,7 +935,7 @@ export function createHandler(d: ServerDeps) {
       }
     }
     if (path === "/api/github-app/oauth-secret" && method === "PUT") {
-      const cfg = d.app.config();
+      const cfg = appParam();
       if (!cfg) throw new HttpError(409, "connect a GitHub App first");
       const { secret } = await body<{ secret?: string }>(req);
       const s = String(secret ?? "").trim();
@@ -914,7 +945,7 @@ export function createHandler(d: ServerDeps) {
       return json({ ok: true, githubLogin: !!s });
     }
     if (path === "/api/github-app/webhook" && method === "POST") {
-      const cfg = d.app.config();
+      const cfg = appParam();
       if (!cfg) throw new HttpError(400, "no GitHub App is connected");
       const b = await body<{ publicUrl?: string }>(req);
       let publicUrl: string;
@@ -923,18 +954,18 @@ export function createHandler(d: ServerDeps) {
       } catch {
         throw new HttpError(400, "publicUrl must be an absolute URL");
       }
-      // Without a shared secret every delivery would be rejected; mint one on first use.
-      const fresh = store.getSettings().webhookSecret ? undefined : randomId(32);
+      // Without a secret every delivery would be rejected; mint one for this app on first use.
+      const fresh = cfg.webhookSecret || store.getSettings().webhookSecret ? undefined : randomId(32);
       try {
         const url = await d.app.setHookUrl(cfg, publicUrl, fresh);
-        if (fresh) store.updateSettings({ webhookSecret: fresh });
+        if (fresh) store.setGitHubApp({ ...cfg, webhookSecret: fresh });
         return json({ url, secretCreated: !!fresh });
       } catch (e) {
         throw new HttpError(502, (e as Error).message);
       }
     }
     if (path === "/api/github-app/webhook/test" && method === "POST") {
-      const cfg = d.app.config();
+      const cfg = appParam();
       if (!cfg) throw new HttpError(400, "no GitHub App is connected");
       try {
         await d.app.testHook(cfg);
@@ -944,7 +975,8 @@ export function createHandler(d: ServerDeps) {
       return json({ ok: true });
     }
     if (path === "/api/github-app" && method === "DELETE") {
-      d.app.disconnect();
+      const id = url.searchParams.get("app");
+      d.app.disconnect(id ? Number(id) : undefined);
       return json({ ok: true });
     }    // ---- settings ----
     if (path === "/api/settings" && method === "GET") return json({ ...store.getSettings(), webhookSecret: store.getSettings().webhookSecret ? "(set)" : "" });
@@ -1022,6 +1054,7 @@ export function createHandler(d: ServerDeps) {
       const jobsByStatus: Record<string, number> = {};
       for (const j of store.listJobs(JOB_HISTORY_LIMIT)) jobsByStatus[j.status] = (jobsByStatus[j.status] ?? 0) + 1;
       const body = metrics.render({
+        ...(d.lag ? { loop: d.lag.status() } : {}),
         runners: { active: st.capacity.active, standby: st.capacity.standby },
         capacityMax: st.capacity.max,
         jobsByStatus,

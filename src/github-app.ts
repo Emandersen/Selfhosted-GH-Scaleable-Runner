@@ -13,6 +13,8 @@ export interface AppConfig {
   owner?: { login: string; type: string };
   /** OAuth client secret, for Sign in with GitHub (#24). Saved on creation; older apps set it in Settings. */
   clientSecret?: string;
+  /** This app's webhook secret (#75); apps from older versions use the WEBHOOK_SECRET setting. */
+  webhookSecret?: string;
 }
 
 export interface Installation {
@@ -94,6 +96,8 @@ const TOKEN_MARGIN_MS = 5 * 60 * 1000;
 
 export class GitHubApp {
   private tokens = new Map<number, { token: string; expiresAt: number }>();
+  /** Installation id → owning app id, learned from listInstallations. */
+  private owners = new Map<number, number>();
 
   constructor(
     private store: Store,
@@ -104,8 +108,22 @@ export class GitHubApp {
     private web = "https://github.com",
   ) {}
 
+  /** The first connected app (single-app callers); see configs() for all. */
   config(): AppConfig | null {
     return this.store.getGitHubApp();
+  }
+
+  configs(): AppConfig[] {
+    return this.store.getGitHubApps();
+  }
+
+  /** The app Sign in with GitHub uses: the first one with a client secret. */
+  oauthConfig(): AppConfig | null {
+    return this.configs().find((c) => c.clientSecret) ?? null;
+  }
+
+  byId(id: number): AppConfig | null {
+    return this.configs().find((c) => c.id === id) ?? null;
   }
 
   /** Where the browser POSTs the manifest (personal account, or an org that will own the app). */
@@ -119,7 +137,7 @@ export class GitHubApp {
   }
 
   /** Exchanges the one-time manifest code for the app's credentials and saves them. */
-  async convert(code: string): Promise<AppConfig & { webhookSecret: string | null }> {
+  async convert(code: string): Promise<AppConfig> {
     const res = await this.fetchFn(`${this.api}/app-manifests/${encodeURIComponent(code)}/conversions`, {
       method: "POST",
       headers: { Accept: "application/vnd.github+json", "User-Agent": "ghaar" },
@@ -128,10 +146,9 @@ export class GitHubApp {
     const r = (await res.json()) as {
       id: number; slug: string; client_id: string; client_secret?: string; pem: string; html_url: string; webhook_secret: string | null; owner: { login: string; type: string };
     };
-    const cfg: AppConfig = { id: r.id, slug: r.slug, clientId: r.client_id, pem: r.pem, htmlUrl: r.html_url, owner: { login: r.owner.login, type: r.owner.type }, ...(r.client_secret ? { clientSecret: r.client_secret } : {}) };
-    this.store.setGitHubApp(cfg);
-    this.tokens.clear();
-    return { ...cfg, webhookSecret: r.webhook_secret };
+    const cfg: AppConfig = { id: r.id, slug: r.slug, clientId: r.client_id, pem: r.pem, htmlUrl: r.html_url, owner: { login: r.owner.login, type: r.owner.type }, ...(r.client_secret ? { clientSecret: r.client_secret } : {}), ...(r.webhook_secret ? { webhookSecret: r.webhook_secret } : {}) };
+    this.store.setGitHubApp(cfg); // added next to any existing apps (#75)
+    return cfg;
   }
 
   private jwt(cfg: AppConfig): string {
@@ -143,6 +160,7 @@ export class GitHubApp {
       this.jwt(cfg),
       "/app/installations?per_page=100",
     );
+    for (const i of rows) this.owners.set(i.id, cfg.id);
     return rows.map((i) => ({
       id: i.id,
       account: i.account.login,
@@ -153,7 +171,7 @@ export class GitHubApp {
 
   /** Short-lived installation token, cached until 5 minutes before it expires. */
   async installationToken(installationId: number): Promise<string | null> {
-    const cfg = this.config();
+    const cfg = await this.ownerOf(installationId);
     if (!cfg) return null;
     const hit = this.tokens.get(installationId);
     if (hit && hit.expiresAt - TOKEN_MARGIN_MS > this.now()) return hit.token;
@@ -162,6 +180,22 @@ export class GitHubApp {
     });
     this.tokens.set(installationId, { token: r.token, expiresAt: Date.parse(r.expires_at) });
     return r.token;
+  }
+
+  /** The app an installation belongs to; unknown ones are looked up across all apps once. */
+  private async ownerOf(installationId: number): Promise<AppConfig | null> {
+    const apps = this.configs();
+    if (!this.owners.has(installationId)) for (const cfg of apps) await this.listInstallations(cfg).catch(() => []);
+    const id = this.owners.get(installationId);
+    // A lone app keeps working even if GitHub couldn't be asked (older single-app behaviour).
+    return apps.find((a) => a.id === id) ?? (apps.length === 1 ? apps[0]! : null);
+  }
+
+  /** Installations of every connected app. */
+  async allInstallations(): Promise<Installation[]> {
+    const apps = this.configs();
+    if (!apps.length) throw new Error("no GitHub App is connected");
+    return (await Promise.all(apps.map((cfg) => this.listInstallations(cfg)))).flat();
   }
 
   async installationRepos(token: string): Promise<string[]> {
@@ -183,9 +217,7 @@ export class GitHubApp {
    * re-pointed at the app when they have no working credential of their own.
    */
   async sync(): Promise<SyncResult> {
-    const cfg = this.config();
-    if (!cfg) throw new Error("no GitHub App is connected");
-    const installations = await this.listInstallations(cfg);
+    const installations = await this.allInstallations();
     const added: string[] = [];
     const covered = new Set<string>();
     const profileId = this.store.universalProfile().id;
@@ -227,15 +259,14 @@ export class GitHubApp {
 
   /** Everything the installations can reach, marked with the target that already serves it (repo picker). */
   async available(): Promise<AvailableInstallation[]> {
-    const cfg = this.config();
-    if (!cfg) throw new Error("no GitHub App is connected");
+    const installations = await this.allInstallations();
     const targets = this.store.listTargets();
     const entry = (kind: "org" | "repo", name: string, installationId: number): AvailableEntry => {
       const t = targets.find((x) => x.name === name);
       return { kind, name, installationId, targetId: t?.id ?? null, enabled: t ? t.enabled : null };
     };
     return Promise.all(
-      (await this.listInstallations(cfg)).map(async (inst) => {
+      installations.map(async (inst) => {
         const repos = await this.installationRepos((await this.installationToken(inst.id))!);
         return {
           installationId: inst.id,
@@ -302,9 +333,12 @@ export class GitHubApp {
     const recent = await this.gh.request<{ id: number | string }[]>(this.jwt(cfg), "/app/hook/deliveries?per_page=1");
     if (!recent.length) throw new Error("GitHub has no deliveries to resend yet — queue a job or change the app's repo access to trigger one");
     await this.gh.request(this.jwt(cfg), `/app/hook/deliveries/${recent[0]!.id}/attempts`, { method: "POST" });
-  }  disconnect(): void {
-    this.store.clearGitHubApp();
+  }  /** Disconnects one app, or all of them. */
+  disconnect(id?: number): void {
+    if (id === undefined) this.store.clearGitHubApp();
+    else this.store.removeGitHubApp(id);
     this.tokens.clear();
+    this.owners.clear();
   }
 }
 

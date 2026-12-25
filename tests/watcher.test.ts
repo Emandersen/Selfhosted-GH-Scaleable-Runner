@@ -439,6 +439,20 @@ describe("Watcher", () => {
     expect(c.dispatched).toHaveLength(1);
   });
 
+  test("lastPollAt is when GitHub answered, not when a burst of dispatches finished", async () => {
+    const c = setup();
+    c.setJobs([job(1)]);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    (c.orch as any).dispatch = async () => (await gate, true);
+    const before = c.w.status().lastPollAt;
+    const t = c.w.tick();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(c.w.status().lastPollAt).not.toBe(before); // set while the dispatch is still running
+    release();
+    await t;
+  });
+
   test("auth errors alert once per target; other errors recorded", async () => {
     const c = setup();
     c.setFail(new GitHubAuthError("bad token"));

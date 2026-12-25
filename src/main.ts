@@ -25,6 +25,8 @@ import { SloMonitor, sloSetting } from "./slo.ts";
 import { auditPrune, DiskGuard, dockerDiskOps } from "./disk.ts";
 import { EgressAudit, EgressLog, egressNotice } from "./egress.ts";
 import { scanNotice, scanStaleTargets, WorkflowScanner } from "./workflow-scan.ts";
+import { learnedFile, Prewarmer, workflowFiles } from "./prewarm.ts";
+import { LagMonitor } from "./lag.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -122,6 +124,20 @@ export async function startApp(opts: AppOptions) {
   const slo = new SloMonitor({ slo: sloSetting.bind(null, store), waits: metrics.waitSamples.bind(metrics), pools: orch.pools.bind(orch), saturated: orch.saturated.bind(orch), alert });
 
   const scanner = new WorkflowScanner({ get: gh.request.bind(gh), repos: gh.reposFor.bind(gh), token: tokens.get.bind(tokens), load: store.scanResult.bind(store), save: store.saveScan.bind(store), onNew: scanNotice.bind(null, { logs, alert, settings: store.getSettings.bind(store) }) });
+  const prewarm = new Prewarmer({
+    files: workflowFiles.bind(null, { get: gh.request.bind(gh), repos: gh.reposFor.bind(gh), token: tokens.get.bind(tokens) }),
+    build: orch.buildCacheImage.bind(orch),
+    promote: orch.promoteCacheImage.bind(orch),
+    cacheValid: orch.cacheValid.bind(orch),
+    cacheLabel: orch.cacheLabel.bind(orch),
+    profile: store.getProfile.bind(store),
+    targets: store.listTargets.bind(store),
+    cacheRef: orch.cacheRef.bind(orch),
+    defaultImage: cfg.defaultImage,
+    log: logs.publish.bind(logs),
+    persist: learnedFile(join(cfg.dataDir, "prewarm-workflows.json")),
+  });
+  const lag = new LagMonitor({ log: logs.publish.bind(logs, "orchestrator") });
   const diskRef: { guard?: DiskGuard } = {};
   const handler = createHandler({
     cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app, detected,
@@ -134,6 +150,8 @@ export async function startApp(opts: AppOptions) {
     disk: diskRef,
     egress: egressLog,
     scanner,
+    prewarm,
+    lag,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
@@ -149,6 +167,8 @@ export async function startApp(opts: AppOptions) {
   if (detected) logs.publish("orchestrator", `[ghaar] host paths: data ${cfg.hostDataDir}, tmp ${cfg.hostTmpDir}`);
 
   await orch.init().catch((e: Error) => logs.publish("orchestrator", `[ghaar] error: init failed: ${e.message}`));
+  orch.onWorkflows(prewarm.learn.bind(prewarm));
+  void prewarm.warmAll(store.listTargets());
   orch.start();
   watcher.start();
   maintenance.start();
@@ -160,6 +180,7 @@ export async function startApp(opts: AppOptions) {
   const scanTimer = setInterval(scanStaleTargets.bind(null, scanner, store), 10 * 60_000);
   nodes.start();
   const debugSweep = setInterval(debug.sweep.bind(debug), 30_000);
+  const lagTimer = setInterval(lag.tick.bind(lag), lag.intervalMs);
 
   const exit = opts.exit ?? process.exit.bind(process);
   let signalled = 0;
@@ -169,6 +190,7 @@ export async function startApp(opts: AppOptions) {
     maintenance.stop();
     nodes.stop();
     clearInterval(debugSweep);
+    clearInterval(lagTimer);
     clearInterval(sloTimer);
     clearInterval(diskTimer);
     clearInterval(egressTimer);

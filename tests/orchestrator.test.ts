@@ -15,6 +15,7 @@ import { FakeExec, FakeFetch, flush, jsonRes, patTokens, seedRunnerDist, testCon
 const HOOKS = new URL("../hooks", import.meta.url).pathname;
 
 interface Ctx {
+  dispatchRaw: Orchestrator["dispatch"];
   cfg: Config;
   store: Store;
   exec: FakeExec;
@@ -49,7 +50,14 @@ function setup(opts: { seed?: boolean; env?: Record<string, string> } = {}): Ctx
     tokens: patTokens(store),
     now: () => clock.now,
   });
-  return { cfg, store, exec, fetch, logs, orch, alerts, target, clock };
+  // dispatch no longer waits for container starts; most tests assert on the started runner, so wait for it here
+  const raw = orch.dispatch.bind(orch);
+  orch.dispatch = async (...a: Parameters<typeof raw>) => {
+    const ok = await raw(...a);
+    await Promise.all([...orch.runners.values()].map((r) => r.up));
+    return ok;
+  };
+  return { cfg, store, exec, fetch, logs, orch, alerts, target, clock, dispatchRaw: raw };
 }
 
 const runs = (c: Ctx) => c.exec.find((x) => x[1] === "run" && x[2] === "-d");
@@ -181,7 +189,10 @@ describe("Orchestrator", () => {
     c.exec.exit(r.name, 0);
     await r.exited;
     expect(c.exec.calls).toContainEqual(["docker", "rm", "-f", "leaked"]);
-    expect(c.exec.calls).toContainEqual(["docker", "commit", r.name, "ghaar-cache/universal:latest"]);
+    // committed to a candidate tag, scanned for credentials, then promoted; the candidate tag is dropped
+    expect(c.exec.calls).toContainEqual(["docker", "commit", r.name, `ghaar-cache/universal:candidate-${r.name}`]);
+    expect(c.exec.calls).toContainEqual(["docker", "tag", `ghaar-cache/universal:candidate-${r.name}`, "ghaar-cache/universal:latest"]);
+    expect(c.exec.calls).toContainEqual(["docker", "rmi", "-f", `ghaar-cache/universal:candidate-${r.name}`]);
     expect(c.exec.killed).toContain(r.name);
     expect(existsSync(join(c.cfg.hostTmpDir, r.name))).toBe(false);
     expect(existsSync(join(c.cfg.dataDir, "runners", r.name))).toBe(false);
@@ -579,7 +590,8 @@ describe("Orchestrator", () => {
     expect(egress.audited()).toBe(1);
     // a failing runner start releases its address
     c.exec.on((x) => (x[1] === "run" && x.includes("-d") && !x.includes("ghaar_egress_dns") ? { code: 1, stderr: "no space" } : undefined));
-    await expect(c.orch.dispatch(t, 4)).rejects.toThrow();
+    expect(await c.orch.dispatch(t, 4)).toBe(true); // the start fails in the background
+    await until(() => (c.orch.lastError ?? "").includes("runner start"));
     expect(egress.audited()).toBe(1);
   });
 
@@ -615,7 +627,9 @@ describe("Orchestrator", () => {
       const s = x.join(" ");
       if (x[1] === "network" && x[2] === "ls") return { stdout: leftNet ? "github_network_1" : "" };
       if (x[1] === "volume" && x[2] === "ls") return { stdout: leftNet ? "cachevol" : "" };
-      if (x[1] === "diff") return { stdout: "A /root/.docker/config.json\nC /usr/lib" };
+      // credential scan: the base image ships /etc/ssl/config.json-like noise; the job added a docker login
+      if (x[1] === "inspect" && x[2] === "-f") return { stdout: "catthehacker/ubuntu:full-latest" };
+      if (x[1] === "run" && x.includes("none")) return { stdout: x.includes("catthehacker/ubuntu:full-latest") ? "/home/runner/.docker/config.json\n" : "/home/runner/.docker/config.json\n/root/.docker/config.json\n/usr/local/x\n" };
       if (x[1] === "image" && x[2] === "inspect") return { code: 1 }; // no cache image yet
       return s.includes("network rm") || s.includes("volume rm") ? { stdout: "" } : undefined;
     });
@@ -629,12 +643,15 @@ describe("Orchestrator", () => {
     expect(job.cleanup).toEqual({ ok: false, leftover: { containers: 0, networks: 1, volumes: 1, dirs: 0 }, errors: [], commitRefused: ["/root/.docker/config.json"] });
     expect(c.exec.calls.some((x) => x.join(" ") === "docker network rm github_network_1")).toBe(true);
     expect(c.exec.calls.some((x) => x.join(" ") === "docker volume rm -f cachevol")).toBe(true);
-    expect(c.exec.calls.some((x) => x[1] === "commit")).toBe(false); // refused
+    expect(c.exec.calls.some((x) => x[1] === "tag")).toBe(false); // refused: candidate never promoted
+    // both scans run as root: as the image's USER, find would skip homes it can't read and the two would differ
+    for (const scan of c.exec.find((x) => x[1] === "run" && x.includes("none"))) expect(scan.slice(2, 8)).toEqual(["--rm", "--network", "none", "--user", "0:0", "--entrypoint"]);
+    expect(c.exec.calls.some((x) => x[1] === "rmi" && x[3]!.includes(":candidate-"))).toBe(true);
     expect(c.alerts.at(-1)).toMatchObject({ title: "Cleanup check: build", message: expect.stringContaining("left behind 1 networks, 1 volumes (removed); cache not saved: credential files /root/.docker/config.json") });
     expect(metrics.render({ runners: { active: 0, standby: 0 }, capacityMax: 1, jobsByStatus: {}, github: { requests: 0, notModified: 0, rateRemaining: null } })).toContain("ghaar_cleanup_leftovers_total 1");
     // a clean job records ok and alerts nothing
     leftNet = false;
-    c.exec.on((x) => (x[1] === "diff" ? { stdout: "C /usr/lib" } : undefined));
+    c.exec.on((x) => (x[1] === "run" && x.includes("none") ? { stdout: "" } : undefined));
     const before = c.alerts.length;
     await c.orch.dispatch(c.target, 2);
     const r2 = [...c.orch.runners.values()].find((x) => x.jobId === 2)!;
@@ -802,6 +819,63 @@ describe("Orchestrator", () => {
     expect(c.alerts[0]!.fields![0]!.value).toBe("(none)");
     c.orch.resumeProfile(1);
     expect(c.orch.crashPaused.size).toBe(0);
+  });
+
+  test("a finished job's checked-out workflow files reach onWorkflows before the workspace is wiped (#79)", async () => {
+    const c = setup();
+    await c.orch.init();
+    const seen: [number, string[]][] = [];
+    c.orch.onWorkflows((id, texts) => seen.push([id, texts]));
+    await c.orch.dispatch(c.target);
+    const r = [...c.orch.runners.values()].find((x) => x.kind === "active")!;
+    const repo = join(c.cfg.dataDir, "runners", r.name, "_work", "app", "app", ".github");
+    mkdirSync(join(repo, "workflows"), { recursive: true });
+    mkdirSync(join(repo, "actions", "build-env"), { recursive: true });
+    writeFileSync(join(repo, "workflows", "ci.yml"), "ci");
+    writeFileSync(join(repo, "workflows", "notes.txt"), "no");
+    writeFileSync(join(repo, "actions", "build-env", "action.yaml"), "composite");
+    c.orch.onLog(r, "Running job: build");
+    r.result = "Succeeded";
+    c.exec.exit(r.name, 0);
+    await r.exited;
+    expect(seen).toHaveLength(1);
+    expect(seen[0]![0]).toBe(c.target.id);
+    expect(seen[0]![1].sort()).toEqual(["ci", "composite"]);
+    // a standby (no job) never reports workflows
+    const s = [...c.orch.runners.values()].find((x) => x.kind === "standby");
+    if (s) {
+      c.exec.exit(s.name, 1);
+      await s.exited;
+    }
+    expect(seen).toHaveLength(1);
+  });
+
+  test("dispatch doesn't wait for the container to start; a failed start hands the job back (perf)", async () => {
+    const c = setup();
+    c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });
+    c.store.updateTarget(c.target.id, { ...c.target, maxConcurrency: 10 });
+    c.target = c.store.getTarget(c.target.id)!;
+    await c.orch.init();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    c.exec.on((x) => (x[1] === "run" && x[2] === "-d" ? gate.then(() => ({ stdout: "id" })) : undefined));
+    expect(await c.dispatchRaw(c.target, 1)).toBe(true); // returned while docker run is still pending
+    expect(await c.dispatchRaw(c.target, 2)).toBe(true);
+    expect([...c.orch.runners.values()].filter((r) => r.kind === "active" && !r.ready)).toHaveLength(2); // both count against capacity
+    release();
+    await Promise.all([...c.orch.runners.values()].map((r) => r.up));
+    // a start that fails: error recorded, job handed back to the watcher
+    const lost: number[] = [];
+    c.orch.onJobLost((id) => lost.push(id));
+    c.exec.handlers.unshift((x) => (x[1] === "run" && x[2] === "-d" ? { code: 125, stderr: "no space left" } : undefined));
+    expect(await c.dispatchRaw(c.target, 3)).toBe(true);
+    await until(() => lost.length === 1);
+    expect(lost).toEqual([3]);
+    expect(c.orch.lastError).toContain("runner start for o/r failed");
+    // and without a job id (manual/burst dispatch) nothing is handed back
+    expect(await c.dispatchRaw(c.target)).toBe(true);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(lost).toEqual([3]);
   });
 
   test("standby crash is replaced without history", async () => {
@@ -1025,6 +1099,56 @@ describe("Orchestrator", () => {
     await c.orch.wipe(dir2, "/host/ghaar-stuck");
     expect(c.orch.lastError).toContain("could not remove");
     chmodSync(join(dir2, "sub"), 0o700);
+  });
+
+  test("pre-warm images: built from a temp context, promoted after the credential check; labels on commits (#79)", async () => {
+    const c = setup();
+    const out: string[] = [];
+    const code = await c.orch.buildCacheImage({ dockerfile: "FROM x", files: { "warm.sh": "echo" }, tag: "ghaar-cache/universal:candidate-prewarm", log: (l) => out.push(l) });
+    expect(code).toBe(0);
+    const build = c.exec.find((x) => x[1] === "build")[0]!;
+    expect(build.slice(0, 5)).toEqual(["docker", "build", "--progress=plain", "-t", "ghaar-cache/universal:candidate-prewarm"]);
+    expect(existsSync(build[5]!)).toBe(false); // context dir removed afterwards
+    c.exec.log(build[5]!, "#1 done");
+    expect(out).toEqual(["#1 done"]);
+    expect(await c.orch.promoteCacheImage("ghaar-cache/universal:candidate-prewarm", "ghaar-cache/universal:latest", "img:base")).toBe(true);
+    expect(c.exec.find((x) => x[1] === "tag")[0]).toEqual(["docker", "tag", "ghaar-cache/universal:candidate-prewarm", "ghaar-cache/universal:latest"]);
+    expect(c.exec.find((x) => x[1] === "rmi").at(-1)).toEqual(["docker", "rmi", "-f", "ghaar-cache/universal:candidate-prewarm"]);
+    // labels (the pre-warm step hash) go onto job cache commits too
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" ? { code: 1 } : undefined));
+    await (c.orch as any).local.commitCache("ghaar-x", "ghaar-cache/universal:latest", 7, { "ghaar.prewarm": "abc" });
+    expect(c.exec.find((x) => x[1] === "commit").at(-1)).toEqual(["docker", "commit", "--change", "LABEL ghaar.prewarm=abc", "ghaar-x", "ghaar-cache/universal:candidate-ghaar-x"]);
+    // replace = true skips the freshness check
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" && x[4]?.startsWith("{{.Created") ? { stdout: new Date(c.clock.now).toISOString() } : undefined));
+    expect(await (c.orch as any).local.commitCache("ghaar-x", "ghaar-cache/universal:latest", 7, {}, true)).toBe(true);
+    // label lookup: present, "<no value>", missing image
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" && x[4]?.includes("ghaar.prewarm") ? { stdout: "abc\n" } : undefined));
+    expect(await c.orch.cacheLabel("ghaar-cache/universal:latest")).toBe("abc");
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" && x[4]?.includes("ghaar.prewarm") ? { stdout: "<no value>" } : undefined));
+    expect(await c.orch.cacheLabel("ghaar-cache/universal:latest")).toBeNull();
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" && x[4]?.includes("ghaar.prewarm") ? { code: 1 } : undefined));
+    expect(await c.orch.cacheLabel("ghaar-cache/universal:latest")).toBeNull();
+  });
+
+
+  test("a docker that can't export runner layers turns job commits off once, without an error banner (#79)", async () => {
+    const c = setup();
+    c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0, autoCommitCache: true });
+    await c.orch.init();
+    c.exec.on((x) => (x[1] === "image" && x[2] === "inspect" ? { code: 1 } : x[1] === "commit" ? { code: 1, stderr: "failed to export layer: CreateDiff: mount callback failed: lstat …/hooks: no such file or directory" } : undefined));
+    const finish = async (id: number) => {
+      await c.orch.dispatch(c.target, id);
+      const r = [...c.orch.runners.values()].find((x) => x.jobId === id)!;
+      c.exec.log(r.name, "Running job: build");
+      r.result = "Succeeded";
+      c.exec.exit(r.name, 0);
+      await r.exited;
+    };
+    await finish(1);
+    expect(c.orch.commitUnsupported).toBe(true);
+    expect(c.orch.lastError).toBeNull();
+    await finish(2);
+    expect(c.exec.find((x) => x[1] === "commit")).toHaveLength(1); // not tried again
   });
 
   test("default clock", () => {

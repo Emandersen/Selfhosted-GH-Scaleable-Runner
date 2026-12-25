@@ -101,6 +101,8 @@ export class Metrics {
     github: { requests: number; notModified: number; rateRemaining: number | null };
     /** Quota per credential (#68). */
     rateLimits?: { name: string; remaining: number | null; limit: number | null }[];
+    /** Event-loop lag (#76). */
+    loop?: { lagMs: number; maxLagMs: number };
   }): string {
     const out = [
       "# TYPE ghaar_runners gauge",
@@ -125,6 +127,7 @@ export class Metrics {
       `ghaar_github_requests_total ${g.github.requests}`,
       `ghaar_github_not_modified_total ${g.github.notModified}`,
       ...(g.github.rateRemaining === null ? [] : ["# TYPE ghaar_github_rate_remaining gauge", `ghaar_github_rate_remaining ${g.github.rateRemaining}`]),
+      ...(g.loop ? ["# TYPE ghaar_event_loop_lag_seconds gauge", `ghaar_event_loop_lag_seconds ${g.loop.lagMs / 1000}`, `ghaar_event_loop_lag_max_seconds ${g.loop.maxLagMs / 1000}`] : []),
       ...(g.rateLimits ?? [])
         .filter((r) => r.remaining !== null)
         .flatMap((r) => {
