@@ -26,6 +26,19 @@ describe("event-loop lag (#76)", () => {
     expect(m.status().maxLagMs).toBe(60_500); // the old samples aged out; only this one is left
   });
 
+  test("start() measures from when the timer starts, not from construction (no fake startup stall)", () => {
+    let t = 0;
+    const logs: string[] = [];
+    const m = new LagMonitor({ log: (l) => logs.push(l), now: () => t, intervalMs: 500 });
+    t = 22_000; // a long startup between construction and start()
+    const timer = m.start();
+    clearInterval(timer);
+    t += 500;
+    m.tick();
+    expect(logs).toEqual([]);
+    expect(m.status().maxLagMs).toBe(0);
+  });
+
   test("defaults: performance.now, 500 ms interval, 1 s threshold; metrics gauge", () => {
     const m = new LagMonitor({ log: () => {} });
     expect(m.intervalMs).toBe(500);

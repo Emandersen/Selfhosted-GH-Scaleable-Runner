@@ -172,10 +172,16 @@ describe("egress audit attribution (#61)", () => {
     line("172.17.0.1", "pypi.org", "172.17.0.5"); // a sibling of runner a
     line("172.17.0.1", "stranger.example", "172.17.0.99"); // unknown sibling
     line("10.0.0.1", "nobody.example");
+    line("127.53.0.2", "registry.npmjs.org"); // a repeat within the same poll: counted, not "new" twice
     appendFileSync(join(dir, "log.jsonl"), "not json\n");
     appendFileSync(join(dir, "log.jsonl"), '{"local":"127.53.0.2","src":"x","na'); // half-written
+    const batches: number[] = [];
+    const orig = log.recordMany.bind(log);
+    log.recordMany = (e) => (batches.push(e.length), orig(e));
     await a.poll();
+    expect(batches).toEqual([3]); // the whole poll is one transaction (one statement each froze the UI)
     expect(log.domains("o/r").map((d) => d.domain).sort()).toEqual(["pypi.org", "registry.npmjs.org"]);
+    expect(log.domains("o/r").find((d) => d.domain === "registry.npmjs.org")!.count).toBe(2);
     expect(news).toEqual(["o/r/build: registry.npmjs.org", "o/r/build: pypi.org"]);
     await a.poll(); // nothing new (half line waits)
     appendFileSync(join(dir, "log.jsonl"), 'me":"late.example"}\n');
@@ -223,5 +229,31 @@ describe("egress plumbing (#61)", () => {
     expect(alerts).toEqual([]);
     egressNotice({ ...deps, settings: () => ({ egressAlertNew: true }) }, { repo: "o/r", job: "build" }, "y.ru");
     expect(alerts).toEqual(["New domain contacted: y.ru"]);
+  });
+});
+
+describe("egress log position and rotation (perf)", () => {
+  test("starts at the end of an existing log (no re-counting after a restart) and rotates once read past the limit", async () => {
+    const { appendFileSync, existsSync, writeFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const dir = tempDir();
+    const line = (name: string) => `${JSON.stringify({ ts: 1, local: "127.53.0.2", src: "127.0.0.1", name, type: 1 })}\n`;
+    writeFileSync(join(dir, "log.jsonl"), line("before-restart.example"));
+    const log = new EgressLog(join(dir, "db"));
+    const a = new EgressAudit({ dir, hostDir: "/h", log, owner: () => ({ repo: "o/r", job: "j" }), siblingOwner: async () => null, onNew: () => {}, rotateBytes: 200 });
+    a.assign("ghaar-a");
+    await a.poll();
+    expect(log.domains("o/r")).toEqual([]); // the old line was skipped
+    appendFileSync(join(dir, "log.jsonl"), line("after.example"));
+    await a.poll();
+    expect(log.domains("o/r").map((d) => d.domain)).toEqual(["after.example"]);
+    expect(existsSync(join(dir, "log.jsonl.1"))).toBe(false); // still under 200 bytes read
+    appendFileSync(join(dir, "log.jsonl"), line("x".repeat(150) + ".example"));
+    await a.poll();
+    expect(existsSync(join(dir, "log.jsonl.1"))).toBe(true); // rotated after reading everything
+    expect(existsSync(join(dir, "log.jsonl"))).toBe(false);
+    appendFileSync(join(dir, "log.jsonl"), line("fresh.example")); // the helper starts a new file
+    await a.poll();
+    expect(log.domains("o/r").map((d) => d.domain)).toContain("fresh.example");
   });
 });

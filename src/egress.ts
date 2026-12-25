@@ -87,6 +87,14 @@ export class EgressLog {
     this.db.close();
   }
 
+  /**
+   * Records many lookups in one transaction; per entry, whether the repo never looked that domain up before.
+   * One statement per lookup cost ~1 ms each on a busy disk, and a package install makes thousands.
+   */
+  recordMany(entries: { repo: string; job: string; domain: string }[]): boolean[] {
+    return this.db.transaction(() => entries.map((e) => this.record(e.repo, e.job, e.domain)))();
+  }
+
   /** Records a lookup; true when the repo never looked this domain up before. */
   record(repo: string, job: string, domain: string): boolean {
     const row = this.db.query("SELECT jobs FROM domains WHERE repo = ? AND domain = ?").get(repo, domain) as { jobs: string } | null;
@@ -138,7 +146,11 @@ export interface Owner {
   job: string;
 }
 
+/** log.jsonl is rotated to log.jsonl.1 once this much has been read. */
+const LOG_ROTATE_BYTES = 4 * 1024 * 1024;
+
 export interface EgressAuditDeps {
+  rotateBytes?: number;
   /** $DATA_DIR/egress as GHAAR sees it, and the same directory on the host (for runner mounts). */
   dir: string;
   hostDir: string;
@@ -168,6 +180,9 @@ export class EgressAudit {
     this.now = d.now ?? Date.now;
     mkdirSync(join(d.dir, "resolv"), { recursive: true });
     this.writeMap();
+    // Lines from before a restart belong to runners that are gone (and were counted then): start at the end.
+    const f = join(d.dir, "log.jsonl");
+    this.offset = existsSync(f) ? statSync(f).size : 0;
   }
 
   /** A loopback address for a new audited runner; returns the host path of its resolv.conf. */
@@ -229,6 +244,7 @@ export class EgressAudit {
     const end = text.lastIndexOf("\n") + 1; // a half-written last line waits for the next poll
     this.offset += new TextEncoder().encode(text.slice(0, end)).length;
     const byIp = new Map([...[...this.gone].filter(([, g]) => g.until > this.now()).map(([r, g]) => [g.ip, r] as const), ...[...this.ips].map(([r, ip]) => [ip, r] as const)]);
+    const batch: { owner: Owner; domain: string }[] = [];
     for (const line of text.slice(0, end).split("\n").filter(Boolean)) {
       let e: { local: string; src: string; name: string };
       try {
@@ -239,9 +255,17 @@ export class EgressAudit {
       const runner = e.local === this.siblingDns ? await this.d.siblingOwner(e.src) : (byIp.get(e.local) ?? null);
       const owner = runner ? this.ownerOf(runner) : null;
       if (!owner || !e.name) continue;
-      if (this.d.log.record(owner.repo, owner.job, e.name)) this.d.onNew(owner, e.name);
+      batch.push({ owner, domain: e.name });
     }
+    // one transaction for the whole poll (see recordMany)
+    const isNew = this.d.log.recordMany(batch.map((b) => ({ repo: b.owner.repo, job: b.owner.job, domain: b.domain })));
+    batch.forEach((b, i) => isNew[i] && this.d.onNew(b.owner, b.domain));
     for (const [r, g] of this.gone) if (g.until <= this.now()) this.gone.delete(r);
+    // The helper only appends; once everything is read, start a fresh file so it can't grow without bound.
+    if (this.offset >= (this.d.rotateBytes ?? LOG_ROTATE_BYTES) && statSync(f).size === this.offset) {
+      renameSync(f, `${f}.1`);
+      this.offset = 0;
+    }
   }
 
 }
