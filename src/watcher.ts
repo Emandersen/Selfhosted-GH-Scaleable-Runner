@@ -244,7 +244,7 @@ export class Watcher {
       this.dispatched.set(job.id, this.now());
       let ok: boolean;
       try {
-        ok = await this.d.orch.dispatch(target, job.id, profile.id, job.createdAt, job.labels);
+        ok = await this.d.orch.dispatch(target, job.id, profile.id, job.createdAt, job.labels, job.name);
       } catch (e) {
         // e.g. GitHub refused the runner token: record it on the target, try the job again next poll
         this.dispatched.delete(job.id);

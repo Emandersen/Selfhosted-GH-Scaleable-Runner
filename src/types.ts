@@ -83,6 +83,8 @@ export interface Credential {
 /** infra: the runner died (OOM, signal) while running the job — retried automatically, not a test failure. */
 export type JobStatus = "succeeded" | "failed" | "timeout" | "cancelled" | "infra";
 
+import type { JobResources } from "./estimate.ts";
+
 export interface JobRecord {
   id: number;
   target: string;
@@ -97,6 +99,8 @@ export interface JobRecord {
   log: string;
   /** Post-job cleanup verification (#62); null when not checked (remote node, debug-kept). */
   cleanup?: JobCleanup | null;
+  /** Measured peaks and the estimate the runner got (#92). */
+  resources?: JobResources | null;
 }
 
 export interface JobCleanup {

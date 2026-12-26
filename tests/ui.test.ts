@@ -41,6 +41,7 @@ import {
   renderProfiles,
   limitsText,
   renderSettings,
+  resourcesLine,
   renderRuns,
   renderRun,
   renderRunLog,
@@ -782,6 +783,15 @@ describe("App", () => {
     expect(H.q("[data-job]")).not.toBeNull();
     await H.click('[data-action="run-back"]'); // run → list
     expect(H.q('[data-action="run-open"]')).not.toBeNull();
+  });
+
+  test("job detail shows requested vs peak resources (#92)", () => {
+    expect(resourcesLine(null)).toBe("");
+    expect(resourcesLine({ peakCpu: 1.8, peakMemMb: 2560 })).toBe('<p class="dim" data-resources>peak 1.8 CPU / 2.5 GB</p>');
+    const full = resourcesLine({ peakCpu: null, peakMemMb: null, reqCpu: 2.3, reqMemMb: 3200, reason: "p95 of 1 run(s) + 25%" });
+    expect(full).toContain("requested 2.3 CPU / 3.1 GB · peak ? CPU / ?");
+    expect(full).toContain("(p95 of 1 run(s) + 25%)");
+    expect(renderJobs([], { jobName: "b", target: "o/r", log: "x", resources: { peakCpu: 1, peakMemMb: 1024 } })).toContain("data-resources");
   });
 
   test("dashboard shows storage warnings with the fix (#84)", () => {

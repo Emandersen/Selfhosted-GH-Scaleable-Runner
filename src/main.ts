@@ -184,6 +184,7 @@ export async function startApp(opts: AppOptions) {
   nodes.start();
   const debugSweep = setInterval(debug.sweep.bind(debug), 30_000);
   const lagTimer = lag.start();
+  const usageTimer = setInterval(orch.sampleUsage.bind(orch), 15_000);
 
   const exit = opts.exit ?? process.exit.bind(process);
   let signalled = 0;
@@ -194,6 +195,7 @@ export async function startApp(opts: AppOptions) {
     nodes.stop();
     clearInterval(debugSweep);
     clearInterval(lagTimer);
+    clearInterval(usageTimer);
     clearInterval(sloTimer);
     clearInterval(diskTimer);
     clearInterval(egressTimer);
