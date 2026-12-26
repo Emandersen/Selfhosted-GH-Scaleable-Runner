@@ -163,6 +163,35 @@ describe("ghaar CLI (#48)", () => {
   });
 });
 
+describe("ghaar mcp (#85)", () => {
+  test("bridges stdio JSON-RPC lines to /api/mcp; notifications get no output; unreachable server → JSON-RPC error", async () => {
+    const out: string[] = [];
+    const bodies: string[] = [];
+    const fetch = (async (url: string, init: RequestInit) => {
+      bodies.push(`${url} ${init.body}`);
+      return String(init.body).includes('"id"') ? new Response('{"jsonrpc":"2.0","id":1,"result":{}}') : new Response(null, { status: 202 });
+    }) as unknown as FetchFn;
+    async function* lines() {
+      yield '{"jsonrpc":"2.0","id":1,"method":"ping"}';
+      yield "";
+      yield '{"jsonrpc":"2.0","method":"notifications/initialized"}';
+    }
+    expect(await runCli(["mcp"], { fetch, env: { GHAAR_TOKEN: "t", GHAAR_URL: "http://g" }, out: (l) => out.push(l), lines: lines() })).toBe(0);
+    expect(bodies).toEqual(['http://g/api/mcp {"jsonrpc":"2.0","id":1,"method":"ping"}', 'http://g/api/mcp {"jsonrpc":"2.0","method":"notifications/initialized"}']);
+    expect(out).toEqual(['{"jsonrpc":"2.0","id":1,"result":{}}']);
+    const down = (async () => {
+      throw new Error("ECONNREFUSED");
+    }) as unknown as FetchFn;
+    async function* one() {
+      yield '{"jsonrpc":"2.0","id":2,"method":"ping"}';
+    }
+    const o2: string[] = [];
+    await runCli(["mcp"], { fetch: down, env: { GHAAR_TOKEN: "t" }, out: (l) => o2.push(l), lines: one() });
+    expect(JSON.parse(o2[0]!).error.message).toBe("cannot reach http://127.0.0.1:8080: ECONNREFUSED");
+    expect(await runCli(["mcp"], { fetch, env: { GHAAR_TOKEN: "t" }, out: () => {} })).toBe(0); // no stdin given: nothing to do
+  });
+});
+
 describe("API tokens (#48)", () => {
   test("created from a session, shown once, revocable; tokens can't manage tokens", async () => {
     const c = setup();

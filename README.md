@@ -216,6 +216,15 @@ While deliveries keep arriving, polling relaxes to a 30-second safety net. If no
 - **Usage report** (Jobs tab): runner-minutes per target over the last 30 days and what GitHub-hosted runners would have cost at `HOSTED_PRICE_PER_MINUTE` (default $0.008, Linux 2-core; jobs billed per started minute). CSV: `/api/usage.csv?days=30`.
 - **Status badge**: `/badge.svg` shows e.g. `GHAAR | 2/4 busy` (orange when full, grey while draining). Off by default; turn on `PUBLIC_BADGE` in Settings, or use `/badge.svg?token=$METRICS_TOKEN`: `![runners](https://ci.example.com/badge.svg)`.
 
+## MCP (AI assistants)
+
+GHAAR speaks the Model Context Protocol so an assistant can answer "why is this job waiting?" or "what took the time in that run?" and, with the right role, drain/resume, spawn standbys, re-warm caches or mute alerts.
+
+- **Remote / HTTP:** `POST /api/mcp` (JSON-RPC 2.0), authenticated with an API token (`Authorization: Bearer …`) or a session.
+- **Local / stdio:** `GHAAR_URL=http://host:8080 GHAAR_TOKEN=… ghaar mcp` — e.g. in an MCP client config: `{"command": "ghaar", "args": ["mcp"], "env": {"GHAAR_URL": "…", "GHAAR_TOKEN": "…"}}`.
+
+Every tool call is an ordinary API request with the caller's credentials: viewers get the read tools' data and a readable refusal for actions; audit entries are recorded as `mcp:<actor>`.
+
 ## Known limitations
 
 - The GitHub App sync adds targets but never removes them. If you revoke repo access on GitHub, delete the target in the UI.

@@ -8,6 +8,8 @@ export interface CliDeps {
   fetch: FetchFn;
   env: Record<string, string | undefined>;
   out: (line: string) => void;
+  /** Standard input as lines (`ghaar mcp`). */
+  lines?: AsyncIterable<string>;
 }
 
 const USAGE = `usage: ghaar [--url URL] [--token TOKEN] <command>
@@ -20,6 +22,7 @@ commands:
   kill-all            remove every runner right away
   prepull             pull every profile's image now
   doctor              host checks
+  mcp                 MCP server on stdio (for AI assistants), proxied to this orchestrator
 
 GHAAR_URL (default http://127.0.0.1:8080) and GHAAR_TOKEN (Settings → API tokens) work instead of the flags.`;
 
@@ -116,6 +119,21 @@ export async function runCli(argv: string[], d: CliDeps, now = Date.now()): Prom
         await post(`/api/actions/${cmd}`);
         d.out({ drain: "draining: no new jobs; idle standbys removed", resume: "resumed", "kill-all": "all runners killed", prepull: "pulling profile images (see `ghaar logs -f`)" }[cmd]);
         return 0;
+      case "mcp": {
+        // Each JSON-RPC line goes to /api/mcp; replies (not notifications) come back on stdout (#85).
+        for await (const line of d.lines ?? []) {
+          if (!line.trim()) continue;
+          let res: Response;
+          try {
+            res = await d.fetch(`${base}/api/mcp`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: line });
+          } catch (e) {
+            d.out(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32603, message: `cannot reach ${base}: ${(e as Error).message}` } }));
+            continue;
+          }
+          if (res.status !== 202) d.out(await res.text());
+        }
+        return 0;
+      }
       case "doctor": {
         const checks: Json[] = await get("/api/doctor");
         for (const c of checks) d.out(`${{ ok: "✔", warn: "!", fail: "✖" }[c.status as string] ?? "?"} ${c.name}: ${c.detail}`);

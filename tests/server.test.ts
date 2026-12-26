@@ -1240,6 +1240,29 @@ describe("users and roles (#24)", () => {
     return { c, as };
   }
 
+  test("MCP endpoint (#85): tools run as the caller; roles and audit apply", async () => {
+    const { c, as } = withRoles();
+    const viewer = as("viewer");
+    const admin = as("admin", "alice");
+    const rpc = (method: string, params?: unknown, id?: number) => ({ jsonrpc: "2.0", method, ...(id === undefined ? {} : { id }), ...(params === undefined ? {} : { params }) });
+    expect((await viewer("POST", "/api/mcp", rpc("tools/list", undefined, 1))).body.result.tools.length).toBeGreaterThan(5);
+    const st = await viewer("POST", "/api/mcp", rpc("tools/call", { name: "status" }, 2));
+    expect(st.body.result.isError).toBe(false);
+    expect(JSON.parse(st.body.result.content[0].text).capacity).toBeDefined();
+    const denied = await viewer("POST", "/api/mcp", rpc("tools/call", { name: "drain" }, 3));
+    expect(denied.body.result).toMatchObject({ isError: true });
+    expect(c.orch.draining).toBe(false);
+    const ok = await admin("POST", "/api/mcp", rpc("tools/call", { name: "drain" }, 4));
+    expect(ok.body.result.isError).toBe(false);
+    expect(c.orch.draining).toBe(true);
+    expect(c.store.listAudit().find((a) => a.action === "POST /api/actions/drain" && a.status === 200)!.actor).toBe("mcp:github:alice");
+    expect((await admin("POST", "/api/mcp", rpc("notifications/initialized"))).status).toBe(202);
+    const bad = await c.handle(new Request("http://localhost/api/mcp", { method: "POST", headers: { cookie: `ghaar_session=${c.store.createSession("a", "admin")}`, "content-type": "application/json" }, body: "{nope" }), c.server);
+    const badBody = await bad.json();
+    expect(badBody.error.code).toBe(-32700);
+    expect((await c.handle(new Request("http://localhost/api/mcp", { method: "POST", body: "{}" }), c.server)).status).toBe(401); // not signed in
+  });
+
   test("role matrix: viewer cannot mutate, operator cannot edit settings", async () => {
     const { c, as } = withRoles();
     const viewer = as("viewer");

@@ -24,6 +24,8 @@ const ADMIN_GETS = [/^\/api\/tokens$/, /^\/api\/audit$/, /^\/api\/credentials$/,
 /** The least role allowed to make this API call. */
 export function requiredRole(method: string, path: string): Role {
   if (path === "/api/auth/logout") return "viewer";
+  // MCP (#85): any signed-in role; each tool is a request through the normal role checks
+  if (path === "/api/mcp") return "viewer";
   if (method === "GET" || method === "HEAD") return ADMIN_GETS.some((r) => r.test(path)) ? "admin" : "viewer";
   if (method === "POST" && OPERATOR_POSTS.some((r) => r.test(path))) return "operator";
   return "admin";

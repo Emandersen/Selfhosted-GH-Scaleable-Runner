@@ -5,4 +5,4 @@ import { startAgent } from "../src/main.ts";
 
 const argv = process.argv.slice(2);
 if (argv[0] === "agent") await startAgent(argv.slice(1), { env: process.env });
-else process.exit(await runCli(argv, { fetch, env: process.env, out: (l) => console.log(l) }));
+else process.exit(await runCli(argv, { fetch, env: process.env, out: (l) => console.log(l), lines: console }));
