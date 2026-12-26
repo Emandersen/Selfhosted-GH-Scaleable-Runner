@@ -71,6 +71,7 @@ const COLUMN_MIGRATIONS: [string, string, string][] = [
   ["jobs", "cleanup", "TEXT"], // post-job cleanup verification (#62)
   ["nodes", "gpu_labels", "INTEGER NOT NULL DEFAULT 1"], // automatic GPU labels (#72)
   ["targets", "node_affinity", `TEXT NOT NULL DEFAULT '{"prefer":[],"avoid":[]}'`], // prefer / avoid nodes (#16)
+  ["jobs", "resources", "TEXT"], // measured peaks + estimate (#92)
 ];
 
 const affinity = (t: TargetInput) => JSON.stringify({ prefer: t.preferNodes ?? [], avoid: t.avoidNodes ?? [] });
@@ -132,6 +133,7 @@ function toJob(r: Row): JobRecord {
     exitCode: r.exit_code,
     log: r.log,
     cleanup: r.cleanup ? JSON.parse(r.cleanup) : null,
+    resources: r.resources ? JSON.parse(r.resources) : null,
   };
 }
 
@@ -689,15 +691,20 @@ export class Store {
   addJob(j: Omit<JobRecord, "id">): JobRecord {
     const r = this.db
       .query(
-        "INSERT INTO jobs (target, job_name, profile, runner, started_at, finished_at, duration_sec, status, exit_code, log, cleanup) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO jobs (target, job_name, profile, runner, started_at, finished_at, duration_sec, status, exit_code, log, cleanup, resources) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(j.target, j.jobName, j.profile, j.runner, j.startedAt, j.finishedAt, j.durationSec, j.status, j.exitCode, j.log, j.cleanup ? JSON.stringify(j.cleanup) : null) as Row;
+      .get(j.target, j.jobName, j.profile, j.runner, j.startedAt, j.finishedAt, j.durationSec, j.status, j.exitCode, j.log, j.cleanup ? JSON.stringify(j.cleanup) : null, j.resources ? JSON.stringify(j.resources) : null) as Row;
     this.db.query("DELETE FROM jobs WHERE id NOT IN (SELECT id FROM jobs ORDER BY id DESC LIMIT ?)").run(JOB_HISTORY_LIMIT);
     // Usage outlives the capped job history: one row per UTC day, target and profile.
     this.db
       .query("INSERT INTO usage (day, target, profile, jobs, seconds) VALUES (?, ?, ?, 1, ?) ON CONFLICT(day, target, profile) DO UPDATE SET jobs = jobs + 1, seconds = seconds + excluded.seconds")
       .run(utcDay(j.finishedAt), j.target, j.profile, j.durationSec);
     return toJob(r);
+  }
+
+  /** The same job's recent runs, newest first, for resource estimation (#92). */
+  jobHistory(target: string, jobName: string, limit = 10): JobRecord[] {
+    return (this.db.query("SELECT * FROM jobs WHERE target = ? AND job_name = ? ORDER BY id DESC LIMIT ?").all(target, jobName, limit) as Row[]).map(toJob);
   }
 
   /** Runner-seconds a target used on the UTC day containing `at`. */

@@ -13,6 +13,7 @@ import { splitSized, sizedLimits, type SizeCaps } from "./runner-spec.ts";
 import { gpuLabels } from "./gpu.ts";
 import { parseSize } from "./shared.ts";
 import { cpus, totalmem } from "node:os";
+import { estimate, parseStats, type Estimate } from "./estimate.ts";
 import type { DebugSessions } from "./debug.ts";
 import type { EgressAudit, Owner } from "./egress.ts";
 import { CACHE_HOST } from "./cache-server.ts";
@@ -21,6 +22,8 @@ import { AUTOSCALE_LABEL, type JobCleanup, type JobStatus, type Profile, type Re
 import { PREWARM_LABEL } from "./prewarm.ts";
 
 export interface OrchestratorDeps {
+  /** CPU cores and memory (MB) of the controller, for resource-aware placement (#92). */
+  hostResources?: () => { cpu: number; memMb: number };
   cfg: Config;
   store: Store;
   docker: Docker;
@@ -78,6 +81,9 @@ export interface RunnerState {
   lost: boolean;
   /** Spawned straight for a job (no warm standby): its start latency is a cold start (#17). */
   cold: boolean;
+  /** Peak usage sampled during the job, and the estimate it was started with (#92). */
+  peak?: { cpu: number; memMb: number };
+  request?: Estimate;
   /** Secret in this runner's LAN cache URL (#21). */
   cacheToken?: string;
   /** Credential files that stopped its cache commit (#62). */
@@ -92,6 +98,9 @@ export interface RunnerState {
 const LOG_TAIL = 500;
 /** Runners of one profile dying before their first job, in a row, before spawning for it pauses. */
 const BOOT_FAILURE_LIMIT = 3;
+/** Estimated requests may add up to this multiple of the controller's cores/memory (#92). */
+const OVERCOMMIT = 1.5;
+const defaultHostResources = () => ({ cpu: cpus().length, memMb: totalmem() / 1048576 });
 /** × rerunDelayMs: GitHub can take 10+ minutes to fail a job whose runner vanished (seen live, #70). */
 const RERUN_POLLS = 60;
 /** A "why waiting" entry older than this is stale (the job was taken elsewhere or cancelled). */
@@ -675,7 +684,7 @@ export class Orchestrator {
    * Hands a queued job to a warm standby runner, or spawns a fresh one on the best host. With `jobLabels`, only
    * hosts whose runners would offer every label are considered.
    */
-  async dispatch(target: Target, jobId?: number, profileId = target.profileId, createdAt?: number, jobLabels?: string[]): Promise<boolean> {
+  async dispatch(target: Target, jobId?: number, profileId = target.profileId, createdAt?: number, jobLabels?: string[], jobName?: string): Promise<boolean> {
     if (this.draining || this.stopping) return false;
     const token = await this.d.tokens.get(target.credentialId);
     const profile = this.d.store.getProfile(profileId);
@@ -703,6 +712,13 @@ export class Orchestrator {
     // a sized job boots its own runner: standbys run with the profile's limits
     const standby = limits ? undefined : [...this.runners.values()].find((r) => r.kind === "standby" && r.ready && !r.lost && r.profileId === profile.id && allowed(r));
     const place = standby ? this.hostById(standby.node)! : this.placeFor(profile, target, jobLabels, limits);
+    // A fresh runner for a job with history gets an estimate as its limits, if it fits the controller (#92).
+    const est = !standby && !limits && jobName && !profile.limits.cpus && !profile.limits.memory && !("reason" in place) && place.host.id === "local" ? estimate(this.d.store.jobHistory(target.name, jobName)) : null;
+    const noRoom = est && this.noRoomFor(est);
+    if (noRoom) {
+      if (jobId !== undefined) this.waiting.set(jobId, { target: target.name, reason: noRoom, at: this.now() });
+      return false;
+    }
     if ("reason" in place) {
       if (jobId !== undefined) this.waiting.set(jobId, { target: target.name, reason: place.reason, at: this.now() });
       return false;
@@ -741,11 +757,36 @@ export class Orchestrator {
     } else {
       // Starting a container can take minutes on slow storage: don't make the next queued job wait for it.
       // The runner counts against capacity from here on (spawn registers it before its first await).
-      void this.spawn(profile, "active", { target, jit, name, jobId, ...(limits ? { limits } : {}) }, place.host).catch(this.spawnFailed.bind(this, target.name, jobId));
+      const lim = limits ?? (est ? { cpus: String(est.cpu), memory: `${est.memMb}m` } : undefined);
+      void this.spawn(profile, "active", { target, jit, name, jobId, ...(lim ? { limits: lim } : {}) }, place.host).catch(this.spawnFailed.bind(this, target.name, jobId));
+      if (est) this.runners.get(name)!.request = est;
     }
     this.d.metrics?.dispatched(createdAt, !!standby);
     void this.reconcile();
     return true;
+  }
+
+  /** Why an estimated job doesn't fit the controller right now (requests × 1.5 overcommit), or null. */
+  private noRoomFor(est: Estimate): string | null {
+    const host = (this.d.hostResources ?? defaultHostResources)();
+    let cpu = 0;
+    let mem = 0;
+    for (const r of this.runners.values()) if (r.node === "local" && r.request) (cpu += r.request.cpu), (mem += r.request.memMb);
+    const freeCpu = host.cpu * OVERCOMMIT - cpu;
+    const freeMem = host.memMb * OVERCOMMIT - mem;
+    if (est.cpu <= freeCpu && est.memMb <= freeMem) return null;
+    return `needs ${est.cpu} CPU / ${(est.memMb / 1024).toFixed(1)} GB, ${Math.max(0, freeCpu).toFixed(1)} CPU / ${(Math.max(0, freeMem) / 1024).toFixed(1)} GB free`;
+  }
+
+  /** Samples CPU/memory of running jobs; keeps each runner's peak (#92). */
+  async sampleUsage(): Promise<void> {
+    const active = [...this.runners.values()].filter((r) => r.node === "local" && r.kind === "active" && r.ready);
+    if (!active.length) return;
+    const stats = parseStats(await this.d.docker.stats(active.map((r) => r.name)));
+    for (const r of active) {
+      const s = stats.get(r.name);
+      if (s) r.peak = { cpu: Math.max(r.peak?.cpu ?? 0, s.cpu), memMb: Math.max(r.peak?.memMb ?? 0, s.memMb) };
+    }
   }
 
   /** A dispatched runner never came up: record it and hand the job back so it is offered again. */
@@ -803,6 +844,7 @@ export class Orchestrator {
         exitCode: code,
         log: r.tail.join("\n"),
         cleanup,
+        resources: r.peak || r.request ? { peakCpu: r.peak ? Math.round(r.peak.cpu * 100) / 100 : null, peakMemMb: r.peak ? Math.round(r.peak.memMb) : null, ...(r.request ? { reqCpu: r.request.cpu, reqMemMb: r.request.memMb, reason: r.request.reason } : {}) } : null,
       });
       this.d.metrics?.jobDuration.observe(job.durationSec);
       this.d.logs.publish(r.name, `[ghaar] ${status === "succeeded" ? "✔ succeeded" : `✖ ${status}`}: ${job.jobName}`);

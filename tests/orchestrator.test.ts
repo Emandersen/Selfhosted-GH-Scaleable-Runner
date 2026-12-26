@@ -938,6 +938,52 @@ describe("Orchestrator", () => {
     expect(JSON.parse(readFileSync(join(c.cfg.hostTmpDir, fresh.name, "assignment.json"), "utf8"))).toMatchObject({ jobId: 6 });
   });
 
+  test("resource estimation (#92): peaks sampled and recorded; the next run gets them as limits, if it fits", async () => {
+    const c = setup();
+    c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });
+    c.store.updateTarget(c.target.id, { ...c.target, maxConcurrency: 10 });
+    c.target = c.store.getTarget(c.target.id)!;
+    (c.orch as any).d.hostResources = () => ({ cpu: 4, memMb: 8192 });
+    await c.orch.init();
+    // first run: no history → no limits; usage is sampled while it runs
+    await c.orch.dispatch(c.target, 1, undefined, undefined, undefined, "build");
+    const r1 = [...c.orch.runners.values()].find((r) => r.jobId === 1)!;
+    expect(runs(c).at(-1)!.join(" ")).not.toContain("--memory");
+    let sample = `${r1.name}\t180%\t2GiB / 8GiB`;
+    c.exec.on((x) => (x[1] === "stats" ? { stdout: sample } : undefined));
+    await c.orch.sampleUsage();
+    sample = `${r1.name}\t90%\t2.5GiB / 8GiB`;
+    await c.orch.sampleUsage();
+    expect(r1.peak).toEqual({ cpu: 1.8, memMb: 2560 });
+    c.orch.onLog(r1, "Running job: build");
+    r1.result = "Succeeded";
+    c.exec.exit(r1.name, 0);
+    await r1.exited;
+    expect(c.store.listJobs()[0]!.resources).toEqual({ peakCpu: 1.8, peakMemMb: 2560 });
+    // second run: estimate applied as --cpus/--memory and recorded with its reason
+    await c.orch.dispatch(c.target, 2, undefined, undefined, undefined, "build");
+    const r2 = [...c.orch.runners.values()].find((r) => r.jobId === 2)!;
+    expect(runs(c).at(-1)!.join(" ")).toContain("--cpus 2.3 --memory 3200m");
+    expect(r2.request).toMatchObject({ cpu: 2.3, memMb: 3200 });
+    // a third copy doesn't fit 4 CPU × 1.5 with 2 × 2.3 requested: it waits with the reason
+    await c.orch.dispatch(c.target, 3, undefined, undefined, undefined, "build");
+    expect(await c.orch.dispatch(c.target, 4, undefined, undefined, undefined, "build")).toBe(false);
+    expect(c.orch.status().waiting.find((w) => w.jobId === 4)!.reason).toMatch(/^needs 2.3 CPU \/ 3.1 GB, 1.4 CPU \/ \d+\.\d GB free$/);
+    expect(await c.orch.dispatch(c.target, undefined, undefined, undefined, undefined, "build")).toBe(false); // no job id: no waiting entry
+    r2.result = "Succeeded";
+    c.exec.exit(r2.name, 0);
+    await r2.exited;
+    expect(c.store.listJobs()[0]!.resources).toMatchObject({ peakCpu: null, peakMemMb: null, reqCpu: 2.3, reqMemMb: 3200, reason: "p95 of 1 run(s) + 25%" });
+    // no active runners: sampling does nothing; a failed stats call samples nothing
+    const idle = setup();
+    await idle.orch.sampleUsage();
+    expect(idle.exec.find((x) => x[1] === "stats")).toHaveLength(0);
+    c.exec.handlers.unshift((x) => (x[1] === "stats" ? { code: 1 } : undefined));
+    await c.orch.sampleUsage();
+    // the default host resources come from the machine
+    expect((Orchestrator as any).prototype.noRoomFor.call({ d: {}, runners: new Map() }, { cpu: 0.1, memMb: 1, reason: "" })).toBeNull();
+  });
+
   test("standby crash is replaced without history", async () => {
     const c = setup();
     await c.orch.init();

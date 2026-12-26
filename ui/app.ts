@@ -522,6 +522,14 @@ export function cleanupTag(c: Json | null | undefined): string {
   return ` <span class="tag warn" data-cleanup title="${h(why)}">cleanup</span>`;
 }
 
+/** Requested vs measured peak for a job (#92). */
+export function resourcesLine(r: Json | null | undefined): string {
+  if (!r) return "";
+  const gb = (mb: number | null | undefined) => (mb == null ? "?" : `${(mb / 1024).toFixed(1)} GB`);
+  const req = r.reqCpu !== undefined ? `requested ${r.reqCpu} CPU / ${gb(r.reqMemMb)} · ` : "";
+  return `<p class="dim" data-resources>${req}peak ${r.peakCpu ?? "?"} CPU / ${gb(r.peakMemMb)}${r.reason ? ` <span title="${h(r.reason)}">(${h(r.reason)})</span>` : ""}</p>`;
+}
+
 export function renderJobs(jobs: Json[], detail: Json | null): string {
   const rows = jobs
     .map(
@@ -531,7 +539,7 @@ export function renderJobs(jobs: Json[], detail: Json | null): string {
     )
     .join("");
   const detailHtml = detail
-    ? `<h2>${h(detail.jobName)} · ${h(detail.target)} <button data-action="job-close" class="btn">close</button></h2>
+    ? `<h2>${h(detail.jobName)} · ${h(detail.target)} <button data-action="job-close" class="btn">close</button></h2>${resourcesLine(detail.resources)}
        <div data-job-log class="logs">${detail.log
          .split("\n")
          .map((l: string) => `<div class="log-${classifyLine(l)}">${h(l)}</div>`)

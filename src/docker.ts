@@ -187,6 +187,12 @@ export class Docker {
 
 
   /** Exited GHAAR runner containers (#60); never anything else. */
+  /** One `docker stats` sample (name, CPU %, memory) for the given containers. */
+  async stats(names: string[]): Promise<string> {
+    const r = await this.exec.run([this.bin, "stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}", ...names]);
+    return r.code === 0 ? r.stdout : "";
+  }
+
   stoppedRunners(): Promise<string[]> {
     return this.ps(["name=^ghaar-", "status=exited"]);
   }
