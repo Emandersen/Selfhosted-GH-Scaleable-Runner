@@ -38,6 +38,15 @@ function setup(freeGb: number, gains: Record<string, number> = {}) {
 }
 
 describe("disk-pressure guard (#60)", () => {
+  test("stale cache candidates (older than an hour) are pruned; fresh ones may be in use (#87)", async () => {
+    const c = setup(10, { dangling: 0, rm: 0, builder: 0 });
+    const imgs = (await c.ops.cacheImages()) as { ref: string; size: string; createdAt: number }[];
+    imgs.push({ ref: "ghaar-cache/u:candidate-ghaar-old", size: "1GB", createdAt: 42 - 2 * 3_600_000 }, { ref: "ghaar-cache/u:candidate-prewarm", size: "1GB", createdAt: 42 - 60_000 });
+    await c.g.tick();
+    expect(c.calls).toContain("rmi ghaar-cache/u:candidate-ghaar-old");
+    expect(c.calls).not.toContain("rmi ghaar-cache/u:candidate-prewarm");
+  });
+
   test("prune order and stop at high watermark", async () => {
     // above the low watermark: nothing happens
     const quiet = setup(20);
@@ -47,8 +56,8 @@ describe("disk-pressure guard (#60)", () => {
     const c = setup(10, { dangling: 5, rm: 5, builder: 6, "ghaar-cache/old:latest": 10 });
     await c.g.tick();
     expect(c.calls).toEqual(["dangling", "rm ghaar-dead1,ghaar-dead2", "builder"]);
-    expect(c.audits).toEqual(["pruned dangling images, stopped runner containers, build cache; freed 16384 MB on /data (now 26.0% free)"]);
-    expect(c.g.status()).toEqual({ freePct: 26, path: "/data", paused: false, lastPrune: { at: 42, freedBytes: 16 * GB, steps: ["dangling images", "stopped runner containers", "build cache"] } });
+    expect(c.audits).toEqual(["pruned dangling images, stale cache candidates, stopped runner containers, build cache; freed 16384 MB on /data (now 26.0% free)"]);
+    expect(c.g.status()).toEqual({ freePct: 26, path: "/data", paused: false, lastPrune: { at: 42, freedBytes: 16 * GB, steps: ["dangling images", "stale cache candidates", "stopped runner containers", "build cache"] } });
     // not enough: oldest unused cache image goes next, one at a time
     const d = setup(10, { "ghaar-cache/old:latest": 20 });
     await d.g.tick();

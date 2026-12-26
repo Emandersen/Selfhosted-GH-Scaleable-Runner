@@ -130,6 +130,7 @@ export async function startApp(opts: AppOptions) {
     promote: orch.promoteCacheImage.bind(orch),
     cacheValid: orch.cacheValid.bind(orch),
     cacheLabel: orch.cacheLabel.bind(orch),
+    cacheLeft: orch.cacheLeft.bind(orch),
     profile: store.getProfile.bind(store),
     targets: store.listTargets.bind(store),
     cacheRef: orch.cacheRef.bind(orch),
@@ -185,6 +186,7 @@ export async function startApp(opts: AppOptions) {
   const debugSweep = setInterval(debug.sweep.bind(debug), 30_000);
   const lagTimer = lag.start();
   const usageTimer = setInterval(orch.sampleUsage.bind(orch), 15_000);
+  const refreshTimer = setInterval(prewarm.refresh.bind(prewarm), 3_600_000);
 
   const exit = opts.exit ?? process.exit.bind(process);
   let signalled = 0;
@@ -196,6 +198,7 @@ export async function startApp(opts: AppOptions) {
     clearInterval(debugSweep);
     clearInterval(lagTimer);
     clearInterval(usageTimer);
+    clearInterval(refreshTimer);
     clearInterval(sloTimer);
     clearInterval(diskTimer);
     clearInterval(egressTimer);

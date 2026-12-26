@@ -10,6 +10,7 @@ import type { Profile, Target } from "./types.ts";
  */
 /** Image label holding the hash of the setup steps a cache image was pre-warmed with. */
 export const PREWARM_LABEL = "ghaar.prewarm";
+const REFRESH_BEFORE_MS = 86_400_000;
 
 export const RUNNABLE = new Set(["shivammathur/setup-php", "actions/setup-node", "actions/setup-python", "actions/setup-go", "actions/setup-java"]);
 
@@ -117,6 +118,8 @@ export interface PrewarmDeps {
   cacheValid: (ref: string) => Promise<boolean>;
   /** The step hash the current cache image was pre-warmed with (null: none, or committed by an ordinary job). */
   cacheLabel: (ref: string) => Promise<string | null>;
+  /** Milliseconds until the cache image expires (TTL); a pre-warmed image is rebuilt when under a day (#87). */
+  cacheLeft?: (ref: string) => Promise<number | null>;
   profile: (id: number) => Profile | null;
   targets: () => Target[];
   cacheRef: (p: Profile) => string;
@@ -154,6 +157,11 @@ export class Prewarmer {
   constructor(private d: PrewarmDeps) {
     this.now = d.now ?? Date.now;
     for (const [id, texts] of Object.entries(d.persist?.load() ?? {})) this.learned.set(Number(id), texts);
+  }
+
+  /** Hourly: rebuilds pre-warmed images that are about to expire, so the TTL never causes a cold start (#87). */
+  refresh(): Promise<void> {
+    return this.warmAll(this.d.targets());
   }
 
   /** Warms every profile the given (enabled) targets use; concurrent calls for a profile share one run. */
@@ -197,7 +205,8 @@ export class Prewarmer {
     // A fresh image only counts when it was pre-warmed with these exact steps: one committed after an
     // unrelated job (say, a lint job without PHP) would otherwise block the warm-up forever.
     const hash = Bun.hash(JSON.stringify(steps)).toString(16);
-    if (!force && fresh && (await this.d.cacheLabel(ref)) === hash) return this.set(p.id, "ready", "cache image is fresh", steps.length);
+    const expiring = ((await this.d.cacheLeft?.(ref)) ?? Infinity) < REFRESH_BEFORE_MS;
+    if (!force && fresh && !expiring && (await this.d.cacheLabel(ref)) === hash) return this.set(p.id, "ready", "cache image is fresh", steps.length);
     this.set(p.id, "warming", `running ${steps.map((s) => s.action).join(", ")}`, steps.length);
     const name = `ghaar-prewarm-${p.id}`;
     const image = p.image || this.d.defaultImage;
@@ -208,6 +217,8 @@ export class Prewarmer {
       "USER root",
       `RUN --mount=type=bind,source=warm.sh,target=/ghaar-warm.sh --mount=type=tmpfs,target=/opt/hostedtoolcache bash /ghaar-warm.sh`,
       `LABEL ${PREWARM_LABEL}=${hash}`,
+      // so a superseded image (untagged by the next build) is pruned like GHAAR's other dangling images
+      "LABEL ghaar.managed=1",
     ].join("\n");
     try {
       const code = await this.d.build({ dockerfile, files: { "warm.sh": warmScript(steps) }, tag: candidate, log: (line) => this.d.log(name, line) });

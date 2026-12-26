@@ -138,6 +138,13 @@ export class DiskGuard {
     const steps: [string, () => Promise<void>][] = [
       ["dangling images", () => this.d.ops.pruneDangling()],
       [
+        // candidate tags of cache commits/builds that never got promoted (crash mid-way); recent ones may be in use
+        "stale cache candidates",
+        async () => {
+          for (const i of await this.d.ops.cacheImages()) if (i.ref.includes(":candidate-") && this.now() - i.createdAt > 3_600_000) await this.d.ops.rmi(i.ref);
+        },
+      ],
+      [
         "stopped runner containers",
         async () => {
           const names = (await this.d.ops.stoppedRunners()).filter((n) => n.startsWith("ghaar-"));
@@ -154,7 +161,7 @@ export class DiskGuard {
     if (!ok()) {
       // oldest committed cache images first, one at a time, skipping anything a runner uses
       const inUse = this.d.inUse();
-      const images = (await this.d.ops.cacheImages()).filter((i) => !inUse.has(i.ref)).sort((a, b) => a.createdAt - b.createdAt);
+      const images = (await this.d.ops.cacheImages()).filter((i) => !inUse.has(i.ref) && !i.ref.includes(":candidate-")).sort((a, b) => a.createdAt - b.createdAt);
       for (const img of images) {
         if (ok()) break;
         await this.safely(`cache image ${img.ref}`, () => this.d.ops.rmi(img.ref));
