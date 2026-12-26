@@ -1463,6 +1463,17 @@ describe("Actions run viewer API (#82)", () => {
   });
 });
 
+describe("right-sizing API (#54)", () => {
+  test("groups the job history per target + job and recommends from it", async () => {
+    const c = setup();
+    await c.login();
+    for (let i = 0; i < 5; i++) c.store.addJob({ target: "o/r", jobName: "build", profile: "universal", runner: `r${i}`, startedAt: 1, finishedAt: 2, durationSec: 1, status: "succeeded", exitCode: 0, log: "", resources: { peakCpu: 1, peakMemMb: 1000 } });
+    c.store.addJob({ target: "o/r", jobName: "lint", profile: "gone", runner: "x", startedAt: 1, finishedAt: 2, durationSec: 1, status: "succeeded", exitCode: 0, log: "" });
+    const r = await c.j("GET", "/api/recommendations");
+    expect(r.body).toEqual([expect.objectContaining({ target: "o/r", job: "build", kind: "set-limits", runs: 5 })]);
+  });
+});
+
 describe("target concurrency (#73)", () => {
   test("target maxConcurrency may exceed GLOBAL_MAX_RUNNERS when nodes add capacity", async () => {
     const c = setup();

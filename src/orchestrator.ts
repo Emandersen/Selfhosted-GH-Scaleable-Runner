@@ -803,10 +803,15 @@ export class Orchestrator {
   async sampleUsage(): Promise<void> {
     const active = [...this.runners.values()].filter((r) => r.node === "local" && r.kind === "active" && r.ready);
     if (!active.length) return;
-    const stats = parseStats(await this.d.docker.stats(active.map((r) => r.name)));
+    // Sibling containers a job starts (services, container jobs) count towards its usage (#54).
+    const siblings = new Map(await Promise.all(active.map(async (r) => [r.name, await this.d.docker.ps([`label=ghaar.parent=${r.name}`, "status=running"])] as const)));
+    const stats = parseStats(await this.d.docker.stats([...active.map((r) => r.name), ...[...siblings.values()].flat()]));
     for (const r of active) {
-      const s = stats.get(r.name);
-      if (s) r.peak = { cpu: Math.max(r.peak?.cpu ?? 0, s.cpu), memMb: Math.max(r.peak?.memMb ?? 0, s.memMb) };
+      const all = [r.name, ...siblings.get(r.name)!].map((n) => stats.get(n)).filter((s) => s !== undefined);
+      if (!all.length) continue;
+      const cpu = all.reduce((n, s) => n + s.cpu, 0);
+      const memMb = all.reduce((n, s) => n + s.memMb, 0);
+      r.peak = { cpu: Math.max(r.peak?.cpu ?? 0, cpu), memMb: Math.max(r.peak?.memMb ?? 0, memMb) };
     }
   }
 

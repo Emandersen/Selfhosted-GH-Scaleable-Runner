@@ -553,6 +553,15 @@ export function phaseSummary(jobs: Json[], now: number): string {
   return `<p class="dim" data-phase-summary>start latency, last 24 h (${recent.length} jobs): ${cells.join(" · ")}</p>`;
 }
 
+const REC_CLASS: Record<string, string> = { undersized: "err", oversized: "warn", "set-limits": "dim" };
+
+/** Right-sizing (#54): per repo + job, from the p95 of at least 5 measured runs. */
+export function renderRecommendations(recs: Json[]): string {
+  if (!recs.length) return "";
+  const rows = recs.map((r) => `<tr><td class="hi">${h(r.target)} › ${h(r.job)}</td><td><span class="${REC_CLASS[r.kind]}">${h(r.kind)}</span></td><td class="r">${r.runs}</td><td>${h(r.message)}</td></tr>`).join("");
+  return `<h2>right-sizing <span class="dim">· p95 of the last runs (min. 5)</span></h2>${table(["job", "", ">runs", "recommendation"], rows, "")}`;
+}
+
 /** Requested vs measured peak for a job (#92). */
 export function resourcesLine(r: Json | null | undefined): string {
   if (!r) return "";
@@ -1016,6 +1025,7 @@ export class App {
       }
       if (tab === "runs" && !this.runDetail) this.data.runs = await this.api("GET", "/api/runs?limit=30");
       if (tab === "jobs") [this.data.jobs, this.data.usage, this.data.flaky, this.data.slow, this.data.egress] = await Promise.all([this.api("GET", "/api/jobs?limit=200"), this.api("GET", "/api/usage?days=30"), this.api("GET", "/api/flaky"), this.api("GET", "/api/slow-steps"), this.api("GET", "/api/egress").catch(() => null)]);
+      if (tab === "jobs") this.data.recommendations = await this.api("GET", "/api/recommendations").catch(() => []);
       if (tab === "cache") this.data.cache = await this.api("GET", "/api/cache");
       if (tab === "settings") [this.data.settings, this.data.tokens] = await Promise.all([this.api("GET", "/api/settings/schema"), this.api("GET", "/api/tokens")]);
     } catch (e) {
@@ -1046,7 +1056,7 @@ export class App {
       nodes: () => (this.data.nodes ? renderNodes(this.data.nodes, this.editingNode, this.joinInfo, now) : ""),
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify, this.status?.watcher?.rateLimits ?? []) + renderScanFor(this.data.targets ?? [], this.scanOpen),
       runs: () => (this.runLog ? renderRunLog(this.runLog) : this.runDetail ? renderRun(this.runDetail) : renderRuns(this.data.runs ?? [], now)),
-      jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderEgress(this.data.egress ?? null, now) + renderFlaky(this.data.flaky ?? null) + renderSlowSteps(this.data.slow ?? null) + renderUsage(this.data.usage ?? null),
+      jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderRecommendations(this.data.recommendations ?? []) + renderEgress(this.data.egress ?? null, now) + renderFlaky(this.data.flaky ?? null) + renderSlowSteps(this.data.slow ?? null) + renderUsage(this.data.usage ?? null),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
       settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderConfigIO(this.data.configResult ?? null, this.configText) + renderTokens(this.data.tokens ?? [], this.newToken) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
     };
