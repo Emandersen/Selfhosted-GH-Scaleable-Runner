@@ -216,6 +216,16 @@ While deliveries keep arriving, polling relaxes to a 30-second safety net. If no
 - **Usage report** (Jobs tab): runner-minutes per target over the last 30 days and what GitHub-hosted runners would have cost at `HOSTED_PRICE_PER_MINUTE` (default $0.008, Linux 2-core; jobs billed per started minute). CSV: `/api/usage.csv?days=30`.
 - **Status badge**: `/badge.svg` shows e.g. `GHAAR | 2/4 busy` (orange when full, grey while draining). Off by default; turn on `PUBLIC_BADGE` in Settings, or use `/badge.svg?token=$METRICS_TOKEN`: `![runners](https://ci.example.com/badge.svg)`.
 
+## Elastic VM nodes (Proxmox)
+
+When no node has room for a queued job, GHAAR can clone a Proxmox template VM sized for it (estimate from the job's history, else 2 CPU / 4 GB), start it, and run the node join command inside it through the QEMU guest agent; the VM joins as node `vm-<id>` (one job at a time) and is destroyed after `PROXMOX_IDLE_MINUTES` without runners.
+
+1. Template VM: Docker, `qemu-guest-agent` enabled, converted to a template (linked clones, so creation is fast and thin).
+2. API token with VM.Clone, VM.Config.*, VM.PowerMgmt, VM.Monitor, VM.Allocate, Datastore.AllocateSpace.
+3. Settings → Proxmox: URL, token id/secret, node, template id, max VMs (> 0 turns it on), and the URL VMs reach this controller at.
+
+Queued jobs show "provisioning a VM …" as their waiting reason meanwhile.
+
 ## MCP (AI assistants)
 
 GHAAR speaks the Model Context Protocol so an assistant can answer "why is this job waiting?" or "what took the time in that run?" and, with the right role, drain/resume, spawn standbys, re-warm caches or mute alerts.

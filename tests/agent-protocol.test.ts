@@ -196,6 +196,9 @@ describe("agent protocol (#15)", () => {
     // deleting a node that never connected
     const other = c.store.createNode({ name: "other" });
     c.store.deleteNode(other.node.id);
+    c.store.createNode({ name: "vm-9" });
+    c.store.deleteNodeByName("vm-9"); // Proxmox VMs are removed by name (#91)
+    expect(c.store.listNodes().some((n) => n.name === "vm-9")).toBe(false);
     c.reg.refresh(other.node.id);
     // and a connected one
     const j = c.join("live");

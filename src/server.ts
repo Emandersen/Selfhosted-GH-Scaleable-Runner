@@ -36,6 +36,7 @@ import { parseLog, toJobView, toRunRow, type RunRow } from "./runs.ts";
 import { recommend } from "./rightsize.ts";
 import type { Notifier } from "./notify.ts";
 import { mcpHandle } from "./mcp.ts";
+import { agentJoinCommand } from "./proxmox.ts";
 
 export interface ServerDeps {
   cfg: Config;
@@ -315,14 +316,7 @@ export function createHandler(d: ServerDeps) {
     const path = url.pathname;
     const method = req.method;
     const origin = `${req.headers.get("x-forwarded-proto") ?? url.protocol.replace(":", "")}://${req.headers.get("x-forwarded-host") ?? url.host}`;
-    const joinCommand = (token: string) =>
-      [
-        "docker run -d --name ghaar_agent --restart unless-stopped",
-        "-v /var/run/docker.sock:/var/run/docker.sock",
-        "-v /srv/ghaar-agent:/data -e HOST_DATA_DIR=/srv/ghaar-agent",
-        "-v /tmp/ghaar:/tmp/ghaar -e HOST_TMP_DIR=/tmp/ghaar",
-        `${d.cfg.agentImage} ghaar agent --join ${origin} --token ${token}${d.cfg.agentTlsFingerprint ? ` --tls-fingerprint ${d.cfg.agentTlsFingerprint}` : ""}`,
-      ].join(" \\\n  ");
+    const joinCommand = (token: string) => agentJoinCommand(d.cfg.agentImage, origin, token, d.cfg.agentTlsFingerprint);
     const parse = (b: Record<string, unknown>) => {
       const labels = list(b.labels);
       if (labels.some((l) => !/^[\w.-]+$/.test(l))) throw new HttpError(400, "labels may only contain letters, digits, . _ and -");

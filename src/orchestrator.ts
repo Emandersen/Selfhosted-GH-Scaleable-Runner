@@ -23,6 +23,8 @@ import { AUTOSCALE_LABEL, type JobCleanup, type JobStatus, type Profile, type Re
 import { PREWARM_LABEL } from "./prewarm.ts";
 
 export interface OrchestratorDeps {
+  /** No node has room for a job: may start capacity (a Proxmox VM, #91); returns a waiting reason or null. */
+  onNoRoom?: (cpu: number, memMb: number) => string | null;
   /** CPU cores and memory (MB) of the controller, for resource-aware placement (#92). */
   hostResources?: () => { cpu: number; memMb: number };
   cfg: Config;
@@ -735,12 +737,10 @@ export class Orchestrator {
     // A fresh runner for a job with history gets an estimate as its limits, if it fits the controller (#92).
     const est = !standby && !limits && jobName && !profile.limits.cpus && !profile.limits.memory && !("reason" in place) && place.host.id === "local" ? estimate(this.d.store.jobHistory(target.name, jobName)) : null;
     const noRoom = est && this.noRoomFor(est);
-    if (noRoom) {
-      if (jobId !== undefined) this.waiting.set(jobId, { target: target.name, reason: noRoom, at: this.now() });
-      return false;
-    }
-    if ("reason" in place) {
-      if (jobId !== undefined) this.waiting.set(jobId, { target: target.name, reason: place.reason, at: this.now() });
+    if (noRoom || "reason" in place) {
+      const blocked = noRoom || (place as { reason: string }).reason;
+      const vm = this.d.onNoRoom?.(est?.cpu ?? 2, est?.memMb ?? 4096) ?? null;
+      if (jobId !== undefined) this.waiting.set(jobId, { target: target.name, reason: vm ? `${blocked}; ${vm}` : blocked, at: this.now() });
       return false;
     }
     if (jobId !== undefined) this.waiting.delete(jobId);
@@ -792,6 +792,11 @@ export class Orchestrator {
   }
 
   /** Why an estimated job doesn't fit the controller right now (requests × 1.5 overcommit), or null. */
+  /** Whether any runner (job or standby) lives on this node. */
+  nodeBusy(node: string): boolean {
+    return [...this.runners.values()].some((r) => r.node === node);
+  }
+
   private noRoomFor(est: Estimate): string | null {
     const host = (this.d.hostResources ?? defaultHostResources)();
     let cpu = 0;

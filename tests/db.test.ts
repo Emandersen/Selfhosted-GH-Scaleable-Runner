@@ -21,7 +21,7 @@ describe("Store", () => {
 
   test("settings defaults, update, validation", () => {
     const s = testStore();
-    expect(s.getSettings()).toEqual({ globalMaxRunners: 4, pollInterval: 3, cacheTtlDays: 7, discordWebhook: "", ntfyUrl: "", webhookSecret: "", autoAddNewRepos: false, maintenanceWindows: "", maintenanceLeadMinutes: 30, hostedPricePerMinute: "0.008", prepullAt: "", publicBadge: false, localCacheUrl: "", localCacheMaxGb: 10, githubRoleMap: "", alertRoutes: "", alertQuietHours: "", sizedLabels: false, slackWebhook: "", queueWaitSlo: "", diskLowPct: 15, diskHighPct: 25, diskCriticalPct: 5, diskPruneBuildCache: false, egressAlertNew: false, scanAlertNew: false, rateAlertPct: 10 });
+    expect(s.getSettings()).toEqual({ globalMaxRunners: 4, pollInterval: 3, cacheTtlDays: 7, discordWebhook: "", ntfyUrl: "", webhookSecret: "", autoAddNewRepos: false, maintenanceWindows: "", maintenanceLeadMinutes: 30, hostedPricePerMinute: "0.008", prepullAt: "", publicBadge: false, localCacheUrl: "", localCacheMaxGb: 10, githubRoleMap: "", alertRoutes: "", alertQuietHours: "", proxmoxUrl: "", proxmoxTokenId: "", proxmoxSecret: "", proxmoxNode: "", proxmoxTemplate: 0, proxmoxMaxVms: 0, proxmoxIdleMinutes: 10, proxmoxJoinUrl: "", sizedLabels: false, slackWebhook: "", queueWaitSlo: "", diskLowPct: 15, diskHighPct: 25, diskCriticalPct: 5, diskPruneBuildCache: false, egressAlertNew: false, scanAlertNew: false, rateAlertPct: 10 });
     expect(s.updateSettings({ globalMaxRunners: 8.7, ntfyUrl: "https://n", cacheTtlDays: 0, bogus: 1, pollInterval: undefined } as any)).toMatchObject({
       globalMaxRunners: 8, ntfyUrl: "https://n", cacheTtlDays: 0, pollInterval: 3,
     });

@@ -162,6 +162,15 @@ export interface Settings {
   /** Notification routing (#88): "error = discord, ntfy; acme/* warning = slack"; quiet hours "22:00-07:00" UTC. */
   alertRoutes: string;
   alertQuietHours: string;
+  /** Elastic Proxmox VM nodes (#91); proxmoxMaxVms 0 = off. */
+  proxmoxUrl: string;
+  proxmoxTokenId: string;
+  proxmoxSecret: string;
+  proxmoxNode: string;
+  proxmoxTemplate: number;
+  proxmoxMaxVms: number;
+  proxmoxIdleMinutes: number;
+  proxmoxJoinUrl: string;
 }
 
 export interface QueuedJob {
