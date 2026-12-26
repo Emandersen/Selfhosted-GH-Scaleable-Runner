@@ -154,7 +154,8 @@ export interface EgressAuditDeps {
   /** $DATA_DIR/egress as GHAAR sees it, and the same directory on the host (for runner mounts). */
   dir: string;
   hostDir: string;
-  log: EgressLog;
+  /** Where lookups are recorded: the EgressLog itself, or a worker that writes it (#90). */
+  log: { recordMany(entries: { repo: string; job: string; domain: string }[]): boolean[] | Promise<boolean[]> };
   /** Which repo/job a live runner is working on (null while idle). */
   owner: (runner: string) => Owner | null;
   /** The runner a sibling container (by IP) belongs to (its ghaar.parent label). */
@@ -258,7 +259,7 @@ export class EgressAudit {
       batch.push({ owner, domain: e.name });
     }
     // one transaction for the whole poll (see recordMany)
-    const isNew = this.d.log.recordMany(batch.map((b) => ({ repo: b.owner.repo, job: b.owner.job, domain: b.domain })));
+    const isNew = await this.d.log.recordMany(batch.map((b) => ({ repo: b.owner.repo, job: b.owner.job, domain: b.domain })));
     batch.forEach((b, i) => isNew[i] && this.d.onNew(b.owner, b.domain));
     for (const [r, g] of this.gone) if (g.until <= this.now()) this.gone.delete(r);
     // The helper only appends; once everything is read, start a fresh file so it can't grow without bound.

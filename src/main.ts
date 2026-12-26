@@ -28,6 +28,7 @@ import { EgressAudit, EgressLog, egressNotice } from "./egress.ts";
 import { scanNotice, scanStaleTargets, WorkflowScanner } from "./workflow-scan.ts";
 import { learnedFile, Prewarmer, workflowFiles } from "./prewarm.ts";
 import { LagMonitor } from "./lag.ts";
+import { WorkerBus, type WorkerLike } from "./worker-bus.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -58,6 +59,11 @@ export function migrateDbFile(dataDir: string): boolean {
   if (existsSync(to) || !existsSync(from)) return false;
   for (const suffix of ["", "-wal", "-shm"]) if (existsSync(from + suffix)) renameSync(from + suffix, to + suffix);
   return true;
+}
+
+/** The egress-writer worker (WorkerBus sends it the database dir with "open"). */
+export function egressWorker(): WorkerLike {
+  return new Worker(new URL("./egress-writer.worker.ts", import.meta.url)) as unknown as WorkerLike;
 }
 
 export async function startApp(opts: AppOptions) {
@@ -118,8 +124,10 @@ export async function startApp(opts: AppOptions) {
   await orch.local.detectGpus();
   const debug = new DebugSessions({ docker, dockerBin: cfg.dockerBin, cleanup: orch.local.cleanup.bind(orch.local), log: logs.publish.bind(logs, "orchestrator") });
   orchDeps.debug = debug;
+  // Reads for the API here; writes (one batch per poll) in a worker so the disk never stalls the UI (#90).
   const egressLog = new EgressLog(join(cfg.dataDir, "egress", "db"));
-  const egress = new EgressAudit({ dir: join(cfg.dataDir, "egress"), hostDir: join(cfg.hostDataDir, "egress"), log: egressLog, owner: orch.egressOwner.bind(orch), siblingOwner: docker.siblingOwner.bind(docker), onNew: egressNotice.bind(null, { logs, alert, settings: store.getSettings.bind(store) }) });
+  const egressWriter = new WorkerBus({ name: "egress-writer", create: egressWorker, init: { type: "open", payload: join(cfg.dataDir, "egress", "db") }, log: logs.publish.bind(logs, "orchestrator") });
+  const egress = new EgressAudit({ dir: join(cfg.dataDir, "egress"), hostDir: join(cfg.hostDataDir, "egress"), log: { recordMany: egressWriter.request.bind(egressWriter, "recordMany") as (e: unknown) => Promise<boolean[]> }, owner: orch.egressOwner.bind(orch), siblingOwner: docker.siblingOwner.bind(docker), onNew: egressNotice.bind(null, { logs, alert, settings: store.getSettings.bind(store) }) });
   orchDeps.egress = egress;
   const cache = new CacheServer({ dir: join(cfg.dataDir, "actions-cache"), settings: store.getSettings.bind(store), scope: orch.cacheScope.bind(orch), log: logs.publish.bind(logs, "orchestrator") });
   const watcher = new Watcher({ store, gh, orch, logs, alert, tokens });
@@ -204,6 +212,7 @@ export async function startApp(opts: AppOptions) {
     clearInterval(lagTimer);
     clearInterval(usageTimer);
     clearInterval(refreshTimer);
+    egressWriter.close();
     clearInterval(sloTimer);
     clearInterval(diskTimer);
     clearInterval(egressTimer);
