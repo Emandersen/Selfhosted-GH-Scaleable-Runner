@@ -41,6 +41,7 @@ import {
   renderProfiles,
   limitsText,
   renderSettings,
+  settingGroup,
   renderShell,
   renderTargets,
   type AppDeps,
@@ -693,6 +694,55 @@ describe("App", () => {
     await H.click("main");
     await H.click('[data-action="logout"]');
     expect(H.last("/api/auth/logout")).toBeTruthy();
+  });
+
+  test("usability (#81): settings in sections with search, keyboard tab switching, dismissable toast, paused-profile card", async () => {
+    expect(["globalMaxRunners", "ntfyUrl", "diskLowPct", "localCacheUrl", "pollInterval", "githubRoleMap", "hostedPricePerMinute"].map(settingGroup)).toEqual(["runners & capacity", "alerts", "disk & maintenance", "caching", "github", "github", "other"]);
+    const html = renderSettings(settings);
+    expect(html).toContain('<div class="wide hi" data-group>runners & capacity</div>');
+    expect(html).toContain("data-settings-search");
+    // profile form: advanced fields folded away
+    expect(renderProfiles(profiles, profiles[0])).toContain("data-profile-advanced");
+    // paused profile card with a resume button
+    const dash = renderDashboard(status({ crashPaused: [{ id: 1, name: "universal" }] }), [], null, NOW);
+    expect(dash).toContain("data-paused");
+    expect(dash).toContain('data-action="resume"');
+    H.authed().on("POST /api/actions/resume", { ok: true });
+    await H.app.boot();
+    // g s → settings; "/" focuses the search; typing filters rows
+    const key = (k: string, target: EventTarget = doc.body) => target.dispatchEvent(new (win as any).KeyboardEvent("keydown", { key: k, bubbles: true }));
+    key("g");
+    key("s");
+    await settle();
+    expect(H.app.tab).toBe("settings");
+    key("/");
+    const search = H.q("[data-settings-search]") as HTMLInputElement;
+    expect(doc.activeElement).toBe(search);
+    search.value = "ntfy";
+    search.dispatchEvent(new (win as any).Event("input", { bubbles: true }));
+    const rows = Array.from(H.root.querySelectorAll<HTMLElement>("[data-setting]"));
+    expect(rows.filter((r) => !r.hidden).map((r) => r.dataset.setting!.split(" ")[0])).toEqual(["ntfy_url"]);
+    // typing in a field never triggers shortcuts; other keys/modifiers do nothing
+    key("g", search);
+    key("d", search);
+    key("x");
+    key("g");
+    key("x"); // unknown tab key
+    doc.body.dispatchEvent(new (win as any).KeyboardEvent("keydown", { key: "g", ctrlKey: true, bubbles: true }));
+    await settle();
+    expect(H.app.tab).toBe("settings");
+    key("g");
+    key("d");
+    await settle();
+    expect(H.app.tab).toBe("dashboard");
+    key("/"); // not on settings: nothing to focus
+    // input events from other fields are ignored by the settings filter
+    H.root.dispatchEvent(new (win as any).Event("input", { bubbles: true }));
+    // toast: dismiss removes it
+    H.app.flash = "saved";
+    H.app.render();
+    await H.click('[data-action="flash-dismiss"]');
+    expect(H.q("[data-flash]")).toBeNull();
   });
 
   test("dashboard shows storage warnings with the fix (#84)", () => {

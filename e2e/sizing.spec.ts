@@ -6,6 +6,7 @@ test("profiles take size caps for label-sized jobs, persisted (#53)", async ({ p
   await page.locator('[data-tab="profiles"]').click();
   const form = page.locator('[data-form="profile"]');
   await form.locator('input[name="name"]').fill("sized");
+  await form.locator("[data-profile-advanced] > summary").click(); // advanced fields are folded (#81)
   await form.locator('input[name="maxCpu"]').fill("4");
   await form.locator('input[name="maxMemoryGb"]').fill("8");
   await form.locator("button.pri").click();

@@ -1018,6 +1018,7 @@ export class Orchestrator {
       lastError: this.lastError,
       capacity: this.counts(),
       nodes: this.nodeViews().map(({ id, online, used, max }) => ({ id, online, used, max })),
+      crashPaused: [...this.crashPaused].map((id) => ({ id, name: this.d.store.getProfile(id)?.name ?? String(id) })),
       waiting: [...this.waiting].filter(([, w]) => this.now() - w.at < WAITING_TTL_MS).map(([jobId, w]) => ({ jobId, ...w })),
       runners: [...this.runners.values()].map((r) => ({
         name: r.name,
