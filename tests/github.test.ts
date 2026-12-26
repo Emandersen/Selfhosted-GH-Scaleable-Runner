@@ -105,6 +105,33 @@ describe("GitHub", () => {
     expect(await gh.reposFor(repo, "t")).toEqual(["o/r"]);
   });
 
+  test("generateJitConfig: a stale registration with the same name (409) is removed and minted again", async () => {
+    let minted = 0;
+    let runners = [{ id: 9, name: "ghaar-1", busy: false }];
+    const f = new FakeFetch()
+      .on("POST", /generate-jitconfig$/, () => (++minted === 1 ? jsonRes({ message: "Already exists - A runner with the name ghaar-1 already exists." }, 409) : jsonRes({ encoded_jit_config: "JIT2" })))
+      .on("GET", /actions\/runners\?name=ghaar-1$/, () => jsonRes({ runners }))
+      .on("DELETE", /actions\/runners\/9$/, () => new Response(null, { status: 204 }));
+    const gh = new GitHub(f.fn, "https://api");
+    expect(await gh.generateJitConfig(repo, "t", "ghaar-1", ["a"])).toBe("JIT2");
+    expect(f.calls.map((c) => `${c.init.method ?? "GET"} ${c.url.replace("https://api", "")}`)).toEqual([
+      "POST /repos/o/r/actions/runners/generate-jitconfig",
+      "GET /repos/o/r/actions/runners?name=ghaar-1",
+      "DELETE /repos/o/r/actions/runners/9",
+      "POST /repos/o/r/actions/runners/generate-jitconfig",
+    ]);
+    // a busy runner with that name is a real conflict, and so is a name GitHub doesn't list: the 409 stands
+    minted = 0;
+    runners = [{ id: 9, name: "ghaar-1", busy: true }];
+    await expect(gh.generateJitConfig(repo, "t", "ghaar-1", ["a"])).rejects.toThrow("409");
+    minted = 0;
+    runners = [];
+    await expect(gh.generateJitConfig(repo, "t", "ghaar-1", ["a"])).rejects.toThrow("409");
+    // other errors pass through untouched
+    const g = new GitHub(new FakeFetch().on("POST", /generate-jitconfig$/, () => jsonRes({ message: "nope" }, 422)).fn, "https://api");
+    await expect(g.generateJitConfig(repo, "t", "ghaar-1", ["a"])).rejects.toThrow("422");
+  });
+
   test("generateJitConfig for org and repo", async () => {
     const f = new FakeFetch().on("POST", /generate-jitconfig$/, () => jsonRes({ encoded_jit_config: "JIT" }));
     const gh = new GitHub(f.fn, "https://api");

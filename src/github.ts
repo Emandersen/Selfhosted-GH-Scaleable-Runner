@@ -261,11 +261,23 @@ export class GitHub {
 
   async generateJitConfig(target: Target, token: string, name: string, labels: string[]): Promise<string> {
     const base = target.kind === "org" ? `/orgs/${target.name}` : `/repos/${target.name}`;
-    const r = await this.request<{ encoded_jit_config: string }>(token, `${base}/actions/runners/generate-jitconfig`, {
-      method: "POST",
-      body: JSON.stringify({ name, runner_group_id: 1, labels, work_folder: "_work" }),
-    });
-    return r.encoded_jit_config;
+    const mint = () =>
+      this.request<{ encoded_jit_config: string }>(token, `${base}/actions/runners/generate-jitconfig`, {
+        method: "POST",
+        body: JSON.stringify({ name, runner_group_id: 1, labels, work_folder: "_work" }),
+      });
+    try {
+      return (await mint()).encoded_jit_config;
+    } catch (e) {
+      // 409: a registration with this name exists, e.g. the orchestrator stopped after minting but before the
+      // runner got its config. If that runner isn't busy it can never start: remove it and mint again.
+      if (!(e instanceof GitHubError) || e.status !== 409) throw e;
+      const list = await this.request<{ runners: { id: number; name: string; busy: boolean }[] }>(token, `${base}/actions/runners?name=${encodeURIComponent(name)}`);
+      const stale = list.runners.find((r) => r.name === name && !r.busy);
+      if (!stale) throw e;
+      await this.request(token, `${base}/actions/runners/${stale.id}`, { method: "DELETE" });
+      return (await mint()).encoded_jit_config;
+    }
   }
 
   /** Validates that the token can manage self-hosted runners on the target. */
