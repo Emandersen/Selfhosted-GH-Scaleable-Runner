@@ -6,6 +6,7 @@
 import { parseWindows } from "./maintenance.ts";
 import { parseRoleMap } from "./auth.ts";
 import { parseSlo } from "./slo.ts";
+import { parseQuiet, parseRoutes } from "./notify.ts";
 
 export type SettingType = "int" | "string" | "secret" | "bool";
 
@@ -70,6 +71,8 @@ export const SETTINGS: SettingDef[] = [
   { key: "prepullAt", env: "PREPULL_AT", type: "string", editable: true, placeholder: "04:00", hint: "UTC time to pull every profile's image daily, so the first job of the day doesn't wait; blank = off", validate: hhmm },
   { key: "localCacheUrl", env: "LOCAL_CACHE_URL", type: "string", editable: true, placeholder: "http://127.0.0.1:18080", hint: "serve actions/cache from this controller: the URL runners on this host reach GHAAR at (its published port); blank = GitHub's cache", validate: origin },
   { key: "localCacheMaxGb", env: "LOCAL_CACHE_MAX_GB", type: "int", min: 1, editable: true, hint: "LAN cache size cap; least recently used entries are evicted" },
+  { key: "alertRoutes", env: "ALERT_ROUTES", type: "string", editable: true, placeholder: "error = discord, ntfy; acme/* warning = slack", hint: "which channels get which alerts: severity and/or target glob = channels; first match wins; blank = every channel", validate: (v) => void parseRoutes(v) },
+  { key: "alertQuietHours", env: "ALERT_QUIET_HOURS", type: "string", editable: true, placeholder: "22:00-07:00", hint: "UTC; only errors are sent meanwhile", validate: (v) => void parseQuiet(v) },
   { key: "githubRoleMap", env: "GITHUB_ROLE_MAP", type: "string", editable: true, placeholder: "alice=admin, acme/sre=operator, acme=viewer", hint: "who may sign in with GitHub and as what: login, org or org/team = viewer | operator | admin; everyone else is refused", validate: (v) => void parseRoleMap(v) },
   { key: "sizedLabels", env: "SIZED_LABELS", type: "bool", editable: true, hint: "jobs may size their runner with labels: runs-on: [self-hosted-autoscale, cpu-4, mem-8g] (within each profile's caps)" },
   { key: "diskLowPct", env: "DISK_LOW_PCT", type: "int", min: 1, editable: true, hint: "free-space % below which GHAAR prunes (dangling images, stopped runners, build cache, oldest unused cache images)" },

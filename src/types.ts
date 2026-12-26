@@ -159,6 +159,9 @@ export interface Settings {
   localCacheMaxGb: number;
   /** Sign in with GitHub: `who=role` rules (#24). */
   githubRoleMap: string;
+  /** Notification routing (#88): "error = discord, ntfy; acme/* warning = slack"; quiet hours "22:00-07:00" UTC. */
+  alertRoutes: string;
+  alertQuietHours: string;
 }
 
 export interface QueuedJob {

@@ -34,6 +34,7 @@ import type { Prewarmer } from "./prewarm.ts";
 import type { LagMonitor } from "./lag.ts";
 import { parseLog, toJobView, toRunRow, type RunRow } from "./runs.ts";
 import { recommend } from "./rightsize.ts";
+import type { Notifier } from "./notify.ts";
 
 export interface ServerDeps {
   cfg: Config;
@@ -61,6 +62,8 @@ export interface ServerDeps {
   lag?: LagMonitor;
   /** Storage checks from startup (#84). */
   storage?: { checks: Check[] };
+  /** Notification routing, delivery log and mutes (#88). */
+  notifier?: Notifier;
   /** Disk-pressure guard (#60), filled in once started. */
   disk?: { guard?: { status(): DiskStatus } };
   /** GitHub OAuth (injectable for tests). */
@@ -822,6 +825,16 @@ export function createHandler(d: ServerDeps) {
       } catch (e) {
         throw new HttpError(502, (e as Error).message);
       }
+    }
+    if (path === "/api/alerts/log" && method === "GET") {
+      return json({ log: d.notifier?.log ?? [], mutes: Object.fromEntries([...(d.notifier?.mutes ?? [])].filter(([, until]) => until > Date.now())) });
+    }
+    if (path === "/api/alerts/mute" && method === "POST") {
+      if (!d.notifier) throw new HttpError(404, "notifications are not available");
+      const b = await body<{ kind?: string; minutes?: number }>(req);
+      if (!b.kind) throw new HttpError(400, "kind is required");
+      d.notifier.mute(String(b.kind), Math.min(7 * 24 * 60, intField(b.minutes, "minutes", 1, 60)));
+      return json({ ok: true });
     }
     if (path === "/api/recommendations" && method === "GET") {
       const profiles = store.listProfiles();
