@@ -32,6 +32,7 @@ import { AUTOSCALE_LABEL, DEFAULT_PRIORITY_BRANCHES, type ForkPolicy, type Resou
 import type { Watcher } from "./watcher.ts";
 import type { Prewarmer } from "./prewarm.ts";
 import type { LagMonitor } from "./lag.ts";
+import { parseLog, toJobView, toRunRow, type RunRow } from "./runs.ts";
 
 export interface ServerDeps {
   cfg: Config;
@@ -787,6 +788,39 @@ export function createHandler(d: ServerDeps) {
     if (dbg && method === "POST") {
       if (!(await d.debug?.release(dbg[1]!))) throw new HttpError(404, "no such debug session");
       return json({ ok: true });
+    }
+    // ---- Actions run viewer (#82): only repos a target serves ----
+    if (path === "/api/runs" && method === "GET") {
+      const limit = intField(url.searchParams.get("limit"), "limit", 1, 30);
+      const rows: RunRow[] = [];
+      for (const t of store.listTargets().filter((x) => x.enabled)) {
+        const token = await d.tokens.get(t.credentialId).catch(() => null);
+        if (!token) continue;
+        const repos = t.kind === "repo" ? [t.name] : (await d.gh.reposFor(t, token).catch(() => [] as string[])).slice(0, 10);
+        for (const repo of repos) {
+          const r = await d.gh.request<{ workflow_runs: Record<string, unknown>[] }>(token, `/repos/${repo}/actions/runs?per_page=${limit}`).catch(() => ({ workflow_runs: [] }));
+          rows.push(...r.workflow_runs.map((x) => toRunRow(repo, x)));
+        }
+      }
+      return json(rows.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit));
+    }
+    const runM = /^\/api\/runs\/([\w.-]+\/[\w.-]+)\/(\d+)$/.exec(path);
+    const logM = /^\/api\/runs\/([\w.-]+\/[\w.-]+)\/jobs\/(\d+)\/log$/.exec(path);
+    if ((runM || logM) && method === "GET") {
+      const repo = (runM ?? logM)![1]!;
+      const t = store.listTargets().find((x) => x.name === repo || (x.kind === "org" && x.name === repo.split("/")[0]));
+      const token = t ? await d.tokens.get(t.credentialId) : null;
+      if (!token) throw new HttpError(404, "no target serves this repository");
+      try {
+        if (logM) return json(parseLog(await d.gh.jobLog(token, repo, Number(logM[2]))));
+        const [run, jobs] = await Promise.all([
+          d.gh.request<Record<string, unknown>>(token, `/repos/${repo}/actions/runs/${runM![2]}`),
+          d.gh.request<{ jobs: Record<string, unknown>[] }>(token, `/repos/${repo}/actions/runs/${runM![2]}/jobs?per_page=100`),
+        ]);
+        return json({ run: toRunRow(repo, run), jobs: jobs.jobs.map(toJobView) });
+      } catch (e) {
+        throw new HttpError(502, (e as Error).message);
+      }
     }
     if (path === "/api/jobs" && method === "GET") return json(store.listJobs(intField(url.searchParams.get("limit"), "limit", 1, 100)));
     m = /^\/api\/jobs\/(\d+)$/.exec(path);

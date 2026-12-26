@@ -132,6 +132,14 @@ describe("GitHub", () => {
     await expect(g.generateJitConfig(repo, "t", "ghaar-1", ["a"])).rejects.toThrow("422");
   });
 
+  test("jobLog fetches the plain-text log; errors carry the status", async () => {
+    const f = new FakeFetch().on("GET", /jobs\/5\/logs$/, () => new Response("line1\nline2")).on("GET", /jobs\/6\/logs$/, () => new Response("gone", { status: 410 }));
+    const gh = new GitHub(f.fn, "https://api");
+    expect(await gh.jobLog("t", "o/r", 5)).toBe("line1\nline2");
+    expect((f.calls[0]!.init.headers as Record<string, string>).Authorization).toBe("Bearer t");
+    await expect(gh.jobLog("t", "o/r", 6)).rejects.toThrow("410");
+  });
+
   test("generateJitConfig for org and repo", async () => {
     const f = new FakeFetch().on("POST", /generate-jitconfig$/, () => jsonRes({ encoded_jit_config: "JIT" }));
     const gh = new GitHub(f.fn, "https://api");

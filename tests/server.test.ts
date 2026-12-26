@@ -1426,6 +1426,43 @@ describe("pre-warm API (#79)", () => {
   });
 });
 
+describe("Actions run viewer API (#82)", () => {
+  test("lists runs of the targets' repos (org targets via their repos), run detail with jobs, job log; other repos 404", async () => {
+    const c = setup();
+    await c.login();
+    const cred = c.store.createCredential("x", "ghp_x");
+    c.store.createTarget({ kind: "repo", name: "o/r", profileId: 1, credentialId: cred.id, maxConcurrency: 2, minWarm: 0, enabled: true });
+    c.store.createTarget({ kind: "org", name: "acme", profileId: 1, credentialId: cred.id, maxConcurrency: 2, minWarm: 0, enabled: true });
+    c.store.createTarget({ kind: "repo", name: "o/nocred", profileId: 1, credentialId: null, maxConcurrency: 2, minWarm: 0, enabled: true });
+    c.store.createTarget({ kind: "repo", name: "o/off", profileId: 1, credentialId: cred.id, maxConcurrency: 2, minWarm: 0, enabled: false });
+    const run = (id: number, at: string) => ({ id, name: "CI", status: "completed", conclusion: "success", created_at: at, head_branch: "main", event: "push" });
+    c.fetch.on("GET", /\/orgs\/acme\/repos/, () => jsonRes([{ full_name: "acme/app", archived: false }, { full_name: "acme/broken", archived: false }]));
+    c.fetch.on("GET", /\/repos\/o\/r\/actions\/runs\?per_page=30$/, () => jsonRes({ workflow_runs: [run(1, "2026-01-01T00:00:00Z")] }));
+    c.fetch.on("GET", /\/repos\/acme\/app\/actions\/runs\?per_page=30$/, () => jsonRes({ workflow_runs: [run(2, "2026-01-02T00:00:00Z")] }));
+    c.fetch.on("GET", /\/repos\/acme\/broken\/actions\/runs/, () => jsonRes({ message: "boom" }, 500));
+    // an org whose repo listing fails and a credential whose token can't be resolved are skipped
+    const bad = c.store.createCredential("bad", "ghp_bad");
+    c.store.createTarget({ kind: "org", name: "brokenorg", profileId: 1, credentialId: cred.id, maxConcurrency: 2, minWarm: 0, enabled: true });
+    c.store.createTarget({ kind: "repo", name: "o/badtoken", profileId: 1, credentialId: bad.id, maxConcurrency: 2, minWarm: 0, enabled: true });
+    c.fetch.on("GET", /\/orgs\/brokenorg\/repos/, () => jsonRes({ message: "down" }, 500));
+    const orig = c.tokens.get.bind(c.tokens);
+    c.tokens.get = async (id) => (id === bad.id ? Promise.reject(new Error("revoked")) : orig(id));
+    const list = await c.j("GET", "/api/runs");
+    expect(list.body.map((r: { id: number; repo: string }) => [r.id, r.repo])).toEqual([[2, "acme/app"], [1, "o/r"]]);
+    c.tokens.get = orig;
+    c.fetch.on("GET", /\/repos\/acme\/app\/actions\/runs\/2$/, () => jsonRes(run(2, "2026-01-02T00:00:00Z")));
+    c.fetch.on("GET", /\/repos\/acme\/app\/actions\/runs\/2\/jobs/, () => jsonRes({ jobs: [{ id: 9, name: "build", status: "completed", conclusion: "success", runner_name: "ghaar-1" }] }));
+    const detail = await c.j("GET", "/api/runs/acme/app/2");
+    expect(detail.body.run.id).toBe(2);
+    expect(detail.body.jobs[0]).toMatchObject({ id: 9, ghaar: true });
+    c.fetch.on("GET", /\/repos\/o\/r\/actions\/jobs\/9\/logs$/, () => new Response("2026-01-01T00:00:00.0Z ##[group]Run x\n2026-01-01T00:00:00.0Z y\n"));
+    expect((await c.j("GET", "/api/runs/o/r/jobs/9/log")).body).toEqual([{ title: "Run x", lines: ["y"] }]);
+    expect((await c.j("GET", "/api/runs/other/repo/1")).status).toBe(404);
+    c.fetch.on("GET", /\/repos\/o\/r\/actions\/runs\/5$/, () => jsonRes({ message: "nope" }, 500));
+    expect((await c.j("GET", "/api/runs/o/r/5")).status).toBe(502);
+  });
+});
+
 describe("target concurrency (#73)", () => {
   test("target maxConcurrency may exceed GLOBAL_MAX_RUNNERS when nodes add capacity", async () => {
     const c = setup();
