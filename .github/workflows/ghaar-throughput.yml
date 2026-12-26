@@ -8,6 +8,9 @@ on:
         description: 'number of parallel jobs'
         default: '10'
 
+permissions:
+  contents: read
+
 jobs:
   plan:
     runs-on: self-hosted-autoscale

@@ -27,6 +27,8 @@ export function scanWorkflow(file: string, text: string, opts: { publicRepo: boo
   const out: Finding[] = [];
   const add = (f: Omit<Finding, "file">) => out.push({ file, ...f });
   const privileged = /^\s*(pull_request_target|workflow_run)\s*:|^on:\s*\[?[^#]*\b(pull_request_target|workflow_run)\b|^\s*-\s*(pull_request_target|workflow_run)\s*$/m.test(text);
+  // Only pull-request triggers let outsiders run code; push/dispatch/schedule/tags need write access already.
+  const prTriggered = /^\s*(pull_request|pull_request_target)\s*:|^on:\s*\[?[^#]*\bpull_request(_target)?\b|^\s*-\s*(pull_request|pull_request_target)\s*$/m.test(text);
   let topPermissions = false;
   // `run: |` block: -1 = not in one, 0 = expecting its first line, n = the body's indentation
   let body = -1;
@@ -47,7 +49,7 @@ export function scanWorkflow(file: string, text: string, opts: { publicRepo: boo
       if (/^[|>][-+]?\s*$/.test(run[2]!)) body = 0;
       else if (UNTRUSTED.test(run[2]!)) add(injection(line, UNTRUSTED.exec(run[2]!)![1]!));
     }
-    if (opts.publicRepo && /^\s*runs-on\s*:.*\bself-hosted/.test(s)) {
+    if (opts.publicRepo && prTriggered && /^\s*runs-on\s*:.*\bself-hosted/.test(s)) {
       add({ rule: "self-hosted-public", severity: "high", line, message: "a public repo runs this job on self-hosted runners: anyone who opens a PR can run code on your machines", fix: "use GitHub-hosted runners for public repos, or GHAAR's fork-PR guard (block / isolated profile) and require approval for outside contributors" });
     }
     if (privileged && /^\s*ref\s*:/.test(s) && HEAD_REF.test(s)) {

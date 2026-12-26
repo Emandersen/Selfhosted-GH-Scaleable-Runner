@@ -22,6 +22,26 @@ jobs:
           BRANCH: \${{ github.head_ref }}
 `;
 
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+describe("GHAAR's own workflows (#74)", () => {
+  test("GHAAR's own workflows have no findings", () => {
+    const dir = join(import.meta.dir, "..", ".github", "workflows");
+    for (const f of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) expect({ f, findings: scanWorkflow(f, readFileSync(join(dir, f), "utf8"), { publicRepo: true }) }).toEqual({ f, findings: [] });
+  });
+
+  test("self-hosted in a public repo is only a risk when pull requests can trigger the workflow", () => {
+    const job = "jobs:\n  a:\n    runs-on: [self-hosted]\n";
+    const rule = (on: string) => scanWorkflow("w.yml", `permissions: {}\n${on}\n${job}`, { publicRepo: true }).filter((x) => x.rule === "self-hosted-public").length;
+    expect(rule("on:\n  workflow_dispatch:")).toBe(0);
+    expect(rule("on:\n  push:\n    branches: [main]")).toBe(0);
+    expect(rule("on:\n  pull_request:")).toBe(1);
+    expect(rule("on: [push, pull_request_target]")).toBe(1);
+    expect(rule("on:\n  - pull_request")).toBe(1);
+  });
+});
+
 describe("workflow risk scan (#63)", () => {
   test("pull_request_target with head checkout flagged", () => {
     const wf = `permissions: { contents: read }
@@ -46,7 +66,7 @@ jobs:
   });
 
   test("self-hosted label in public repo flagged", () => {
-    const wf = `permissions: {}\non: push\njobs:\n  a:\n    runs-on: [self-hosted-autoscale, gpu]\n  b:\n    runs-on: self-hosted\n  c:\n    runs-on: ubuntu-latest\n`;
+    const wf = `permissions: {}\non: pull_request\njobs:\n  a:\n    runs-on: [self-hosted-autoscale, gpu]\n  b:\n    runs-on: self-hosted\n  c:\n    runs-on: ubuntu-latest\n`;
     expect(rules(scanWorkflow("x.yml", wf, pub))).toEqual(["self-hosted-public@5", "self-hosted-public@7"]);
     expect(rules(scanWorkflow("x.yml", wf, priv))).toEqual([]); // private repo: expected use
   });
@@ -112,7 +132,7 @@ describe("scanner (#63)", () => {
   const target = { id: 1, kind: "repo", name: "o/r", credentialId: 1, enabled: true };
 
   test("reads every workflow, scans with the repo's visibility, alerts only on new findings", async () => {
-    const c = setup({ "ci.yml": "permissions: {}\non: push\njobs:\n  a:\n    runs-on: self-hosted\n", "README.txt": "x", "deploy.yaml": "on: push\njobs: {}\n" });
+    const c = setup({ "ci.yml": "permissions: {}\non: pull_request\njobs:\n  a:\n    runs-on: self-hosted\n", "README.txt": "x", "deploy.yaml": "on: push\njobs: {}\n" });
     const r = await c.s.scan(target);
     expect(r.error).toBeNull();
     expect(r.repos).toBe(1);
