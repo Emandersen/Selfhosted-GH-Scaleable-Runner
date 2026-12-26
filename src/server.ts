@@ -35,6 +35,7 @@ import type { LagMonitor } from "./lag.ts";
 import { parseLog, toJobView, toRunRow, type RunRow } from "./runs.ts";
 import { recommend } from "./rightsize.ts";
 import type { Notifier } from "./notify.ts";
+import { mcpHandle } from "./mcp.ts";
 
 export interface ServerDeps {
   cfg: Config;
@@ -826,6 +827,7 @@ export function createHandler(d: ServerDeps) {
         throw new HttpError(502, (e as Error).message);
       }
     }
+    if (path === "/api/mcp" && method === "POST") return mcp(req, server);
     if (path === "/api/alerts/log" && method === "GET") {
       return json({ log: d.notifier?.log ?? [], mutes: Object.fromEntries([...(d.notifier?.mutes ?? [])].filter(([, until]) => until > Date.now())) });
     }
@@ -1100,7 +1102,31 @@ export function createHandler(d: ServerDeps) {
     throw new HttpError(404, "not found");
   }
 
-  return async function handle(req: Request, server: ServerLike): Promise<Response> {
+  /** MCP (#85): each tool call is a request through this same handler, with the caller's credentials. */
+  async function mcp(req: Request, server: ServerLike): Promise<Response> {
+    let msg: Record<string, unknown>;
+    try {
+      msg = (await req.json()) as Record<string, unknown>;
+    } catch {
+      return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
+    }
+    const auth = { ...(req.headers.get("cookie") ? { cookie: req.headers.get("cookie")! } : {}), ...(req.headers.get("authorization") ? { authorization: req.headers.get("authorization")! } : {}) };
+    const call = async (method: string, path: string, payload?: unknown) => {
+      const r = await handle(new Request(new URL(path, req.url), { method, headers: { ...auth, "x-ghaar-via": "mcp", ...(payload === undefined ? {} : { "content-type": "application/json" }) }, ...(payload === undefined ? {} : { body: JSON.stringify(payload) }) }), server);
+      const text = await r.text();
+      let parsed: unknown = text;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        // a non-JSON reply (e.g. YAML) is passed on as text
+      }
+      return { status: r.status, body: parsed };
+    };
+    const res = await mcpHandle(msg, call, pkg.version);
+    return res ? json(res) : new Response(null, { status: 202 });
+  }
+
+  const handle = async function handle(req: Request, server: ServerLike): Promise<Response> {
     const url = new URL(req.url);
     if (url.pathname === "/" || url.pathname === "/index.html") {
       return new Response(d.indexHtml, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } });
@@ -1184,8 +1210,10 @@ export function createHandler(d: ServerDeps) {
     }
     if (audited) {
       const ip = req.headers.get("x-forwarded-for")?.split(",")[0]!.trim() ?? server.requestIP?.(req)?.address ?? "";
-      store.addAudit({ actor: who?.actor ?? "admin", action: isAuth ? url.pathname.slice("/api/auth/".length) : `${req.method} ${url.pathname}`, status: res.status, ip, detail: redact(raw) });
+      const via = req.headers.get("x-ghaar-via") === "mcp" ? "mcp:" : "";
+      store.addAudit({ actor: `${via}${who?.actor ?? "admin"}`, action: isAuth ? url.pathname.slice("/api/auth/".length) : `${req.method} ${url.pathname}`, status: res.status, ip, detail: redact(raw) });
     }
     return res;
   };
+  return handle;
 }
