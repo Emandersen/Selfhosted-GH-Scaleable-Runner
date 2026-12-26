@@ -178,7 +178,8 @@ export class LocalHost implements RunnerHost {
     this.installHooks();
     for (const dir of CACHE_DIRS) mkdirSync(join(this.d.cfg.dataDir, ".cache", dir), { recursive: true });
     mkdirSync(this.d.cfg.hostTmpDir, { recursive: true });
-    const live = (await this.d.docker.runningRunners()).filter((r) => /^ghaar-[0-9a-f]+$/.test(r.name));
+    // Only runners whose directories survived can be handed a job or cleaned up properly.
+    const live = (await this.d.docker.runningRunners()).filter((r) => /^ghaar-[0-9a-f]+$/.test(r.name) && existsSync(join(this.localTmpRoot(r.name), "tmp")));
     const adopt = live.map((r) => ({ name: r.name, profileId: r.profileId, assignment: this.readAssignment(r.name) }));
     await this.hygiene(adopt.map((a) => a.name));
     await this.ensureRunnerDist();

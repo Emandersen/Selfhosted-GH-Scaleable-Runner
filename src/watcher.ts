@@ -146,7 +146,12 @@ export class Watcher {
 
   private schedule(ms: number): void {
     this.timer = setTimeout(async () => {
-      await this.tick();
+      // A throw here would be an unhandled rejection, which ends the whole process: never let one escape.
+      try {
+        await this.tick();
+      } catch (e) {
+        this.d.logs.publish("orchestrator", `[ghaar] error: poll failed: ${(e as Error).message}`);
+      }
       if (this.running) this.schedule(nextDelay(this.pollSeconds(), this.d.gh.rate, this.now()));
     }, ms);
   }
@@ -237,7 +242,16 @@ export class Watcher {
         continue;
       }
       this.dispatched.set(job.id, this.now());
-      if (!(await this.d.orch.dispatch(target, job.id, profile.id, job.createdAt, job.labels))) {
+      let ok: boolean;
+      try {
+        ok = await this.d.orch.dispatch(target, job.id, profile.id, job.createdAt, job.labels);
+      } catch (e) {
+        // e.g. GitHub refused the runner token: record it on the target, try the job again next poll
+        this.dispatched.delete(job.id);
+        await this.fail(target, e as Error);
+        continue;
+      }
+      if (!ok) {
         this.dispatched.delete(job.id);
         full.add(target.id);
         if (jobPriority(target, job)) backlog.add(job.id);

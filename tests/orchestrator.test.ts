@@ -1,7 +1,7 @@
 import { DiskGuard } from "../src/disk.ts";
 import { describe, expect, test } from "bun:test";
 import { Metrics } from "../src/metrics.ts";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "../src/config.ts";
 import type { Store } from "../src/db.ts";
@@ -882,15 +882,15 @@ describe("Orchestrator", () => {
     const c = setup();
     c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });
     const tmp = (n: string) => join(c.cfg.hostTmpDir, n);
-    mkdirSync(tmp("ghaar-aa11"), { recursive: true });
+    for (const n of ["ghaar-aa11", "ghaar-bb22", "ghaar-cc33"]) mkdirSync(join(tmp(n), "tmp"), { recursive: true });
     writeFileSync(join(tmp("ghaar-aa11"), "assignment.json"), JSON.stringify({ targetId: c.target.id, jobId: 77, assignedAt: c.clock.now - 60_000 }));
     mkdirSync(join(c.cfg.dataDir, "runners", "ghaar-aa11"), { recursive: true });
     mkdirSync(tmp("ghaar-stale"), { recursive: true });
     c.exec.on((x) => {
       const s = x.join(" ");
-      if (s.includes("status=running")) return { stdout: "ghaar-aa11\t1\tactive\nghaar-bb22\t1\tstandby\nghaar-cc33\t99\tstandby\nghaar-prewarm-1\t1\t\n" };
+      if (s.includes("status=running")) return { stdout: "ghaar-aa11\t1\tactive\nghaar-bb22\t1\tstandby\nghaar-cc33\t99\tstandby\nghaar-dd44\t1\tstandby\nghaar-prewarm-1\t1\t\n" };
       if (s.includes("label=ghaar.parent=ghaar-aa11")) return { stdout: "aa11-postgres" };
-      if (x[1] === "ps" && s.includes("name=^ghaar-")) return { stdout: "ghaar-aa11\nghaar-bb22\nghaar-cc33\nghaar-stale\nghaar-prewarm-1" };
+      if (x[1] === "ps" && s.includes("name=^ghaar-")) return { stdout: "ghaar-aa11\nghaar-bb22\nghaar-cc33\nghaar-dd44\nghaar-stale\nghaar-prewarm-1" };
       if (x[1] === "ps" && x.includes("label=ghaar.parent")) return { stdout: "aa11-postgres\nold-sibling" };
       return undefined;
     });
@@ -904,7 +904,8 @@ describe("Orchestrator", () => {
     expect(c.orch.runners.has("ghaar-cc33")).toBe(false); // its profile is gone
     const removed = c.exec.find((x) => x[1] === "rm").flat();
     for (const kept of ["ghaar-aa11", "ghaar-bb22", "aa11-postgres"]) expect(removed).not.toContain(kept);
-    for (const gone of ["ghaar-stale", "ghaar-prewarm-1", "old-sibling", "ghaar-cc33"]) expect(removed).toContain(gone);
+    for (const gone of ["ghaar-stale", "ghaar-prewarm-1", "old-sibling", "ghaar-cc33", "ghaar-dd44"]) expect(removed).toContain(gone); // dd44: its dirs are gone
+    expect(c.orch.runners.has("ghaar-dd44")).toBe(false);
     expect(existsSync(tmp("ghaar-aa11"))).toBe(true); // its workspace is kept
     expect(existsSync(tmp("ghaar-stale"))).toBe(false);
     expect(c.logs.recent("ghaar-aa11").at(-1)!.line).toBe("[ghaar] adopted after an orchestrator restart (job for o/r)");
@@ -914,6 +915,16 @@ describe("Orchestrator", () => {
     c.exec.exit("ghaar-aa11", 0);
     await aa.exited;
     expect(c.store.listJobs()[0]).toMatchObject({ jobName: "build", status: "succeeded", startedAt: c.clock.now - 60_000 });
+  });
+
+  test("a standby that can't receive its config is dropped, not retried forever", async () => {
+    const c = setup();
+    await c.orch.init();
+    const sb = [...c.orch.runners.values()][0]!;
+    rmSync(join(c.cfg.hostTmpDir, sb.name), { recursive: true, force: true }); // its tmp dir vanished
+    await expect(c.orch.dispatch(c.target, 9)).rejects.toThrow("ENOENT");
+    expect(sb.cancelled).toBe(true);
+    expect(c.exec.calls).toContainEqual(["docker", "rm", "-f", sb.name]);
   });
 
   test("runners record their assignment next to them (fresh and claimed standby) for adoption (#83)", async () => {
