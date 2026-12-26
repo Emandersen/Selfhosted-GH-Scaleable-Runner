@@ -704,6 +704,11 @@ export class Store {
     return toJob(r);
   }
 
+  /** Distinct (target, job, profile) combinations in the job history (#54). */
+  jobGroups(): { target: string; job: string; profile: string }[] {
+    return this.db.query("SELECT DISTINCT target, job_name AS job, profile FROM jobs").all() as { target: string; job: string; profile: string }[];
+  }
+
   /** The same job's recent runs, newest first, for resource estimation (#92). */
   jobHistory(target: string, jobName: string, limit = 10): JobRecord[] {
     return (this.db.query("SELECT * FROM jobs WHERE target = ? AND job_name = ? ORDER BY id DESC LIMIT ?").all(target, jobName, limit) as Row[]).map(toJob);

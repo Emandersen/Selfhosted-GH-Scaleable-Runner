@@ -41,6 +41,7 @@ import {
   renderProfiles,
   limitsText,
   renderSettings,
+  renderRecommendations,
   phasesLine,
   phaseSummary,
   resourcesLine,
@@ -808,6 +809,17 @@ describe("App", () => {
     expect(phaseSummary([], NOW)).toBe("");
     expect(phaseSummary([{ finishedAt: NOW, phases: { queue: null, container: null, boot: null, assign: null } }], NOW)).toContain("(1 jobs): ");
     expect(renderJobs([], { jobName: "b", target: "o/r", log: "", phases: { queue: 1, container: 2, boot: 3, assign: 4 } })).toContain("data-phases");
+  });
+
+  test("history shows right-sizing recommendations (#54)", async () => {
+    expect(renderRecommendations([])).toBe("");
+    const html = renderRecommendations([{ target: "o/r", job: "build", kind: "undersized", runs: 6, message: "ran out of memory" }, { target: "o/r", job: "x", kind: "oversized", runs: 5, message: "m" }]);
+    expect(html).toContain('<span class="err">undersized</span>');
+    expect(html).toContain("right-sizing");
+    H.authed().on("GET /api/recommendations", [{ target: "o/r", job: "build", kind: "set-limits", runs: 5, message: "cap it" }]);
+    await H.app.boot();
+    await H.click('[data-tab="jobs"]');
+    expect(H.q("main")!.textContent).toContain("cap it");
   });
 
   test("job detail shows requested vs peak resources (#92)", () => {

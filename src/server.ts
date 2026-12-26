@@ -33,6 +33,7 @@ import type { Watcher } from "./watcher.ts";
 import type { Prewarmer } from "./prewarm.ts";
 import type { LagMonitor } from "./lag.ts";
 import { parseLog, toJobView, toRunRow, type RunRow } from "./runs.ts";
+import { recommend } from "./rightsize.ts";
 
 export interface ServerDeps {
   cfg: Config;
@@ -821,6 +822,10 @@ export function createHandler(d: ServerDeps) {
       } catch (e) {
         throw new HttpError(502, (e as Error).message);
       }
+    }
+    if (path === "/api/recommendations" && method === "GET") {
+      const profiles = store.listProfiles();
+      return json(recommend(store.jobGroups().map((g) => ({ ...g, limits: profiles.find((p) => p.name === g.profile)?.limits ?? {}, runs: store.jobHistory(g.target, g.job, 30) }))));
     }
     if (path === "/api/jobs" && method === "GET") return json(store.listJobs(intField(url.searchParams.get("limit"), "limit", 1, 100)));
     m = /^\/api\/jobs\/(\d+)$/.exec(path);

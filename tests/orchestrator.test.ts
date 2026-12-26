@@ -955,6 +955,16 @@ describe("Orchestrator", () => {
     sample = `${r1.name}\t90%\t2.5GiB / 8GiB`;
     await c.orch.sampleUsage();
     expect(r1.peak).toEqual({ cpu: 1.8, memMb: 2560 });
+    // a sibling (e.g. a postgres service) is added to the runner's usage (#54)
+    c.exec.handlers.unshift((x) => (x[1] === "ps" && x.includes(`label=ghaar.parent=${r1.name}`) ? { stdout: "pg-sib" } : undefined));
+    sample = `${r1.name}\t50%\t1GiB / 8GiB\npg-sib\t200%\t2GiB / 8GiB`;
+    await c.orch.sampleUsage();
+    expect(r1.peak).toEqual({ cpu: 2.5, memMb: 3072 });
+    c.exec.handlers.shift();
+    r1.peak = { cpu: 1.8, memMb: 2560 };
+    sample = "";
+    await c.orch.sampleUsage(); // nothing sampled for it: peak unchanged
+    expect(r1.peak).toEqual({ cpu: 1.8, memMb: 2560 });
     c.orch.onLog(r1, "Running job: build");
     r1.result = "Succeeded";
     c.exec.exit(r1.name, 0);
