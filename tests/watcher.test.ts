@@ -531,6 +531,40 @@ describe("Watcher", () => {
     c.w.stop();
   });
 
+  test("a dispatch that throws is recorded on the target and retried next poll; a failing poll never escapes the loop", async () => {
+    const c = setup();
+    c.setJobs([job(1)]);
+    let calls = 0;
+    (c.orch as any).dispatch = async () => {
+      if (++calls === 1) throw new Error("GitHub 409 for /repos/o/r/actions/runners/generate-jitconfig");
+      return true;
+    };
+    await c.w.tick();
+    expect(c.w.status().targetErrors[c.target.id]).toContain("409");
+    await c.w.tick();
+    expect(calls).toBe(2); // offered again, now dispatched
+    // the scheduled loop survives a tick that rejects
+    let ticks = 0;
+    c.w.tick = async () => {
+      ticks++;
+      throw new Error("boom");
+    };
+    c.store.setRaw("pollInterval", "0.001");
+    c.w.start();
+    await until(() => ticks >= 2);
+    c.w.stop();
+    expect(c.logs.recent().some((l) => l.line === "[ghaar] error: poll failed: boom")).toBe(true);
+  });
+
+  test("webhook path: a failing fork lookup is recorded on the target, not thrown", async () => {
+    const c = setup();
+    c.gh.runIsFork = async () => {
+      throw new Error("GitHub 502 for /repos/o/r/actions/runs/1");
+    };
+    await c.w.jobQueued(job(7));
+    expect(c.w.status().targetErrors[c.target.id]).toContain("502");
+  });
+
   test("default clock", async () => {
     const c = setup();
     const w = new Watcher({ store: c.store, gh: c.gh, orch: c.orch, logs: c.logs, alert: async () => {}, tokens: patTokens(c.store) });

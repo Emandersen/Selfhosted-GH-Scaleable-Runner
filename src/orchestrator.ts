@@ -728,7 +728,14 @@ export class Orchestrator {
       throw e;
     }
     if (standby) {
-      await place.host.writeJit(name, jit);
+      try {
+        await place.host.writeJit(name, jit);
+      } catch (e) {
+        // The standby can't receive its config (e.g. its tmp dir is gone): drop it rather than retry it forever.
+        standby.cancelled = true;
+        await this.rmRunners([standby]);
+        throw e;
+      }
       place.host.writeAssignment?.(name, { targetId: target.id, jobId: jobId ?? null, assignedAt: standby.assignedAt! });
       this.d.logs.publish(name, `[ghaar] standby assigned to ${target.name}`);
     } else {
