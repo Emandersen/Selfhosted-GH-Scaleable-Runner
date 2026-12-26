@@ -7,7 +7,8 @@ import { Agent, checkJoinUrl, pinnedConnect, wsConnect, type Connect } from "./a
 import { LocalHost } from "./host.ts";
 import { NodeRegistry, type NodeSocket } from "./nodes.ts";
 import { join } from "node:path";
-import { sendAlert } from "./alerts.ts";
+import { sendRouted } from "./alerts.ts";
+import { Notifier } from "./notify.ts";
 import { loadConfig } from "./config.ts";
 import { deriveKey, loadOrCreateSecret } from "./crypto.ts";
 import { Store } from "./db.ts";
@@ -94,6 +95,8 @@ export async function startApp(opts: AppOptions) {
     localCacheUrl: opts.env.LOCAL_CACHE_URL ?? "",
     localCacheMaxGb: Number(opts.env.LOCAL_CACHE_MAX_GB || 10),
     githubRoleMap: opts.env.GITHUB_ROLE_MAP ?? "",
+    alertRoutes: opts.env.ALERT_ROUTES ?? "",
+    alertQuietHours: opts.env.ALERT_QUIET_HOURS ?? "",
     maintenanceLeadMinutes: Number(opts.env.MAINTENANCE_LEAD_MINUTES || 30),
     minStandbyRunners: cfg.minStandbyRunners,
     maxJobMinutes: cfg.maxJobMinutes,
@@ -108,7 +111,8 @@ export async function startApp(opts: AppOptions) {
   const gh = new GitHub(fetchFn);
   const app = new GitHubApp(store, gh, fetchFn);
   const tokens = new Tokens(store, app);
-  const alert = (a: { title: string; message: string }) => sendAlert(store.getSettings(), fetchFn, a);
+  const notifier = new Notifier({ settings: store.getSettings.bind(store), send: sendRouted.bind(null, store, fetchFn) });
+  const alert = notifier.notify.bind(notifier);
   const orchDeps: OrchestratorDeps = { cfg, store, docker, gh, logs, exec, fetch: fetchFn, alert, tokens, metrics };
   const orch = new Orchestrator(orchDeps);
   await orch.local.detectGpus();
@@ -155,6 +159,7 @@ export async function startApp(opts: AppOptions) {
     prewarm,
     lag,
     storage,
+    notifier,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });

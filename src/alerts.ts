@@ -56,11 +56,16 @@ export function plainText(a: Alert): string {
   return [a.message, ...(a.fields ?? []).map((f) => `${f.name}: ${f.value}`), ...(a.links ?? []).map((l) => `${l.label}: ${l.url}`)].join("\n");
 }
 
+/** sendAlert with the current settings, to the given channels (routing, #88); bindable for main.ts. */
+export function sendRouted(store: { getSettings(): Pick<Settings, "discordWebhook" | "ntfyUrl" | "slackWebhook"> }, fetchFn: FetchFn, alert: Alert, channels?: Channel[]): Promise<string[]> {
+  return sendAlert(store.getSettings(), fetchFn, alert, undefined, channels);
+}
+
 /**
  * Sends to every configured channel (or only `only`, for the Settings test button). Returns errors as
  * "channel: reason"; a channel that isn't configured is skipped (or reported when asked for explicitly).
  */
-export async function sendAlert(settings: Pick<Settings, "discordWebhook" | "ntfyUrl" | "slackWebhook">, fetchFn: FetchFn, alert: Alert, only?: Channel): Promise<string[]> {
+export async function sendAlert(settings: Pick<Settings, "discordWebhook" | "ntfyUrl" | "slackWebhook">, fetchFn: FetchFn, alert: Alert, only?: Channel, channels: Channel[] = CHANNELS): Promise<string[]> {
   const errors: string[] = [];
   const json = (url: string, body: unknown) => fetchFn(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const targets: Record<Channel, [string, () => Promise<Response>]> = {
@@ -69,7 +74,7 @@ export async function sendAlert(settings: Pick<Settings, "discordWebhook" | "ntf
     ntfy: [settings.ntfyUrl, () => fetchFn(settings.ntfyUrl, { method: "POST", headers: { Title: alert.title, Tags: alert.severity === "info" ? "white_check_mark" : "warning", Priority: alert.severity === "error" ? "high" : "default" }, body: plainText(alert) })],
   };
   await Promise.all(
-    (only ? [only] : CHANNELS).map(async (name) => {
+    (only ? [only] : channels).map(async (name) => {
       const [url, send] = targets[name];
       if (!url) {
         if (only) errors.push(`${name}: not configured`);

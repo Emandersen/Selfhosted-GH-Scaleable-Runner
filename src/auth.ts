@@ -17,7 +17,7 @@ export function atLeast(have: Role, need: Role): boolean {
 }
 
 /** POSTs an operator may make. */
-const OPERATOR_POSTS = [/^\/api\/actions\/(drain|resume|kill-all|spawn|prepull)$/, /^\/api\/debug\/[a-f0-9]+\/release$/];
+const OPERATOR_POSTS = [/^\/api\/actions\/(drain|resume|kill-all|spawn|prepull)$/, /^\/api\/debug\/[a-f0-9]+\/release$/, /^\/api\/alerts\/mute$/];
 /** GETs that are admin-only even though they don't change anything. */
 const ADMIN_GETS = [/^\/api\/tokens$/, /^\/api\/audit$/, /^\/api\/credentials$/, /^\/api\/config\/export$/, /^\/api\/settings\/schema$/];
 

@@ -41,6 +41,7 @@ import {
   renderProfiles,
   limitsText,
   renderSettings,
+  renderAlertLog,
   renderRecommendations,
   phasesLine,
   phaseSummary,
@@ -816,6 +817,25 @@ describe("App", () => {
     expect(phaseSummary([], NOW)).toBe("");
     expect(phaseSummary([{ finishedAt: NOW, phases: { queue: null, container: null, boot: null, assign: null } }], NOW)).toContain("(1 jobs): ");
     expect(renderJobs([], { jobName: "b", target: "o/r", log: "", phases: { queue: 1, container: 2, boot: 3, assign: 4 } })).toContain("data-phases");
+  });
+
+  test("settings show the notification log with mute buttons (#88)", async () => {
+    expect(renderAlertLog(null, NOW)).toBe("");
+    const html = renderAlertLog({ mutes: { "Job failed": NOW + 1800_000 }, log: [
+      { at: NOW - 60_000, title: "Job failed: build", severity: "error", channels: ["slack"], errors: ["slack: HTTP 500"], note: "" },
+      { at: NOW, title: "Disk low", severity: "warning", channels: [], errors: [], note: "quiet hours" },
+      { at: NOW, title: "SLO", severity: "info", channels: "all", errors: [], note: "summary of 2" },
+    ] }, NOW);
+    expect(html).toContain("Job failed muted · 30m 0s left");
+    expect(html).toContain('<span class="err">slack: HTTP 500</span>');
+    expect(html).toContain('<span class="dim">quiet hours</span>');
+    expect(html).toContain("all channels <span class=\"dim\">· summary of 2</span>");
+    expect(renderAlertLog({ mutes: {}, log: [] }, NOW)).toContain("nothing sent yet");
+    H.authed().on("GET /api/alerts/log", { mutes: {}, log: [{ at: NOW, title: "Job failed: x", severity: "error", channels: "all", errors: [], note: "" }] }).on("POST /api/alerts/mute", { ok: true });
+    await H.app.boot();
+    await H.click('[data-tab="settings"]');
+    await H.click('[data-action="alert-mute"]');
+    expect(H.last("/api/alerts/mute")!.body).toEqual({ kind: "Job failed", minutes: 60 });
   });
 
   test("history shows right-sizing recommendations (#54)", async () => {

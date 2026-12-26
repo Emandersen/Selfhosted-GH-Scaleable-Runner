@@ -12,6 +12,8 @@ import { CacheServer } from "../src/cache-server.ts";
 import { Watcher } from "../src/watcher.ts";
 import { FakeExec, FakeFetch, jsonRes, pat, seedRunnerDist, tempDir, testConfig, testStore, until } from "./helpers.ts";
 import { GitHubApp, Tokens } from "../src/github-app.ts";
+import { Notifier } from "../src/notify.ts";
+import { requiredRole } from "../src/auth.ts";
 
 const HOOKS = new URL("../hooks", import.meta.url).pathname;
 
@@ -1465,6 +1467,28 @@ describe("Actions run viewer API (#82)", () => {
     expect((await c.j("GET", "/api/runs/other/repo/1")).status).toBe(404);
     c.fetch.on("GET", /\/repos\/o\/r\/actions\/runs\/5$/, () => jsonRes({ message: "nope" }, 500));
     expect((await c.j("GET", "/api/runs/o/r/5")).status).toBe(502);
+  });
+});
+
+describe("notifications API (#88)", () => {
+  test("delivery log and mutes; without a notifier the log is empty and mute 404s", async () => {
+    const c = setup();
+    await c.login();
+    expect((await c.j("GET", "/api/alerts/log")).body).toEqual({ log: [], mutes: {} });
+    expect((await c.j("POST", "/api/alerts/mute", { kind: "x" })).status).toBe(404);
+    const notifier = new Notifier({ settings: () => ({ alertRoutes: "", alertQuietHours: "" }), send: async () => [] });
+    await notifier.notify({ title: "Job failed: a", message: "m" });
+    const handle = createHandler({ ...(c as any), cfg: c.cfg, store: c.store, orch: c.orch, watcher: c.watcher, gh: new GitHub(c.fetch.fn, "https://api"), docker: new Docker(c.exec), logs: c.logs, exec: c.exec, fetch: c.fetch.fn, tokens: c.tokens, app: c.app, notifier, indexHtml: "", appJs: "", detected: null });
+    const call = async (m: string, p: string, b?: unknown) => {
+      const r = await handle(new Request(`http://localhost${p}`, { method: m, headers: { cookie: c.getCookie(), "content-type": "application/json" }, body: b === undefined ? undefined : JSON.stringify(b) }), c.server);
+      return { status: r.status, body: await r.json().catch(() => null) };
+    };
+    expect((await call("GET", "/api/alerts/log")).body.log[0]).toMatchObject({ title: "Job failed: a", channels: "all" });
+    expect((await call("POST", "/api/alerts/mute", {})).status).toBe(400);
+    expect((await call("POST", "/api/alerts/mute", { kind: "Job failed", minutes: 99999 })).body).toEqual({ ok: true });
+    expect(Object.keys((await call("GET", "/api/alerts/log")).body.mutes)).toEqual(["Job failed"]);
+    expect(notifier.mutes.get("Job failed")! - Date.now()).toBeLessThanOrEqual(7 * 24 * 3600_000);
+    expect(requiredRole("POST", "/api/alerts/mute")).toBe("operator");
   });
 });
 

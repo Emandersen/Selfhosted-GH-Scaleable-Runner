@@ -255,7 +255,7 @@ export class Store {
   constructor(
     path: string,
     private key: Buffer,
-    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "rateAlertPct" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "rateAlertPct" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap">> & { minStandbyRunners: number; maxJobMinutes: number },
+    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "rateAlertPct" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap" | "alertRoutes" | "alertQuietHours"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "rateAlertPct" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap" | "alertRoutes" | "alertQuietHours">> & { minStandbyRunners: number; maxJobMinutes: number },
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
@@ -326,6 +326,8 @@ export class Store {
       localCacheUrl: str("localCacheUrl", d.localCacheUrl ?? "").replace(/\/+$/, ""),
       localCacheMaxGb: num("localCacheMaxGb", d.localCacheMaxGb ?? 10),
       githubRoleMap: str("githubRoleMap", d.githubRoleMap ?? ""),
+      alertRoutes: str("alertRoutes", d.alertRoutes ?? ""),
+      alertQuietHours: str("alertQuietHours", d.alertQuietHours ?? ""),
       publicBadge: (this.getRaw("publicBadge") ?? String(d.publicBadge ?? false)) === "true",
       sizedLabels: (this.getRaw("sizedLabels") ?? String(d.sizedLabels ?? false)) === "true",
     };

@@ -562,6 +562,21 @@ export function renderRecommendations(recs: Json[]): string {
   return `<h2>right-sizing <span class="dim">· p95 of the last runs (min. 5)</span></h2>${table(["job", "", ">runs", "recommendation"], rows, "")}`;
 }
 
+/** Notification delivery log with per-kind mute buttons (#88). */
+export function renderAlertLog(a: Json | null, now: number): string {
+  if (!a) return "";
+  const muted = Object.entries(a.mutes as Record<string, number>).map(([k, until]) => `<span class="tag">${h(k)} muted · ${formatDuration(Math.round((until - now) / 1000))} left</span>`).join(" ");
+  const rows = (a.log as Json[])
+    .map((d) => {
+      const kind = d.title.split(":")[0].trim();
+      const where = d.note && d.channels.length === 0 ? `<span class="dim">${h(d.note)}</span>` : `${d.channels === "all" ? "all channels" : h(d.channels.join(", "))}${d.note ? ` <span class="dim">· ${h(d.note)}</span>` : ""}`;
+      return `<tr><td class="dim">${ago(d.at, now)}</td><td class="hi">${h(d.title)}</td><td>${h(d.severity)}</td><td>${where}${d.errors.length ? ` <span class="err">${h(d.errors.join("; "))}</span>` : ""}</td>
+        <td class="r"><button data-action="alert-mute" data-kind="${h(kind)}" data-minutes="60" class="btn" title="mute this kind of alert for an hour (errors still get through)">mute 1h</button></td></tr>`;
+    })
+    .join("");
+  return `<h2>notifications <span class="dim">· routing: ALERT_ROUTES, quiet hours: ALERT_QUIET_HOURS</span></h2>${muted ? `<p class="row">${muted}</p>` : ""}${table(["when", "alert", "severity", "delivered to", ""], rows, "nothing sent yet")}`;
+}
+
 /** Requested vs measured peak for a job (#92). */
 export function resourcesLine(r: Json | null | undefined): string {
   if (!r) return "";
@@ -1027,7 +1042,7 @@ export class App {
       if (tab === "jobs") [this.data.jobs, this.data.usage, this.data.flaky, this.data.slow, this.data.egress] = await Promise.all([this.api("GET", "/api/jobs?limit=200"), this.api("GET", "/api/usage?days=30"), this.api("GET", "/api/flaky"), this.api("GET", "/api/slow-steps"), this.api("GET", "/api/egress").catch(() => null)]);
       if (tab === "jobs") this.data.recommendations = await this.api("GET", "/api/recommendations").catch(() => []);
       if (tab === "cache") this.data.cache = await this.api("GET", "/api/cache");
-      if (tab === "settings") [this.data.settings, this.data.tokens] = await Promise.all([this.api("GET", "/api/settings/schema"), this.api("GET", "/api/tokens")]);
+      if (tab === "settings") [this.data.settings, this.data.tokens, this.data.alerts] = await Promise.all([this.api("GET", "/api/settings/schema"), this.api("GET", "/api/tokens"), this.api("GET", "/api/alerts/log").catch(() => null)]);
     } catch (e) {
       this.flash = (e as Error).message;
     }
@@ -1058,7 +1073,7 @@ export class App {
       runs: () => (this.runLog ? renderRunLog(this.runLog) : this.runDetail ? renderRun(this.runDetail) : renderRuns(this.data.runs ?? [], now)),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderRecommendations(this.data.recommendations ?? []) + renderEgress(this.data.egress ?? null, now) + renderFlaky(this.data.flaky ?? null) + renderSlowSteps(this.data.slow ?? null) + renderUsage(this.data.usage ?? null),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
-      settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderConfigIO(this.data.configResult ?? null, this.configText) + renderTokens(this.data.tokens ?? [], this.newToken) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
+      settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderAlertLog(this.data.alerts ?? null, now) + renderConfigIO(this.data.configResult ?? null, this.configText) + renderTokens(this.data.tokens ?? [], this.newToken) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
     };
     const active = document.activeElement as HTMLInputElement | null;
     // Avoid clobbering a form the operator is typing into during status polls.
@@ -1116,6 +1131,8 @@ export class App {
         return this.run(() => this.api("POST", `/api/debug/${el.dataset.session}/release`, {}), "Debug container released.");
       case "drain":
         return this.run(() => this.api("POST", "/api/actions/drain", {}), "Draining: no new jobs; standby runners removed.");
+      case "alert-mute":
+        return this.run(() => this.api("POST", "/api/alerts/mute", { kind: el.dataset.kind, minutes: Number(el.dataset.minutes) }), `Muted "${el.dataset.kind}" alerts for ${el.dataset.minutes} minutes (errors still get through).`);
       case "flash-dismiss":
         this.flash = "";
         return this.render();
