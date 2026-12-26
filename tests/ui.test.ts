@@ -41,6 +41,9 @@ import {
   renderProfiles,
   limitsText,
   renderSettings,
+  renderRuns,
+  renderRun,
+  renderRunLog,
   settingGroup,
   renderShell,
   renderTargets,
@@ -743,6 +746,42 @@ describe("App", () => {
     H.app.render();
     await H.click('[data-action="flash-dismiss"]');
     expect(H.q("[data-flash]")).toBeNull();
+  });
+
+  test("runs tab (#82): list → run with step timeline → log with folded groups and search → back", async () => {
+    const run = { id: 3, repo: "o/r", workflow: "CI", title: "fix", branch: "main", event: "push", status: "completed", conclusion: "success", actor: "me", createdAt: NOW - 60_000, updatedAt: NOW, url: "https://gh/run/3" };
+    expect(renderRuns([run, { ...run, id: 4, status: "in_progress", conclusion: null }, { ...run, id: 5, status: "queued", conclusion: null }, { ...run, id: 6, conclusion: "failure" }, { ...run, id: 7, conclusion: "weird" }], NOW)).toContain('data-action="run-open" data-repo="o/r" data-id="3"');
+    expect(renderRuns([], NOW)).toContain("no runs yet");
+    const detail = { run, jobs: [{ id: 9, name: "Pest", status: "completed", conclusion: "success", runner: "ghaar-1", ghaar: true, waitSec: 40, durationSec: 300, steps: [{ number: 1, name: "setup-php", status: "completed", conclusion: "success", durationSec: 21 }, { number: 2, name: "x", status: "completed", conclusion: "skipped", durationSec: null }], url: "" }, { id: 10, name: "queued", status: "queued", conclusion: null, runner: null, ghaar: false, waitSec: null, durationSec: null, steps: [], url: "" }] };
+    const html = renderRun(detail);
+    expect(html).toContain('<span class="tag">ghaar</span>');
+    expect(html).toContain("waited 40s · ran 5m 0s");
+    expect(html).toContain("no runner yet");
+    expect(renderRun({ run, jobs: [] })).toContain("no jobs");
+    expect(renderRunLog({ job: "Pest", sections: [] })).toContain("empty log");
+    H.authed()
+      .on("GET /api/runs?limit=30", [run])
+      .on("GET /api/runs/o/r/3", detail)
+      .on("GET /api/runs/o/r/jobs/9/log", [{ title: "", lines: ["start"] }, { title: "Run setup-php", lines: ["PHP 8.4 installed", "other"] }]);
+    await H.app.boot();
+    await H.click('[data-tab="runs"]');
+    expect(H.q("main")!.textContent).toContain("workflow runs");
+    await H.click('[data-action="run-open"]');
+    expect(H.q("[data-job]")).not.toBeNull();
+    await H.click('[data-action="run-log"][data-id="9"]');
+    const search = H.q("[data-log-search]") as HTMLInputElement;
+    search.value = "php 8.4";
+    search.dispatchEvent(new (win as any).Event("input", { bubbles: true }));
+    const visible = Array.from(H.root.querySelectorAll<HTMLElement>("[data-log-line]")).filter((l) => !l.hidden).map((l) => l.textContent);
+    expect(visible).toEqual(["PHP 8.4 installed"]);
+    expect((H.q("details[data-log-section]") as HTMLDetailsElement).open).toBe(true);
+    search.value = "";
+    search.dispatchEvent(new (win as any).Event("input", { bubbles: true }));
+    expect((H.q("details[data-log-section]") as HTMLDetailsElement).open).toBe(false);
+    await H.click('[data-action="run-back"]'); // log → run
+    expect(H.q("[data-job]")).not.toBeNull();
+    await H.click('[data-action="run-back"]'); // run → list
+    expect(H.q('[data-action="run-open"]')).not.toBeNull();
   });
 
   test("dashboard shows storage warnings with the fix (#84)", () => {

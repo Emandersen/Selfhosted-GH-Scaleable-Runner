@@ -1,18 +1,19 @@
 import { classifyLine, escapeHtml as h, formatBytes, formatDuration, hideBanner } from "../src/shared.ts";
 
 type Json = any;
-export type Tab = "setup" | "dashboard" | "profiles" | "targets" | "nodes" | "jobs" | "cache" | "settings";
+export type Tab = "setup" | "dashboard" | "profiles" | "targets" | "nodes" | "runs" | "jobs" | "cache" | "settings";
 const TABS: [Tab, string][] = [
   ["dashboard", "dashboard"],
   ["profiles", "profiles"],
   ["targets", "repos & orgs"],
   ["nodes", "nodes"],
+  ["runs", "runs"],
   ["jobs", "history"],
   ["cache", "cache"],
   ["settings", "settings"],
 ];
 
-const KEY_TABS: Record<string, Tab> = { d: "dashboard", p: "profiles", r: "targets", n: "nodes", h: "jobs", c: "cache", s: "settings" };
+const KEY_TABS: Record<string, Tab> = { a: "runs", d: "dashboard", p: "profiles", r: "targets", n: "nodes", h: "jobs", c: "cache", s: "settings" };
 
 export interface AppDeps {
   fetch: typeof fetch;
@@ -98,6 +99,52 @@ export function renderMeta(s: Json): string {
   const loop = lag >= 1000 ? `<span class="warn" data-lag title="the orchestrator's event loop was blocked; the UI was unresponsive meanwhile">stalled ${(lag / 1000).toFixed(1)}s</span> ` : "";
   return `${loop}<span class="${polling ? "ok" : "warn"} dot">${s.draining ? "draining" : polling ? "polling" : "paused"}</span>
     <span data-rate title="${rate.remaining === null ? "rate limit not known yet" : `${rate.remaining}/${rate.limit} requests left this hour`}">api <span class="${low ? "warn" : "hi"}">${api?.lastHour ?? 0} req/h</span>${api?.requests ? ` <span class="dim" title="polls answered 304 Not Modified (free)">· ${Math.round((api.notModified / api.requests) * 100)}% free</span>` : ""}</span>`;
+}
+
+const RUN_ICON: Record<string, string> = { success: '<span class="ok">✔</span>', failure: '<span class="err">✖</span>', cancelled: '<span class="dim">⊘</span>', skipped: '<span class="dim">↷</span>' };
+const runIcon = (status: string, conclusion: string | null) => (status === "completed" ? (RUN_ICON[conclusion ?? ""] ?? '<span class="warn">!</span>') : status === "in_progress" ? '<span class="warn">●</span>' : '<span class="dim">○</span>');
+const dur = (s: number | null) => (s === null ? DASH : formatDuration(s));
+
+/** Runs tab (#82): recent workflow runs of the targets' repos. */
+export function renderRuns(rows: Json[], now: number): string {
+  const body = rows
+    .map((r) => `<tr class="click" data-action="run-open" data-repo="${h(r.repo)}" data-id="${r.id}"><td>${runIcon(r.status, r.conclusion)}</td><td class="hi">${h(r.workflow)}<div class="dim">${h(r.title)}</div></td><td>${h(r.repo)}</td><td>${h(r.branch)}</td><td class="dim">${h(r.event)} · ${h(r.actor)}</td><td class="r dim">${ago(r.createdAt, now)}</td></tr>`)
+    .join("");
+  return `<h2>workflow runs <span class="dim">· targets' repos, newest first</span></h2>${table(["", "workflow", "repo", "branch", "trigger", ">started"], body, "no runs yet (or no target can read them)")}`;
+}
+
+/** One run: its jobs with queue wait, runner and a step timeline. */
+export function renderRun(d: Json): string {
+  const run = d.run;
+  const jobs = (d.jobs as Json[])
+    .map((j) => {
+      const longest = Math.max(1, ...(j.steps as Json[]).map((s) => s.durationSec ?? 0));
+      const steps = (j.steps as Json[])
+        .map((s) => `<div class="step" title="${h(s.name)} · ${dur(s.durationSec)}">${runIcon(s.status, s.conclusion)} <span class="step-name">${h(s.name)}</span><span class="bar" style="width:${Math.max(2, Math.round(((s.durationSec ?? 0) / longest) * 100))}%"></span><span class="dim">${dur(s.durationSec)}</span></div>`)
+        .join("");
+      return `<div class="job" data-job="${j.id}"><div class="row">${runIcon(j.status, j.conclusion)} <b>${h(j.name)}</b> ${j.ghaar ? '<span class="tag">ghaar</span>' : ""}<span class="dim">${j.runner ? h(j.runner) : "no runner yet"} · waited ${dur(j.waitSec)} · ran ${dur(j.durationSec)}</span>
+        <button data-action="run-log" data-repo="${h(run.repo)}" data-id="${j.id}" data-name="${h(j.name)}" class="btn">log</button></div>${steps}</div>`;
+    })
+    .join("");
+  return `<p class="row"><button data-action="run-back" class="btn">← runs</button> ${runIcon(run.status, run.conclusion)} <b>${h(run.workflow)}</b> <span class="dim">${h(run.repo)} · ${h(run.branch)} · ${h(run.title)}</span> <a href="${h(run.url)}" target="_blank" rel="noopener">on GitHub ↗</a></p>${jobs || '<p class="dim">no jobs</p>'}`;
+}
+
+/** A job's log: ::group:: sections folded, search filters lines. */
+export function renderRunLog(l: Json): string {
+  const sections = (l.sections as Json[])
+    .map((s) => {
+      const lines = (s.lines as string[]).map((x) => `<div data-log-line>${h(x)}</div>`).join("");
+      return s.title ? `<details data-log-section><summary>${h(s.title)}</summary><div class="logs" style="height:auto">${lines}</div></details>` : `<div class="logs" style="height:auto" data-log-section>${lines}</div>`;
+    })
+    .join("");
+  return `<p class="row"><button data-action="run-back" class="btn">← jobs</button> <b>${h(l.job)}</b> <input data-log-search type="search" placeholder="search the log" aria-label="search the log"></p>${sections || '<p class="dim">empty log</p>'}`;
+}
+
+/** Hides log lines that don't match; opens sections that contain a match. */
+export function filterLog(root: HTMLElement, query: string): void {
+  const q = query.trim().toLowerCase();
+  for (const line of Array.from(root.querySelectorAll<HTMLElement>("[data-log-line]"))) line.hidden = !!q && !line.textContent!.toLowerCase().includes(q);
+  for (const sec of Array.from(root.querySelectorAll<HTMLElement>("details[data-log-section]"))) (sec as HTMLDetailsElement).open = !!q && !!sec.querySelector("[data-log-line]:not([hidden])");
 }
 
 /** Storage warnings from the startup check (#84), with the fix. */
@@ -698,6 +745,9 @@ export class App {
   /** Open debug terminal (#20): output is appended in place so typing survives status polls. */
   term: { id: string; ws: WebSocket; out: string; pending: string[] | null } | null = null;
   jobDetail: Json | null = null;
+  /** Runs tab (#82): an open run, and an open job log within it. */
+  runDetail: Json | null = null;
+  runLog: Json | null = null;
   testResult = "";
   configText = "";
   /** A just-created API token, shown once. */
@@ -724,9 +774,10 @@ export class App {
     root.ownerDocument.addEventListener("keydown", this.onKey.bind(this));
   }
 
-  /** Settings search: hides settings (and empty sections) that don't match. */
+  /** Settings search: hides settings (and empty sections) that don't match. Log search: same for log lines. */
   onInput(e: Event): void {
     const el = e.target as HTMLInputElement;
+    if (el.matches("[data-log-search]")) return filterLog(this.root, el.value);
     if (!el.matches("[data-settings-search]")) return;
     const q = el.value.trim().toLowerCase();
     for (const row of Array.from(this.root.querySelectorAll<HTMLElement>("[data-setting]"))) row.hidden = !!q && !row.dataset.setting!.includes(q);
@@ -924,6 +975,7 @@ export class App {
           this.api("GET", "/api/status").catch(() => this.status), // credential quotas (#68)
         ]);
       }
+      if (tab === "runs" && !this.runDetail) this.data.runs = await this.api("GET", "/api/runs?limit=30");
       if (tab === "jobs") [this.data.jobs, this.data.usage, this.data.flaky, this.data.slow, this.data.egress] = await Promise.all([this.api("GET", "/api/jobs?limit=200"), this.api("GET", "/api/usage?days=30"), this.api("GET", "/api/flaky"), this.api("GET", "/api/slow-steps"), this.api("GET", "/api/egress").catch(() => null)]);
       if (tab === "cache") this.data.cache = await this.api("GET", "/api/cache");
       if (tab === "settings") [this.data.settings, this.data.tokens] = await Promise.all([this.api("GET", "/api/settings/schema"), this.api("GET", "/api/tokens")]);
@@ -954,6 +1006,7 @@ export class App {
       profiles: () => renderProfiles(this.data.profiles ?? [], this.editingProfile, this.status?.prewarm ?? {}),
       nodes: () => (this.data.nodes ? renderNodes(this.data.nodes, this.editingNode, this.joinInfo, now) : ""),
       targets: () => renderTargets(this.data.targets ?? [], this.data.profiles ?? [], this.data.creds ?? [], this.editingTarget, this.testResult, this.data.app, this.data.picker ?? null, this.verify, this.status?.watcher?.rateLimits ?? []) + renderScanFor(this.data.targets ?? [], this.scanOpen),
+      runs: () => (this.runLog ? renderRunLog(this.runLog) : this.runDetail ? renderRun(this.runDetail) : renderRuns(this.data.runs ?? [], now)),
       jobs: () => renderJobs(this.data.jobs ?? [], this.jobDetail) + renderEgress(this.data.egress ?? null, now) + renderFlaky(this.data.flaky ?? null) + renderSlowSteps(this.data.slow ?? null) + renderUsage(this.data.usage ?? null),
       cache: () => (this.data.cache ? renderCache(this.data.cache, now) : ""),
       settings: () => (this.data.settings ? renderSettings(this.data.settings) + renderConfigIO(this.data.configResult ?? null, this.configText) + renderTokens(this.data.tokens ?? [], this.newToken) + renderDoctor(this.data.doctor ?? null) + renderAudit(this.data.audit ?? null) : ""),
@@ -1098,6 +1151,16 @@ export class App {
         this.editingTarget = { ...(this.editingTarget ?? {}), ...f, profileId: Number(f.profileId), credentialId: Number(f.credentialId) || null };
         return this.render();
       }
+      case "run-open":
+        this.runDetail = await this.api("GET", `/api/runs/${el.dataset.repo}/${id}`);
+        return this.render();
+      case "run-log":
+        this.runLog = { job: el.dataset.name, sections: await this.api("GET", `/api/runs/${el.dataset.repo}/jobs/${id}/log`) };
+        return this.render();
+      case "run-back":
+        if (this.runLog) this.runLog = null;
+        else this.runDetail = null;
+        return this.show("runs");
       case "job-open":
         this.jobDetail = await this.api("GET", `/api/jobs/${id}`);
         return this.render();

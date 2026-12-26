@@ -255,6 +255,13 @@ export class GitHub {
     return null;
   }
 
+  /** A job's plain-text log (GitHub redirects to short-lived blob storage). */
+  async jobLog(token: string, repo: string, jobId: number): Promise<string> {
+    const res = await this.fetchFn(`${this.api}/repos/${repo}/actions/jobs/${jobId}/logs`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "ghaar" } });
+    if (!res.ok) throw new GitHubError(`GitHub ${res.status} for the log of job ${jobId}`, res.status);
+    return res.text();
+  }
+
   async rerunJob(token: string, repo: string, jobId: number): Promise<void> {
     await this.request(token, `/repos/${repo}/actions/jobs/${jobId}/rerun`, { method: "POST", body: "{}" });
   }
