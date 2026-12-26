@@ -31,6 +31,10 @@
     .dot::before { content: "●"; margin-right: 5px; }
     h2 { font-size: 11px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; margin: 18px 0 6px; }
     .flash { margin: 10px 0 0; padding: 4px 8px; border-left: 2px solid var(--accent); background: var(--panel); color: var(--hi); }
+    .flash.toast { position: fixed; right: 16px; bottom: 16px; z-index: 10; max-width: min(480px, calc(100vw - 32px)); margin: 0; box-shadow: 0 2px 12px #0008; }
+    .flash.warn { border-left-color: var(--warn, #d29922); }
+    .wide-sub { display: contents; }
+    [data-setting][hidden] { display: none; }
     .note { color: var(--dim); margin: 4px 0; }
     .tag { color: var(--dim); border: 1px solid var(--line2); padding: 0 4px; font-size: 11px; }
 

@@ -12,6 +12,8 @@ const TABS: [Tab, string][] = [
   ["settings", "settings"],
 ];
 
+const KEY_TABS: Record<string, Tab> = { d: "dashboard", p: "profiles", r: "targets", n: "nodes", h: "jobs", c: "cache", s: "settings" };
+
 export interface AppDeps {
   fetch: typeof fetch;
   EventSource: { new (url: string): EventSource };
@@ -81,7 +83,7 @@ export function renderShell(tab: Tab, body: string, flash: string, meta = "", se
       <nav class="tabs">${TABS.map(([id, label]) => `<button data-action="tab" data-tab="${id}" class="tab${id === tab ? " on" : ""}">${label}</button>`).join("")}</nav>
       <span class="meta"><span data-meta>${meta}</span><button data-action="logout" class="tab">logout</button></span>
     </header>
-    ${flash ? `<div class="flash" data-flash>${h(flash)}</div>` : ""}
+    ${flash ? `<div class="flash toast" role="status"><span data-flash>${h(flash)}</span> <button data-action="flash-dismiss" class="tab" aria-label="dismiss">✕</button></div>` : ""}
     ${setupPending && tab !== "setup" ? `<div class="flash" data-setup-banner>setup isn't finished — <button data-action="tab" data-tab="setup" class="tab">continue setup</button></div>` : ""}
     <main>${body}</main>`;
 }
@@ -129,6 +131,7 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
       </span>
     </div>
     ${s.maintenance ? `<div class="warn" data-maintenance>maintenance window ${s.maintenance.phase === "active" ? "in progress" : "starting soon"}: ${new Date(s.maintenance.start).toISOString().slice(0, 16).replace("T", " ")} – ${new Date(s.maintenance.end).toISOString().slice(11, 16)} UTC${s.maintenance.autoDrained ? " · drained automatically, resumes after" : s.draining ? "" : " · resumed by hand"}</div>` : ""}
+    ${(s.crashPaused ?? []).map((p: Json) => `<div class="flash warn" data-paused>profile <b>${h(p.name)}</b> is paused: its runners keep failing at startup. Fix the profile (image, entrypoint, flags) and save it, or <button data-action="resume" class="btn">resume</button></div>`).join("")}
     ${s.waiting?.length ? `<div class="warn" data-waiting>${(s.waiting as Json[]).map((w) => `waiting: ${h(w.target)} job ${w.jobId} · ${h(w.reason)}`).join("<br>")}</div>` : ""}
     ${s.watcher.lastError ? `<div class="err">watcher: ${h(s.watcher.lastError)}</div>` : ""}
     ${s.disk?.paused ? `<div class="err" data-disk-paused>disk almost full (${s.disk.freePct}% free on ${h(s.disk.path)}): not starting new runners until space is freed</div>` : ""}
@@ -209,17 +212,19 @@ export function renderProfiles(profiles: Json[], editing: Json | null, prewarm: 
     ${field("extra docker flags", `<input name="extraFlags" value="${h(p.extraFlags ?? "")}" placeholder="--memory 8g -v /srv/x:/x">`)}
     ${field("MIN_STANDBY_RUNNERS", `<input name="minStandby" type="number" min="0" value="${p.minStandby ?? 0}">`)}
     ${field("MAX_JOB_MINUTES", `<input name="maxJobMinutes" type="number" min="1" value="${p.maxJobMinutes ?? 60}">`)}
+    <label class="check"><input type="checkbox" name="autoCommitCache" ${p.autoCommitCache === false ? "" : "checked"}> AUTO_COMMIT_CACHE</label>
+    <details class="wide" data-profile-advanced><summary>advanced: limits, sizing, debug, isolation</summary><div class="form">
     ${field("cpus", `<input name="cpus" value="${h(p.limits?.cpus ?? "")}" placeholder="unlimited">`, "e.g. 2 or 1.5")}
     ${field("memory", `<input name="memory" value="${h(p.limits?.memory ?? "")}" placeholder="unlimited">`, "e.g. 8g; swap is capped to the same")}
     ${field("pids limit", `<input name="pidsLimit" type="number" min="1" value="${p.limits?.pidsLimit ?? ""}" placeholder="unlimited">`)}
     ${field("gpus", `<input name="gpus" value="${h(p.limits?.gpus ?? "")}" placeholder="none">`, "all, a count, or device=0,1")}
     ${field("shm size", `<input name="shmSize" value="${h(p.limits?.shmSize ?? "")}" placeholder="docker default (64m)">`)}
-    <label class="check"><input type="checkbox" name="autoCommitCache" ${p.autoCommitCache === false ? "" : "checked"}> AUTO_COMMIT_CACHE</label>
     ${field("max cpu-N", `<input name="maxCpu" type="number" min="1" value="${p.sizeCaps?.cpus ?? ""}" placeholder="machine size">`, "largest cpu-<n> label a job may ask for (SIZED_LABELS)")}
     ${field("max mem-Ng", `<input name="maxMemoryGb" type="number" min="1" value="${p.sizeCaps?.memoryGb ?? ""}" placeholder="machine size">`, "largest mem-<n>g label a job may ask for (SIZED_LABELS)")}
     ${field("keep failed for (min)", `<input name="debugMinutes" type="number" min="0" max="240" value="${p.debugMinutes ?? 0}">`, "0 = off; a failed job's container stays for a debug shell (admins only, audited)")}
     <label class="check" title="logs the domains each job looks up (History tab); never blocks"><input type="checkbox" name="egressAudit" ${p.egressAudit ? "checked" : ""}> egress audit (log DNS lookups)</label>
     <label class="check" title="for untrusted code such as fork PRs"><input type="checkbox" name="isolated" ${p.isolated ? "checked" : ""}> isolated (no docker socket or shared caches)</label>
+    </div></details>
     <div class="wide row"><button class="btn pri">save</button>${p.id ? `<button type="button" data-action="profile-cancel" class="btn">cancel</button>` : ""}</div>
   </form>`;
   const rows = profiles
@@ -596,6 +601,16 @@ export function renderConfigIO(result: Json | null, text = ""): string {
   </form>${summary}`;
 }
 
+/** Topic for a setting key, so the settings page reads in sections instead of one long form. */
+export function settingGroup(key: string): string {
+  if (/^(globalMax|minStandby|maxJob|sizedLabels|prepull|priority)/i.test(key)) return "runners & capacity";
+  if (/(discord|slack|ntfy|alert|slo|Slo)/i.test(key)) return "alerts";
+  if (/^(disk|maintenance)/i.test(key)) return "disk & maintenance";
+  if (/(cache|Cache)/.test(key)) return "caching";
+  if (/(github|webhook|poll|autoAdd|rate|publicBadge)/i.test(key)) return "github";
+  return "other";
+}
+
 export function renderSettings(schema: Json[]): string {
   const src = (d: Json) => `<span class="tag" title="where this value comes from">${h(d.source)}</span>`;
   const input = (d: Json) => {
@@ -611,12 +626,14 @@ export function renderSettings(schema: Json[]): string {
     return field(`${h(d.env)} ${src(d)}`, `<input name="${d.key}" ${attrs} value="${h(String(d.value ?? ""))}"${d.placeholder ? ` placeholder="${h(d.placeholder)}"` : ""}>`, d.hint ? h(d.hint) : "");
   };
   const editable = schema.filter((d) => d.editable);
+  const groups = new Map<string, Json[]>();
+  for (const d of editable) groups.set(settingGroup(d.key), [...(groups.get(settingGroup(d.key)) ?? []), d]);
   const fixed = schema
     .filter((d) => !d.editable)
     .map((d) => `<tr><td class="hi">${h(d.env)}</td><td>${d.value === "" || d.value === undefined || d.value === null ? '<span class="dim">unset</span>' : h(String(d.value))}</td><td>${src(d)}</td><td class="dim">${d.hint ? h(d.hint) : ""}</td></tr>`)
     .join("");
-  return `<h2>settings</h2><form data-form="settings" class="form">
-    ${editable.map(input).join("\n    ")}
+  return `<h2>settings</h2><p class="row"><input data-settings-search type="search" placeholder="search settings ( / )" aria-label="search settings"></p><form data-form="settings" class="form">
+    ${[...groups].map(([g, ds]) => `<div class="wide hi" data-group>${g}</div>${ds.map((d) => `<div class="wide-sub" data-setting="${h(`${d.env} ${d.key} ${d.hint ?? ""}`.toLowerCase())}">${input(d)}</div>`).join("")}`).join("\n    ")}
     <div class="wide row"><button class="btn pri">save</button>${["discord", "slack", "ntfy"].map((ch) => `<button type="button" data-action="test-alert" data-channel="${ch}" class="btn">test ${ch}</button>`).join("")}</div>
   </form>
   <h2>from the environment <span class="dim">· restart to change</span></h2>${table(["variable", "value", "source", ""], fixed, "none")}`;
@@ -703,6 +720,36 @@ export class App {
   ) {
     root.addEventListener("click", (e) => void this.onClick(e));
     root.addEventListener("submit", (e) => void this.onSubmit(e));
+    root.addEventListener("input", this.onInput.bind(this));
+    root.ownerDocument.addEventListener("keydown", this.onKey.bind(this));
+  }
+
+  /** Settings search: hides settings (and empty sections) that don't match. */
+  onInput(e: Event): void {
+    const el = e.target as HTMLInputElement;
+    if (!el.matches("[data-settings-search]")) return;
+    const q = el.value.trim().toLowerCase();
+    for (const row of Array.from(this.root.querySelectorAll<HTMLElement>("[data-setting]"))) row.hidden = !!q && !row.dataset.setting!.includes(q);
+  }
+
+  private pendingG = false;
+
+  /** Keyboard: g then d/p/r/n/h/c/s switches tabs; / focuses the settings search. Ignored while typing. */
+  onKey(e: KeyboardEvent): void {
+    const t = e.target as HTMLElement;
+    if (!this.authed || t.closest?.("input, textarea, select") || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "/" && this.tab === "settings") {
+      e.preventDefault();
+      this.root.querySelector<HTMLInputElement>("[data-settings-search]")?.focus();
+      return;
+    }
+    if (this.pendingG) {
+      this.pendingG = false;
+      const tab = KEY_TABS[e.key];
+      if (tab) void this.show(tab);
+      return;
+    }
+    this.pendingG = e.key === "g";
   }
 
   async api(method: string, path: string, payload?: unknown): Promise<Json> {
@@ -967,6 +1014,9 @@ export class App {
         return this.run(() => this.api("POST", `/api/debug/${el.dataset.session}/release`, {}), "Debug container released.");
       case "drain":
         return this.run(() => this.api("POST", "/api/actions/drain", {}), "Draining: no new jobs; standby runners removed.");
+      case "flash-dismiss":
+        this.flash = "";
+        return this.render();
       case "resume":
         return this.run(() => this.api("POST", "/api/actions/resume", {}), "Resumed.");
       case "kill-all":
