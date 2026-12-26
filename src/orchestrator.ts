@@ -14,6 +14,7 @@ import { gpuLabels } from "./gpu.ts";
 import { parseSize } from "./shared.ts";
 import { cpus, totalmem } from "node:os";
 import { estimate, parseStats, type Estimate } from "./estimate.ts";
+import type { StartPhases } from "./types.ts";
 import type { DebugSessions } from "./debug.ts";
 import type { EgressAudit, Owner } from "./egress.ts";
 import { CACHE_HOST } from "./cache-server.ts";
@@ -84,6 +85,8 @@ export interface RunnerState {
   /** Peak usage sampled during the job, and the estimate it was started with (#92). */
   peak?: { cpu: number; memMb: number };
   request?: Estimate;
+  /** Start-latency timestamps (#86). */
+  marks?: { queued?: number; dispatched: number; container?: number; listening?: number; running?: number };
   /** Secret in this runner's LAN cache URL (#21). */
   cacheToken?: string;
   /** Credential files that stopped its cache commit (#62). */
@@ -100,6 +103,11 @@ const LOG_TAIL = 500;
 const BOOT_FAILURE_LIMIT = 3;
 /** Estimated requests may add up to this multiple of the controller's cores/memory (#92). */
 const OVERCOMMIT = 1.5;
+/** Phase durations in seconds from the runner's timestamps; a missing end leaves that phase null. */
+export function startPhases(m: NonNullable<RunnerState["marks"]>): StartPhases {
+  const s = (a: number | undefined, b: number | undefined) => (a !== undefined && b !== undefined ? Math.max(0, Math.round((b - a) / 1000)) : null);
+  return { queue: s(m.queued, m.dispatched), container: s(m.dispatched, m.container), boot: s(m.container, m.listening), assign: s(m.listening, m.running) };
+}
 const defaultHostResources = () => ({ cpu: cpus().length, memMb: totalmem() / 1048576 });
 /** × rerunDelayMs: GitHub can take 10+ minutes to fail a job whose runner vanished (seen live, #70). */
 const RERUN_POLLS = 60;
@@ -634,6 +642,7 @@ export class Orchestrator {
       throw e;
     }
     r.ready = true;
+    if (r.marks) r.marks.container = this.now();
     if (assign) host.writeAssignment?.(name, { targetId: assign.target.id, jobId: assign.jobId ?? null, assignedAt: r.assignedAt! });
     const where = host.id === "local" ? "" : ` on ${host.id}`;
     this.d.logs.publish(name, `[ghaar] ${kind} runner started${where} (${profile.name}${r.fromCache ? ", cached image" : ""})`);
@@ -660,6 +669,7 @@ export class Orchestrator {
     this.d.logs.publish(r.name, line);
     r.tail.push(line);
     if (r.tail.length > LOG_TAIL) r.tail.shift();
+    if (r.marks && line.includes("Listening for Jobs")) r.marks.listening ??= this.now();
     // An adopted "standby" whose log shows it already got a JIT config was claimed before the restart (#83):
     // never hand it another job.
     if (r.kind === "standby" && line.includes("JIT config received")) r.kind = "active";
@@ -667,6 +677,7 @@ export class Orchestrator {
     if (job) {
       if (r.cold && !r.jobName) this.recordColdStart(r.node, this.now() - r.startedAt);
       r.jobName = job[1]!.trim();
+      if (r.marks) r.marks.running ??= this.now();
       this.bootFailures.delete(r.profileId);
       this.d.logs.publish(r.name, `[ghaar] ▶ job ${r.jobName} on ${r.target}`);
     }
@@ -732,7 +743,10 @@ export class Orchestrator {
       r.jobId = jobId ?? null;
     };
     const name = standby?.name ?? `ghaar-${randomId()}`;
-    if (standby) claim(standby);
+    if (standby) {
+      claim(standby);
+      standby.marks = { ...(createdAt !== undefined ? { queued: createdAt } : {}), dispatched: this.now(), container: this.now() };
+    }
     let jit: string;
     try {
       jit = await this.d.gh.generateJitConfig(target, token, name, [...runnerLabels(profile, target.labelAliases, place.labels), ...sized]);
@@ -759,7 +773,9 @@ export class Orchestrator {
       // The runner counts against capacity from here on (spawn registers it before its first await).
       const lim = limits ?? (est ? { cpus: String(est.cpu), memory: `${est.memMb}m` } : undefined);
       void this.spawn(profile, "active", { target, jit, name, jobId, ...(lim ? { limits: lim } : {}) }, place.host).catch(this.spawnFailed.bind(this, target.name, jobId));
-      if (est) this.runners.get(name)!.request = est;
+      const fresh = this.runners.get(name)!;
+      if (est) fresh.request = est;
+      fresh.marks = { ...(createdAt !== undefined ? { queued: createdAt } : {}), dispatched: this.now() };
     }
     this.d.metrics?.dispatched(createdAt, !!standby);
     void this.reconcile();
@@ -776,6 +792,11 @@ export class Orchestrator {
     const freeMem = host.memMb * OVERCOMMIT - mem;
     if (est.cpu <= freeCpu && est.memMb <= freeMem) return null;
     return `needs ${est.cpu} CPU / ${(est.memMb / 1024).toFixed(1)} GB, ${Math.max(0, freeCpu).toFixed(1)} CPU / ${(Math.max(0, freeMem) / 1024).toFixed(1)} GB free`;
+  }
+
+  /** Records each start phase in the metrics once a job is running (#86). */
+  private observePhases(p: StartPhases): void {
+    for (const k of ["queue", "container", "boot", "assign"] as const) if (p[k] !== null) this.d.metrics?.startPhase[k].observe(p[k]!);
   }
 
   /** Samples CPU/memory of running jobs; keeps each runner's peak (#92). */
@@ -844,9 +865,11 @@ export class Orchestrator {
         exitCode: code,
         log: r.tail.join("\n"),
         cleanup,
+        phases: r.marks ? startPhases(r.marks) : null,
         resources: r.peak || r.request ? { peakCpu: r.peak ? Math.round(r.peak.cpu * 100) / 100 : null, peakMemMb: r.peak ? Math.round(r.peak.memMb) : null, ...(r.request ? { reqCpu: r.request.cpu, reqMemMb: r.request.memMb, reason: r.request.reason } : {}) } : null,
       });
       this.d.metrics?.jobDuration.observe(job.durationSec);
+      if (job.phases) this.observePhases(job.phases);
       this.d.logs.publish(r.name, `[ghaar] ${status === "succeeded" ? "✔ succeeded" : `✖ ${status}`}: ${job.jobName}`);
       if (!r.jobName && r.jobId !== null && !r.cancelled) for (const fn of this.jobLostHandlers) fn(r.jobId);
       // GitHub may have handed this runner a different queued job: free the one it was spawned for (#69).

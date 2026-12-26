@@ -522,6 +522,37 @@ export function cleanupTag(c: Json | null | undefined): string {
   return ` <span class="tag warn" data-cleanup title="${h(why)}">cleanup</span>`;
 }
 
+const PHASES: [string, string, string][] = [
+  ["queue", "queued", "no free runner: raise the target's max concurrency or keep warm standby runners"],
+  ["container", "container start", "starting the container is slow: see the storage check on the dashboard, or keep warm standby runners"],
+  ["boot", "runner boot", "the runner took long to come up: check the image and RUNNER_ENTRYPOINT"],
+  ["assign", "GitHub assignment", "GitHub took a while to hand over the job"],
+];
+
+/** Start-latency breakdown for one job (#86): a stacked bar and the dominant phase with a hint. */
+export function phasesLine(p: Json | null | undefined): string {
+  if (!p) return "";
+  const known = PHASES.filter(([k]) => p[k] !== null && p[k] !== undefined);
+  const total = known.reduce((n, [k]) => n + p[k], 0);
+  if (!known.length) return "";
+  const segs = known.map(([k, label]) => `<span class="phase phase-${k}" style="flex:${Math.max(p[k], total ? 0 : 1)}" title="${label}: ${formatDuration(p[k])}"></span>`).join("");
+  const [k, label, hint] = known.reduce((a, b) => (p[b[0]] > p[a[0]] ? b : a));
+  const legend = known.map(([key, l]) => `${l} ${formatDuration(p[key])}`).join(" · ");
+  return `<div data-phases><div class="phases">${segs}</div><p class="dim">${legend}${total >= 10 && p[k] / total >= 0.5 ? ` — mostly ${label}: ${hint}` : ""}</p></div>`;
+}
+
+/** p50/p95 of each start phase over the jobs of the last day (#86). */
+export function phaseSummary(jobs: Json[], now: number): string {
+  const recent = jobs.filter((j) => j.phases && now - j.finishedAt < 86_400_000);
+  if (!recent.length) return "";
+  const pct = (v: number[], q: number) => v.sort((a, b) => a - b)[Math.min(v.length - 1, Math.ceil(q * v.length) - 1)]!;
+  const cells = PHASES.map(([k, label]) => {
+    const v = recent.map((j) => j.phases[k]).filter((x: unknown) => typeof x === "number");
+    return v.length ? `${label} p50 ${formatDuration(pct(v, 0.5))} / p95 ${formatDuration(pct(v, 0.95))}` : "";
+  }).filter(Boolean);
+  return `<p class="dim" data-phase-summary>start latency, last 24 h (${recent.length} jobs): ${cells.join(" · ")}</p>`;
+}
+
 /** Requested vs measured peak for a job (#92). */
 export function resourcesLine(r: Json | null | undefined): string {
   if (!r) return "";
@@ -539,13 +570,13 @@ export function renderJobs(jobs: Json[], detail: Json | null): string {
     )
     .join("");
   const detailHtml = detail
-    ? `<h2>${h(detail.jobName)} · ${h(detail.target)} <button data-action="job-close" class="btn">close</button></h2>${resourcesLine(detail.resources)}
+    ? `<h2>${h(detail.jobName)} · ${h(detail.target)} <button data-action="job-close" class="btn">close</button></h2>${phasesLine(detail.phases)}${resourcesLine(detail.resources)}
        <div data-job-log class="logs">${detail.log
          .split("\n")
          .map((l: string) => `<div class="log-${classifyLine(l)}">${h(l)}</div>`)
          .join("")}</div>`
     : "";
-  return `${detailHtml}<h2>job history</h2>${table(["repo", "job", "profile", ">duration", "status", "finished"], rows, "no jobs yet")}`;
+  return `${detailHtml}<h2>job history</h2>${phaseSummary(jobs, Date.now())}${table(["repo", "job", "profile", ">duration", "status", "finished"], rows, "no jobs yet")}`;
 }
 
 /** LAN actions/cache server stats (#21). */

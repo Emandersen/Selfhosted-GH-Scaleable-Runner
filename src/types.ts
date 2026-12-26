@@ -101,6 +101,15 @@ export interface JobRecord {
   cleanup?: JobCleanup | null;
   /** Measured peaks and the estimate the runner got (#92). */
   resources?: JobResources | null;
+  /** Seconds spent queued → dispatched → container up → runner listening → job running (#86). */
+  phases?: StartPhases | null;
+}
+
+export interface StartPhases {
+  queue: number | null;
+  container: number | null;
+  boot: number | null;
+  assign: number | null;
 }
 
 export interface JobCleanup {

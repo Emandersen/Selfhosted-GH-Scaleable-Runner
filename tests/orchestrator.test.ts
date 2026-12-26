@@ -8,7 +8,7 @@ import type { Store } from "../src/db.ts";
 import { Docker } from "../src/docker.ts";
 import { GitHub } from "../src/github.ts";
 import { LogBus } from "../src/logs.ts";
-import { Orchestrator, profileMatches, runnerLabels, slug } from "../src/orchestrator.ts";
+import { Orchestrator, profileMatches, runnerLabels, slug, startPhases } from "../src/orchestrator.ts";
 import type { Target } from "../src/types.ts";
 import { FakeExec, FakeFetch, flush, jsonRes, patTokens, seedRunnerDist, testConfig, testStore, until } from "./helpers.ts";
 
@@ -982,6 +982,39 @@ describe("Orchestrator", () => {
     await c.orch.sampleUsage();
     // the default host resources come from the machine
     expect((Orchestrator as any).prototype.noRoomFor.call({ d: {}, runners: new Map() }, { cpu: 0.1, memMb: 1, reason: "" })).toBeNull();
+  });
+
+  test("start-latency phases (#86): queued → dispatched → container → listening → running, recorded and observed", async () => {
+    const c = setup();
+    const metrics = new Metrics(() => c.clock.now);
+    (c.orch as any).d.metrics = metrics;
+    c.store.updateProfile(1, { ...c.store.universalProfile(), minStandby: 0 });
+    await c.orch.init();
+    const queued = c.clock.now - 30_000;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    c.exec.on((x) => (x[1] === "run" && x[2] === "-d" ? gate.then(() => ({ stdout: "id" })) : undefined));
+    await c.dispatchRaw(c.target, 1, undefined, queued, undefined, "build");
+    const r = [...c.orch.runners.values()].find((x) => x.jobId === 1)!;
+    c.clock.now += 90_000; // the container takes 90 s to start
+    release();
+    await r.up;
+    c.clock.now += 5_000;
+    c.orch.onLog(r, "2026-01-01 Listening for Jobs");
+    c.clock.now += 2_000;
+    c.orch.onLog(r, "2026-01-01 Running job: build");
+    r.result = "Succeeded";
+    c.exec.exit(r.name, 0);
+    await r.exited;
+    expect(c.store.listJobs()[0]!.phases).toEqual({ queue: 30, container: 90, boot: 5, assign: 2 });
+    expect(metrics.render({ runners: { active: 0, standby: 0 }, capacityMax: 1, jobsByStatus: {}, github: { requests: 0, notModified: 0, rateRemaining: null } })).toContain("ghaar_start_container_seconds_sum 90");
+    // a claimed standby: no container phase to wait for; no queued time when GitHub didn't say
+    const s = setup();
+    await s.orch.init();
+    const sb = [...s.orch.runners.values()][0]!;
+    await s.orch.dispatch(s.target, 2);
+    expect(sb.marks).toMatchObject({ dispatched: s.clock.now, container: s.clock.now });
+    expect(startPhases(sb.marks!)).toEqual({ queue: null, container: 0, boot: null, assign: null });
   });
 
   test("standby crash is replaced without history", async () => {

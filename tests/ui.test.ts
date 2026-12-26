@@ -41,6 +41,8 @@ import {
   renderProfiles,
   limitsText,
   renderSettings,
+  phasesLine,
+  phaseSummary,
   resourcesLine,
   renderRuns,
   renderRun,
@@ -783,6 +785,29 @@ describe("App", () => {
     expect(H.q("[data-job]")).not.toBeNull();
     await H.click('[data-action="run-back"]'); // run → list
     expect(H.q('[data-action="run-open"]')).not.toBeNull();
+  });
+
+  test("start-latency breakdown (#86): stacked bar, dominant-phase hint, last-day summary", () => {
+    expect(phasesLine(null)).toBe("");
+    expect(phasesLine({ queue: null, container: null, boot: null, assign: null })).toBe("");
+    const slow = phasesLine({ queue: 4, container: 95, boot: 6, assign: 2 });
+    expect(slow).toContain('class="phase phase-container" style="flex:95"');
+    expect(slow).toContain("mostly container start: starting the container is slow");
+    expect(phasesLine({ queue: 3, container: 3, boot: 2, assign: 1 })).not.toContain("mostly"); // under 10 s: no hint
+    expect(phasesLine({ queue: 0, container: 0, boot: null, assign: null })).toContain("flex:1"); // all-zero still draws
+    const jobs = [
+      { finishedAt: NOW - 1000, phases: { queue: 10, container: 90, boot: 5, assign: 1 } },
+      { finishedAt: NOW - 2000, phases: { queue: 20, container: 100, boot: null, assign: 1 } },
+      { finishedAt: NOW - 3 * 86_400_000, phases: { queue: 999, container: 999, boot: 9, assign: 9 } }, // too old
+      { finishedAt: NOW, phases: null },
+    ];
+    const sum = phaseSummary(jobs, NOW);
+    expect(sum).toContain("(2 jobs)");
+    expect(sum).toContain("queued p50 10s / p95 20s");
+    expect(sum).toContain("runner boot p50 5s / p95 5s");
+    expect(phaseSummary([], NOW)).toBe("");
+    expect(phaseSummary([{ finishedAt: NOW, phases: { queue: null, container: null, boot: null, assign: null } }], NOW)).toContain("(1 jobs): ");
+    expect(renderJobs([], { jobName: "b", target: "o/r", log: "", phases: { queue: 1, container: 2, boot: 3, assign: 4 } })).toContain("data-phases");
   });
 
   test("job detail shows requested vs peak resources (#92)", () => {

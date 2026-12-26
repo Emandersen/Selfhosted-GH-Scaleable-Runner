@@ -56,6 +56,8 @@ export function badgeState(s: { draining: boolean; active: number; max: number }
 export class Metrics {
   readonly queueWait = new Histogram();
   readonly jobDuration = new Histogram();
+  /** Start-latency phases (#86). */
+  readonly startPhase = { queue: new Histogram(), container: new Histogram(), boot: new Histogram(), assign: new Histogram() };
   standbyHits = 0;
   coldStarts = 0;
   webhookDeliveries = 0;
@@ -116,6 +118,7 @@ export class Metrics {
       ...this.queueWait.lines("ghaar_queue_wait_seconds"),
       "# TYPE ghaar_job_duration_seconds histogram",
       ...this.jobDuration.lines("ghaar_job_duration_seconds"),
+      ...(["queue", "container", "boot", "assign"] as const).flatMap((k) => [`# TYPE ghaar_start_${k}_seconds histogram`, ...this.startPhase[k].lines(`ghaar_start_${k}_seconds`)]),
       "# TYPE ghaar_dispatch_total counter",
       `ghaar_dispatch_total{path="standby"} ${this.standbyHits}`,
       `ghaar_dispatch_total{path="cold"} ${this.coldStarts}`,
