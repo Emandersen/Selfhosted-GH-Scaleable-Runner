@@ -3,6 +3,9 @@ name: GHAAR compatibility
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   container-job:
     runs-on: [self-hosted-autoscale]
