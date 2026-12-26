@@ -54,6 +54,8 @@ export interface DoctorDeps {
   arch?: string;
   now?: () => number;
   freeBytes?: (dir: string) => number;
+  /** Storage probe (injectable for tests); defaults to probeStorage via a helper container. */
+  storage?: (paths: { label: string; path: string }[]) => Promise<StorageFinding[] | null>;
 }
 
 const GB = 1024 ** 3;
@@ -75,7 +77,7 @@ export async function runDoctor(d: DoctorDeps): Promise<Check[]> {
   } else {
     checks.push({ name: "docker daemon", status: "ok", detail: `Docker ${ver.stdout.trim()}` });
     const info = await d.exec.run([docker, "info", "--format", "{{json .}}"]);
-    const parsed = info.code === 0 ? (JSON.parse(info.stdout) as { SecurityOptions?: string[]; CgroupVersion?: string }) : {};
+    const parsed = info.code === 0 ? (JSON.parse(info.stdout) as { SecurityOptions?: string[]; CgroupVersion?: string; DockerRootDir?: string }) : {};
     const rootless = (parsed.SecurityOptions ?? []).some((o) => /rootless|userns/.test(o));
     checks.push(
       rootless
@@ -87,6 +89,7 @@ export async function runDoctor(d: DoctorDeps): Promise<Check[]> {
         ? { name: "cgroups", status: "warn", detail: "cgroup v1", fix: "some resource limits (e.g. pids) need cgroup v2" }
         : { name: "cgroups", status: "ok", detail: `cgroup v${parsed.CgroupVersion ?? "?"}` },
     );
+    checks.push(...(await storageCheckList(d, parsed.DockerRootDir)));
   }
 
   const free = (d.freeBytes ?? diskFree)(d.cfg.dataDir);
@@ -138,4 +141,112 @@ export async function runDoctor(d: DoctorDeps): Promise<Check[]> {
       : { name: "tmp mount", status: "fail", detail: `${d.cfg.hostTmpDir} doesn't exist inside the orchestrator`, fix: `mount ${d.cfg.hostTmpDir}:${d.cfg.hostTmpDir}` },
   );
   return checks;
+}
+
+// ---------- storage health (#84) ----------
+
+async function storageCheckList(d: Pick<DoctorDeps, "cfg" | "exec" | "storage">, dockerRoot: string | undefined): Promise<Check[]> {
+  const paths = [
+    ...(dockerRoot ? [{ label: "docker data-root", path: dockerRoot }] : []),
+    { label: "data dir", path: d.cfg.hostDataDir },
+    { label: "tmp dir", path: d.cfg.hostTmpDir },
+  ];
+  const findings = await (d.storage ?? probeStorage.bind(null, d.exec, d.cfg.dockerBin, d.cfg.agentImage))(paths);
+  return findings ? storageChecks(findings) : [];
+}
+
+/** Startup: runs the storage checks once, keeps them for /api/status and logs each warning. */
+export async function reportStorage(d: Pick<DoctorDeps, "cfg" | "exec" | "storage">, sink: { checks: Check[] }, log: (line: string) => void): Promise<void> {
+  const info = await d.exec.run([d.cfg.dockerBin, "info", "--format", "{{.DockerRootDir}}"]);
+  sink.checks = await storageCheckList(d, info.code === 0 ? info.stdout.trim() : undefined);
+  for (const c of sink.checks.filter((x) => x.status !== "ok")) log(`[ghaar] ${c.name}: ${c.detail} Fix: ${c.fix}`);
+}
+
+export interface MountEntry {
+  mountPoint: string;
+  fstype: string;
+  source: string;
+  /** Per-mount and filesystem (super block) options, merged. */
+  options: string[];
+}
+
+/** /proc/<pid>/mountinfo lines → entries (fields 5 and 6, then fstype/source/super options after " - "). */
+export function parseMountinfo(text: string): MountEntry[] {
+  return text
+    .split("\n")
+    .map((l) => l.split(" - "))
+    .filter((p) => p.length === 2)
+    .map(([pre, post]) => {
+      const a = pre!.split(" ");
+      const [fstype, source, superOpts] = post!.split(" ");
+      return { mountPoint: a[4]!, fstype: fstype!, source: source!, options: [...a[5]!.split(","), ...(superOpts ?? "").split(",")] };
+    });
+}
+
+export interface StorageFinding {
+  label: string;
+  path: string;
+  mountPoint: string;
+  fstype: string;
+  device: string;
+  rotational: boolean | null;
+  compression: string | null;
+}
+
+/** Block device name for a mount source: /dev/sdb2 → sdb, /dev/nvme0n1p2 → nvme0n1 (when known to sysfs). */
+function blockDevice(source: string, known: Record<string, boolean>): string {
+  const name = source.replace(/^\/dev\//, "");
+  if (name in known) return name;
+  const base = name.replace(/p?\d+$/, "");
+  return base in known ? base : name;
+}
+
+/** Which mount, device and options each path lives on (longest mount-point prefix wins). */
+export function storageFindings(mounts: MountEntry[], rotational: Record<string, boolean>, paths: { label: string; path: string }[]): StorageFinding[] {
+  return paths.map(({ label, path }) => {
+    const m = mounts
+      .filter((x) => path === x.mountPoint || path.startsWith(x.mountPoint.endsWith("/") ? x.mountPoint : `${x.mountPoint}/`))
+      .sort((a, b) => b.mountPoint.length - a.mountPoint.length)[0];
+    const device = m ? blockDevice(m.source, rotational) : "";
+    const compression = m?.options.find((o) => /^compress(-force)?=/.test(o))?.split("=")[1] ?? null;
+    return { label, path, mountPoint: m?.mountPoint ?? "?", fstype: m?.fstype ?? "?", device, rotational: device in rotational ? rotational[device]! : null, compression };
+  });
+}
+
+/** zstd above level 3 or zlib cost a lot of CPU per write. */
+function heavyCompression(c: string | null): boolean {
+  if (!c) return false;
+  const [algo, level] = c.split(":");
+  return algo === "zlib" || (algo === "zstd" && Number(level ?? 3) > 3);
+}
+
+export function storageChecks(findings: StorageFinding[]): Check[] {
+  return findings.map((f) => {
+    const where = `${f.path} → ${f.device || "?"} (${f.fstype}${f.compression ? `, compress=${f.compression}` : ""})`;
+    const issues: string[] = [];
+    if (f.rotational) issues.push("a spinning disk");
+    if (heavyCompression(f.compression)) issues.push(`heavy compression (${f.compression})`);
+    if (!issues.length) return { name: `storage: ${f.label}`, status: "ok" as const, detail: where };
+    return {
+      name: `storage: ${f.label}`,
+      status: "warn" as const,
+      detail: `${where}: ${issues.join(" and ")}. Container starts, installs and image builds will be slow.`,
+      fix: f.rotational
+        ? "move Docker's data-root (/etc/docker/daemon.json) and GHAAR's data/tmp dirs to an SSD; or keep warm standby runners to hide the start time"
+        : "lower it, e.g. mount with compress=zstd:1, or `btrfs property set <dir> compression none` for these dirs",
+    };
+  });
+}
+
+/**
+ * Reads the host's mount table and disk types from a short-lived helper container (host PID namespace, so
+ * /proc/1 is the host's init). Null when it can't run; the doctor then skips the storage checks.
+ */
+export async function probeStorage(exec: Exec, dockerBin: string, image: string, paths: { label: string; path: string }[]): Promise<StorageFinding[] | null> {
+  const script = 'cat /proc/1/mountinfo; echo "-- rotational"; for d in /sys/block/*; do echo "$(basename "$d") $(cat "$d/queue/rotational")"; done';
+  const r = await exec.run([dockerBin, "run", "--rm", "--pid", "host", "--network", "none", "--entrypoint", "sh", image, "-c", script]);
+  if (r.code !== 0) return null;
+  const [mi, rot = ""] = r.stdout.split("-- rotational\n");
+  const rotational = Object.fromEntries(rot.split("\n").filter(Boolean).map((l) => [l.split(" ")[0]!, l.split(" ")[1] === "1"]));
+  return storageFindings(parseMountinfo(mi!), rotational, paths);
 }

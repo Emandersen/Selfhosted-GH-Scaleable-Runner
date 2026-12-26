@@ -1407,6 +1407,10 @@ describe("pre-warm API (#79)", () => {
     };
     expect((await call("GET", "/api/status")).body.prewarm).toEqual({ 1: { state: "ready", at: 1, steps: 2, message: "built" } });
     expect((await call("GET", "/api/status")).body.eventLoop).toBeNull(); // no lag monitor in this handler
+    expect((await call("GET", "/api/status")).body.storage).toEqual([]);
+    const withStorage = createHandler({ ...(c as any), cfg: c.cfg, store: c.store, orch: c.orch, watcher: c.watcher, gh: new GitHub(c.fetch.fn, "https://api"), docker: new Docker(c.exec), logs: c.logs, exec: c.exec, fetch: c.fetch.fn, tokens: c.tokens, app: c.app, storage: { checks: [{ name: "storage: tmp dir", status: "ok", detail: "ssd" }, { name: "storage: docker data-root", status: "warn", detail: "hdd", fix: "move it" }] }, indexHtml: "", appJs: "", detected: null });
+    const st = await (await withStorage(new Request("http://localhost/api/status", { headers: { cookie: c.getCookie() } }), c.server)).json();
+    expect(st.storage).toEqual([{ name: "storage: docker data-root", status: "warn", detail: "hdd", fix: "move it" }]); // only problems
     const cred = c.store.createCredential("x", "ghp_x");
     await call("POST", "/api/targets", { kind: "repo", name: "o/a", credentialId: cred.id });
     await call("POST", "/api/targets", { kind: "repo", name: "o/off", credentialId: cred.id, enabled: false });
