@@ -142,6 +142,8 @@ export class Orchestrator {
   private bootFailures = new Map<number, number>();
   /** Profiles whose runners crash-loop: no spawning until the profile is saved or resumed. */
   readonly crashPaused = new Set<number>();
+  /** When a runner last started from each cache image (#87). */
+  readonly cacheUsedAt = new Map<string, number>();
   /** The controller's own machine. */
   readonly local: LocalHost;
   /** Remote nodes (#15), by name. Set by the node registry. */
@@ -515,6 +517,12 @@ export class Orchestrator {
     return this.local.promoteCache(candidate, ref, baseImage);
   }
 
+  /** Milliseconds until a cache image expires, or null when there is none (#87). */
+  async cacheLeft(ref: string): Promise<number | null> {
+    const created = await this.d.docker.imageCreated(ref);
+    return created === null ? null : created + this.d.store.getSettings().cacheTtlDays * 86_400_000 - this.now();
+  }
+
   /** The setup-step hash a cache image was pre-warmed with, if any (#79). */
   cacheLabel(ref: string): Promise<string | null> {
     return this.d.docker.imageLabel(ref, PREWARM_LABEL);
@@ -635,6 +643,7 @@ export class Orchestrator {
         ...(await this.egressSpec(name, profile, host)),
       });
       r.fromCache = started.fromCache;
+      if (started.fromCache) this.cacheUsedAt.set(r.cacheRef, this.now());
     } catch (e) {
       this.runners.delete(name);
       this.d.egress?.release(name);

@@ -1300,6 +1300,16 @@ describe("Orchestrator", () => {
     expect(c.exec.find((x) => x[1] === "commit")).toHaveLength(1); // not tried again
   });
 
+  test("cache image use and expiry are tracked (#87)", async () => {
+    const c = setup();
+    c.exec.on((x) => (x[1] === "image" && x[2] === "inspect" && x[4] === "{{.Created}}" ? { stdout: new Date(c.clock.now - 86_400_000).toISOString() } : undefined));
+    await c.orch.init(); // the standby starts from the (valid) cache image
+    expect(c.orch.cacheUsedAt.get("ghaar-cache/universal:latest")).toBe(c.clock.now);
+    expect(await c.orch.cacheLeft("ghaar-cache/universal:latest")).toBe((c.store.getSettings().cacheTtlDays - 1) * 86_400_000);
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "inspect" ? { code: 1 } : undefined));
+    expect(await c.orch.cacheLeft("ghaar-cache/none:latest")).toBeNull();
+  });
+
   test("default clock", () => {
     const c = setup();
     const o = new Orchestrator({ ...(c.orch as any).d, now: undefined });

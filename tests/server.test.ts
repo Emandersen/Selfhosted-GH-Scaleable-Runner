@@ -279,6 +279,11 @@ describe("server", () => {
     c.exec.on((x) => (x[1] === "image" && x[2] === "ls" ? { stdout: img } : x[0] === "du" ? (x[2]!.endsWith("pkg") ? { code: 1 } : { stdout: `1234\t${x[2]}` }) : undefined));
     const r = await c.j("GET", "/api/cache");
     expect(r.body.images[0]).toMatchObject({ ref: "ghaar-cache/universal:latest", size: "2GB", expiresAt: Date.parse("2024-01-01T00:00:00Z") + 7 * 86_400_000 });
+    // which profile it serves and when a runner last used it (#87); no prewarmer in this handler
+    expect(r.body.images[0]).toMatchObject({ profile: { id: 1, name: "universal", prewarmable: expect.any(Boolean) }, prewarm: null, lastUsedAt: null });
+    c.exec.handlers.unshift((x) => (x[1] === "image" && x[2] === "ls" ? { stdout: JSON.stringify({ Repository: "ghaar-cache/other", Tag: "latest", Size: "1GB", CreatedAt: "2024-01-01 00:00:00 +0000 UTC" }) } : undefined));
+    expect((await c.j("GET", "/api/cache")).body.images[0]).toMatchObject({ profile: null, prewarm: null });
+    c.exec.handlers.shift();
     expect(r.body.disk).toEqual({ toolcache: 1234, pkg: 0 });
     expect((await c.j("POST", "/api/cache/clear", { image: "ubuntu:latest" })).status).toBe(400);
     await c.j("POST", "/api/cache/clear", { image: "ghaar-cache/x:latest" });

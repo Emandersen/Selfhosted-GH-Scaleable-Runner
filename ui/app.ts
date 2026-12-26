@@ -599,9 +599,9 @@ export function renderActionsCache(a: Json | null | undefined): string {
 export function renderCache(c: Json, now: number): string {
   const rows = c.images
     .map(
-      (i: Json) => `<tr><td class="hi">${h(i.ref)}</td><td class="r">${h(i.size)}</td><td>${ago(i.createdAt, now)}</td>
+      (i: Json) => `<tr><td class="hi">${h(i.ref)}${i.profile ? ` <span class="dim">· ${h(i.profile.name)}</span>` : ""}<div class="dim" data-cache-source>${i.prewarm?.steps ? `pre-warmed: ${i.prewarm.steps} setup step(s) · ${h(i.prewarm.state)}` : "committed after a job"} · last used ${i.lastUsedAt ? ago(i.lastUsedAt, now) : "not yet"}</div></td><td class="r">${h(i.size)}</td><td>${ago(i.createdAt, now)}</td>
       <td class="${i.expiresAt < now ? "warn" : ""}">${i.expiresAt < now ? "expired" : `${formatDuration(Math.round((i.expiresAt - now) / 1000))} left`}</td>
-      <td class="r"><button data-action="cache-clear-image" data-ref="${h(i.ref)}" class="btn bad">clear</button></td></tr>`,
+      <td class="r"><span class="row" style="justify-content:flex-end">${i.profile?.prewarmable ? `<button data-action="profile-prewarm" data-id="${i.profile.id}" class="btn">rebuild</button>` : ""}<button data-action="cache-clear-image" data-ref="${h(i.ref)}" class="btn bad">clear</button></span></td></tr>`,
     )
     .join("");
   const disk = Object.entries(c.disk as Record<string, number>)

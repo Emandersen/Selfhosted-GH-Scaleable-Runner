@@ -362,6 +362,13 @@ describe("pure helpers", () => {
     expect(d).toContain('class="">weird');
     expect(renderJobs([{ ...jobs[0], status: "infra" }], null)).toContain('class="warn">infra');
     expect(renderCache({ ttlDays: 0, images: [], disk: {} }, NOW)).toContain("no cached images");
+    // source, last use and rebuild (#87)
+    const pre = renderCache({ ttlDays: 7, disk: {}, images: [{ ref: "ghaar-cache/universal:latest", size: "20GB", createdAt: NOW - 3600_000, expiresAt: NOW + 86_400_000, profile: { id: 1, name: "universal", prewarmable: true }, prewarm: { state: "ready", steps: 5 }, lastUsedAt: NOW - 60_000 }] }, NOW);
+    expect(pre).toContain("pre-warmed: 5 setup step(s) · ready · last used 1m 0s ago");
+    expect(pre).toContain('data-action="profile-prewarm" data-id="1"');
+    const job = renderCache({ ttlDays: 7, disk: {}, images: [{ ref: "ghaar-cache/x:latest", size: "1GB", createdAt: NOW, expiresAt: NOW + 1, profile: { id: 2, name: "x", prewarmable: false }, prewarm: null, lastUsedAt: null }] }, NOW);
+    expect(job).toContain("committed after a job · last used not yet");
+    expect(job).not.toContain("profile-prewarm");
     // LAN actions/cache stats (#21)
     expect(renderActionsCache(null)).toBe("");
     expect(renderActionsCache({ enabled: false })).toContain("using GitHub's cache");

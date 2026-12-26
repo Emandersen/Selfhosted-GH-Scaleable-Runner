@@ -147,7 +147,7 @@ describe("Prewarmer", () => {
     const [, tag, dockerfile, script] = f.calls.find((c) => c[0] === "run")!;
     expect(tag).toBe("ghaar-cache/universal:candidate-prewarm");
     expect(dockerfile).toStartWith("FROM img:default\nUSER root\nRUN --mount=type=bind,source=warm.sh,target=/ghaar-warm.sh --mount=type=tmpfs,target=/opt/hostedtoolcache bash /ghaar-warm.sh\n");
-    expect(dockerfile).toMatch(/\nLABEL ghaar\.prewarm=[0-9a-f]+$/);
+    expect(dockerfile).toMatch(/\nLABEL ghaar\.prewarm=[0-9a-f]+\nLABEL ghaar\.managed=1$/);
     expect(script).toContain("shivammathur/setup-php");
     expect(f.calls.find((c) => c[0] === "commit")).toEqual(["commit", "ghaar-cache/universal:candidate-prewarm", "ghaar-cache/universal:latest", "img:default"]);
     expect(f.logs).toEqual(["ghaar-prewarm-1 [ghaar] prewarm: 1 ok, 0 failed"]);
@@ -235,6 +235,23 @@ describe("Prewarmer", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(f.calls.filter((c) => c[0] === "run")).toHaveLength(1);
     expect(p.learned.get(99)).toEqual([wf]);
+  });
+
+  test("an image about to expire is rebuilt even when it matches; refresh() covers every target (#87)", async () => {
+    const probe = fakes();
+    await new Prewarmer(probe.d).warm(1, [target()]);
+    const hash = /LABEL ghaar\.prewarm=(\w+)/.exec(probe.calls.find((c) => c[0] === "run")![2]!)![1];
+    const soon = fakes({ cacheValid: async () => true, cacheLabel: async () => hash, cacheLeft: async () => 3_600_000 });
+    await new Prewarmer(soon.d).refresh();
+    expect(soon.calls.some((c) => c[0] === "run")).toBe(true);
+    const later = fakes({ cacheValid: async () => true, cacheLabel: async () => hash, cacheLeft: async () => 3 * 86_400_000 });
+    const p = new Prewarmer(later.d);
+    await p.refresh();
+    expect(later.calls).toEqual([]);
+    expect(p.states.get(1)?.message).toBe("cache image is fresh");
+    const unknown = fakes({ cacheValid: async () => true, cacheLabel: async () => hash, cacheLeft: async () => null });
+    await new Prewarmer(unknown.d).warm(1, [target()]);
+    expect(unknown.calls).toEqual([]);
   });
 
   test("default clock", async () => {

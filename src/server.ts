@@ -1053,10 +1053,18 @@ export function createHandler(d: ServerDeps) {
     // ---- cache ----
     if (path === "/api/cache" && method === "GET") {
       const ttlDays = store.getSettings().cacheTtlDays;
-      const images = (await d.docker.listImages("ghaar-cache/*")).map((i) => ({
-        ...i,
-        expiresAt: i.createdAt + ttlDays * 86_400_000,
-      }));
+      const profiles = store.listProfiles();
+      const images = (await d.docker.listImages("ghaar-cache/*")).map((i) => {
+        const p = profiles.find((x) => orch.cacheRef(x) === i.ref);
+        return {
+          ...i,
+          expiresAt: i.createdAt + ttlDays * 86_400_000,
+          // which profile it serves, how it was made and when a runner last used it (#87)
+          profile: p ? { id: p.id, name: p.name, prewarmable: p.autoCommitCache && !p.isolated } : null,
+          prewarm: p ? (d.prewarm?.states.get(p.id) ?? null) : null,
+          lastUsedAt: orch.cacheUsedAt.get(i.ref) ?? null,
+        };
+      });
       return json({ images, disk: await diskUsage(), ttlDays, actionsCache: d.cache ? { enabled: !!store.getSettings().localCacheUrl, ...d.cache.stats() } : null });
     }
     if (path === "/api/cache/clear" && method === "POST") {
