@@ -245,6 +245,8 @@ export interface AuditEntry {
   detail: string;
 }
 
+type ProxmoxKey = "proxmoxUrl" | "proxmoxTokenId" | "proxmoxSecret" | "proxmoxNode" | "proxmoxTemplate" | "proxmoxMaxVms" | "proxmoxIdleMinutes" | "proxmoxJoinUrl";
+
 export class Store {
   readonly db: Database;
   /** Backup written before migrating this database (null if none was needed). */
@@ -255,7 +257,7 @@ export class Store {
   constructor(
     path: string,
     private key: Buffer,
-    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "rateAlertPct" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap" | "alertRoutes" | "alertQuietHours"> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "rateAlertPct" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap" | "alertRoutes" | "alertQuietHours">> & { minStandbyRunners: number; maxJobMinutes: number },
+    private defaults: Omit<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "rateAlertPct" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap" | "alertRoutes" | "alertQuietHours" | ProxmoxKey> & Partial<Pick<Settings, "autoAddNewRepos" | "publicBadge" | "sizedLabels" | "slackWebhook" | "queueWaitSlo" | "diskLowPct" | "diskHighPct" | "diskCriticalPct" | "diskPruneBuildCache" | "egressAlertNew" | "scanAlertNew" | "rateAlertPct" | "maintenanceWindows" | "maintenanceLeadMinutes" | "hostedPricePerMinute" | "prepullAt" | "localCacheUrl" | "localCacheMaxGb" | "githubRoleMap" | "alertRoutes" | "alertQuietHours" | ProxmoxKey>> & { minStandbyRunners: number; maxJobMinutes: number },
     private now: () => number = Date.now,
   ) {
     this.db = new Database(path, { create: true });
@@ -328,6 +330,14 @@ export class Store {
       githubRoleMap: str("githubRoleMap", d.githubRoleMap ?? ""),
       alertRoutes: str("alertRoutes", d.alertRoutes ?? ""),
       alertQuietHours: str("alertQuietHours", d.alertQuietHours ?? ""),
+      proxmoxUrl: str("proxmoxUrl", d.proxmoxUrl ?? "").replace(/\/+$/, ""),
+      proxmoxTokenId: str("proxmoxTokenId", d.proxmoxTokenId ?? ""),
+      proxmoxSecret: str("proxmoxSecret", d.proxmoxSecret ?? ""),
+      proxmoxNode: str("proxmoxNode", d.proxmoxNode ?? ""),
+      proxmoxTemplate: num("proxmoxTemplate", d.proxmoxTemplate ?? 0),
+      proxmoxMaxVms: num("proxmoxMaxVms", d.proxmoxMaxVms ?? 0),
+      proxmoxIdleMinutes: num("proxmoxIdleMinutes", d.proxmoxIdleMinutes ?? 10),
+      proxmoxJoinUrl: str("proxmoxJoinUrl", d.proxmoxJoinUrl ?? "").replace(/\/+$/, ""),
       publicBadge: (this.getRaw("publicBadge") ?? String(d.publicBadge ?? false)) === "true",
       sizedLabels: (this.getRaw("sizedLabels") ?? String(d.sizedLabels ?? false)) === "true",
     };
@@ -406,6 +416,10 @@ export class Store {
       .query("UPDATE nodes SET labels = ?, max_runners = ?, enabled = ?, standby = ?, gpu_labels = ? WHERE id = ? RETURNING *")
       .get(JSON.stringify(n.labels), n.maxRunners, n.enabled ? 1 : 0, JSON.stringify(n.standby ?? {}), n.gpuLabels === false ? 0 : 1, id) as Row | null;
     return r ? toNode(r) : null;
+  }
+
+  deleteNodeByName(name: string): void {
+    this.db.query("DELETE FROM nodes WHERE name = ?").run(name);
   }
 
   deleteNode(id: number): boolean {

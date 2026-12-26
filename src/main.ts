@@ -29,6 +29,7 @@ import { scanNotice, scanStaleTargets, WorkflowScanner } from "./workflow-scan.t
 import { learnedFile, Prewarmer, workflowFiles } from "./prewarm.ts";
 import { LagMonitor } from "./lag.ts";
 import { WorkerBus, type WorkerLike } from "./worker-bus.ts";
+import { VmProvider } from "./proxmox.ts";
 import { Watcher } from "./watcher.ts";
 
 export interface AppOptions {
@@ -103,6 +104,14 @@ export async function startApp(opts: AppOptions) {
     githubRoleMap: opts.env.GITHUB_ROLE_MAP ?? "",
     alertRoutes: opts.env.ALERT_ROUTES ?? "",
     alertQuietHours: opts.env.ALERT_QUIET_HOURS ?? "",
+    proxmoxUrl: opts.env.PROXMOX_URL ?? "",
+    proxmoxTokenId: opts.env.PROXMOX_TOKEN_ID ?? "",
+    proxmoxSecret: opts.env.PROXMOX_SECRET ?? "",
+    proxmoxNode: opts.env.PROXMOX_NODE ?? "",
+    proxmoxTemplate: Number(opts.env.PROXMOX_TEMPLATE || 0),
+    proxmoxMaxVms: Number(opts.env.PROXMOX_MAX_VMS || 0),
+    proxmoxIdleMinutes: Number(opts.env.PROXMOX_IDLE_MINUTES || 10),
+    proxmoxJoinUrl: opts.env.PROXMOX_JOIN_URL ?? "",
     maintenanceLeadMinutes: Number(opts.env.MAINTENANCE_LEAD_MINUTES || 30),
     minStandbyRunners: cfg.minStandbyRunners,
     maxJobMinutes: cfg.maxJobMinutes,
@@ -124,6 +133,9 @@ export async function startApp(opts: AppOptions) {
   await orch.local.detectGpus();
   const debug = new DebugSessions({ docker, dockerBin: cfg.dockerBin, cleanup: orch.local.cleanup.bind(orch.local), log: logs.publish.bind(logs, "orchestrator") });
   orchDeps.debug = debug;
+  // elastic Proxmox VM nodes (#91): off until configured
+  const vms = new VmProvider({ settings: store.getSettings.bind(store), fetch: fetchFn, nodes: store, agentImage: cfg.agentImage, agentTlsFingerprint: cfg.agentTlsFingerprint, busy: orch.nodeBusy.bind(orch), log: logs.publish.bind(logs, "orchestrator") });
+  orchDeps.onNoRoom = vms.request.bind(vms);
   // Reads for the API here; writes (one batch per poll) in a worker so the disk never stalls the UI (#90).
   const egressLog = new EgressLog(join(cfg.dataDir, "egress", "db"));
   const egressWriter = new WorkerBus({ name: "egress-writer", create: egressWorker, init: { type: "open", payload: join(cfg.dataDir, "egress", "db") }, log: logs.publish.bind(logs, "orchestrator") });
@@ -200,6 +212,7 @@ export async function startApp(opts: AppOptions) {
   const lagTimer = lag.start();
   const usageTimer = setInterval(orch.sampleUsage.bind(orch), 15_000);
   const refreshTimer = setInterval(prewarm.refresh.bind(prewarm), 3_600_000);
+  const vmTimer = setInterval(vms.reapIdle.bind(vms), 60_000);
 
   const exit = opts.exit ?? process.exit.bind(process);
   let signalled = 0;
@@ -212,6 +225,7 @@ export async function startApp(opts: AppOptions) {
     clearInterval(lagTimer);
     clearInterval(usageTimer);
     clearInterval(refreshTimer);
+    clearInterval(vmTimer);
     egressWriter.close();
     clearInterval(sloTimer);
     clearInterval(diskTimer);

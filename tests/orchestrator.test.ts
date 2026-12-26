@@ -459,6 +459,17 @@ describe("Orchestrator", () => {
     expect(await c.orch.dispatch(t, 1, undefined, undefined, sizedJob)).toBe(false);
     expect(c.orch.waiting.get(1)!.reason).toBe("no node offers the job's labels");
     expect(standby.kind).toBe("standby");
+    expect(c.orch.nodeBusy("local")).toBe(true);
+    expect(c.orch.nodeBusy("vm-1")).toBe(false);
+    // no room → the VM provider (#91) may add capacity; its answer joins the waiting reason
+    const asked: number[][] = [];
+    (c.orch as unknown as { d: { onNoRoom: (cpu: number, mem: number) => string | null } }).d.onNoRoom = (cpu, mem) => (asked.push([cpu, mem]), asked.length === 1 ? "provisioning a VM (2 CPU / 4.0 GB)" : null);
+    await c.orch.dispatch(t, 7, undefined, undefined, sizedJob);
+    expect(c.orch.waiting.get(7)!.reason).toBe("no node offers the job's labels; provisioning a VM (2 CPU / 4.0 GB)");
+    await c.orch.dispatch(t, 8, undefined, undefined, sizedJob);
+    expect(c.orch.waiting.get(8)!.reason).toBe("no node offers the job's labels");
+    expect(asked).toEqual([[2, 4096], [2, 4096]]);
+    delete (c.orch as unknown as { d: { onNoRoom?: unknown } }).d.onNoRoom;
     // on: a fresh runner with --cpus/--memory, the standby stays warm, GitHub registers the size labels
     c.store.updateSettings({ sizedLabels: true });
     expect(await c.orch.dispatch(t, 2, undefined, undefined, sizedJob)).toBe(true);
