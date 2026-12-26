@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { detectHostPaths, pathsFromMounts, runDoctor, type Check, type DoctorDeps } from "../src/doctor.ts";
+import { detectHostPaths, parseMountinfo, pathsFromMounts, probeStorage, reportStorage, runDoctor, storageChecks, storageFindings, type Check, type DoctorDeps } from "../src/doctor.ts";
 import { FakeExec, FakeFetch, tempDir, testConfig } from "./helpers.ts";
 
 const GB = 1024 ** 3;
@@ -86,5 +86,84 @@ describe("doctor (#3)", () => {
     const { d } = deps({ freeBytes: undefined });
     d.cfg.dataDir = tempDir();
     expect(byName(await runDoctor(d))["disk space"]!.status).toMatch(/ok|warn|fail/);
+  });
+});
+
+describe("storage health (#84)", () => {
+  const MOUNTINFO = [
+    "39 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+    "61 39 0:43 / /mnt/bulk rw,noatime shared:30 - btrfs /dev/sdb2 rw,compress=zstd:9,space_cache=v2,subvolid=5,subvol=/",
+    "70 39 0:50 / /fast rw shared:40 - btrfs /dev/nvme0n1p3 rw,compress=zstd:1",
+    "71 39 0:51 / /odd rw shared:41 - xfs /dev/mapper/vg-data rw",
+    "garbage line without separator",
+  ].join("\n");
+  const ROT = { sda: true, sdb: true, nvme0n1: false };
+
+  test("maps paths to mount, device, disk type and compression (longest mount prefix)", () => {
+    const m = parseMountinfo(MOUNTINFO);
+    expect(m).toHaveLength(4);
+    expect(m[1]).toMatchObject({ mountPoint: "/mnt/bulk", fstype: "btrfs", source: "/dev/sdb2" });
+    const f = storageFindings(m, ROT, [
+      { label: "docker data-root", path: "/mnt/bulk/docker" },
+      { label: "data dir", path: "/fast/ghaar" },
+      { label: "tmp dir", path: "/tmp/ghaar" },
+      { label: "odd", path: "/odd" },
+    ]);
+    expect(f[0]).toEqual({ label: "docker data-root", path: "/mnt/bulk/docker", mountPoint: "/mnt/bulk", fstype: "btrfs", device: "sdb", rotational: true, compression: "zstd:9" });
+    expect(f[1]).toMatchObject({ device: "nvme0n1", rotational: false, compression: "zstd:1" });
+    expect(f[2]).toMatchObject({ mountPoint: "/", fstype: "ext4", device: "nvme0n1", compression: null });
+    expect(f[3]).toMatchObject({ device: "mapper/vg-data", rotational: null }); // unknown device type
+    expect(storageFindings([], ROT, [{ label: "x", path: "/x" }])[0]).toMatchObject({ mountPoint: "?", fstype: "?", device: "", rotational: null });
+    expect(storageFindings(parseMountinfo("1 1 0:1 / /data/ rw - ext4 /dev/sda1 rw"), ROT, [{ label: "x", path: "/data/a" }])[0]!.device).toBe("sda");
+  });
+
+  test("spinning disks and heavy compression warn with the right fix; SSD + light compression is ok", () => {
+    const f = storageFindings(parseMountinfo(MOUNTINFO), ROT, [
+      { label: "hdd", path: "/mnt/bulk/docker" },
+      { label: "ssd", path: "/fast" },
+    ]);
+    const [hdd, ssd] = storageChecks(f);
+    expect(hdd).toMatchObject({ name: "storage: hdd", status: "warn" });
+    expect(hdd!.detail).toContain("a spinning disk and heavy compression (zstd:9)");
+    expect(hdd!.fix).toContain("SSD");
+    expect(ssd).toEqual({ name: "storage: ssd", status: "ok", detail: "/fast → nvme0n1 (btrfs, compress=zstd:1)" });
+    const zlib = storageChecks([{ label: "z", path: "/z", mountPoint: "/z", fstype: "btrfs", device: "nvme0n1", rotational: false, compression: "zlib" }])[0]!;
+    expect(zlib.status).toBe("warn");
+    expect(zlib.fix).toContain("compress=zstd:1");
+    expect(storageChecks([{ label: "d", path: "/d", mountPoint: "/d", fstype: "btrfs", device: "x", rotational: null, compression: "zstd" }])[0]!.status).toBe("ok"); // default level 3
+  });
+
+  test("probe runs a helper container with the host PID namespace; failures skip the checks", async () => {
+    const cfg = testConfig();
+    const exec = new FakeExec();
+    exec.on((x) => (x[1] === "run" && x.includes("--pid") ? { stdout: `${MOUNTINFO}\n-- rotational\nsdb 1\nnvme0n1 0\n` } : undefined));
+    const f = await probeStorage(exec, "docker", "img", [{ label: "d", path: "/mnt/bulk/docker" }]);
+    expect(f![0]).toMatchObject({ device: "sdb", rotational: true });
+    expect(exec.calls[0]!.slice(0, 9)).toEqual(["docker", "run", "--rm", "--pid", "host", "--network", "none", "--entrypoint", "sh"]);
+    const broken = new FakeExec().on((x) => (x[1] === "run" ? { code: 125, stderr: "no image" } : undefined));
+    expect(await probeStorage(broken, "docker", "img", [])).toBeNull();
+    // the doctor includes the storage checks (docker data-root from docker info)
+    const d = new FakeExec().on((x) => (x[1] === "version" ? { stdout: "27\n" } : x[1] === "info" ? { stdout: JSON.stringify({ CgroupVersion: "2", DockerRootDir: "/mnt/bulk/docker" }) } : undefined));
+    const seen: string[][] = [];
+    const checks = await runDoctor({ cfg, exec: d, fetch: new FakeFetch().fn, detected: null, arch: "x64", freeBytes: () => 50 * GB, storage: async (paths) => (seen.push(paths.map((p) => p.label)), storageFindings(parseMountinfo(MOUNTINFO), ROT, paths)) });
+    expect(seen[0]).toEqual(["docker data-root", "data dir", "tmp dir"]);
+    expect(checks.find((c) => c.name === "storage: docker data-root")!.status).toBe("warn");
+    // probe unavailable → no storage checks
+    expect((await runDoctor({ cfg, exec: d, fetch: new FakeFetch().fn, detected: null, arch: "x64", freeBytes: () => 50 * GB, storage: async () => null })).some((c) => c.name.startsWith("storage:"))).toBe(false);
+  });
+
+  test("startup report keeps the checks and logs each warning once", async () => {
+    const cfg = testConfig();
+    const exec = new FakeExec().on((x) => (x[1] === "info" ? { stdout: "/mnt/bulk/docker\n" } : undefined));
+    const sink = { checks: [] as Check[] };
+    const logs: string[] = [];
+    await reportStorage({ cfg, exec, storage: async (paths) => storageFindings(parseMountinfo(MOUNTINFO), ROT, paths) }, sink, (l) => logs.push(l));
+    expect(sink.checks.map((c) => c.name)).toEqual(["storage: docker data-root", "storage: data dir", "storage: tmp dir"]);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toStartWith("[ghaar] storage: docker data-root: /mnt/bulk/docker → sdb");
+    // docker info failing: still checks data/tmp
+    const noInfo = new FakeExec().on((x) => (x[1] === "info" ? { code: 1 } : undefined));
+    await reportStorage({ cfg, exec: noInfo, storage: async (paths) => storageFindings([], ROT, paths) }, sink, () => {});
+    expect(sink.checks.map((c) => c.name)).toEqual(["storage: data dir", "storage: tmp dir"]);
   });
 });

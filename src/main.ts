@@ -1,6 +1,6 @@
 import { Metrics } from "./metrics.ts";
 import { hostname } from "node:os";
-import { detectHostPaths } from "./doctor.ts";
+import { detectHostPaths, reportStorage, type Check } from "./doctor.ts";
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import pkg from "../package.json" with { type: "json" };
 import { Agent, checkJoinUrl, pinnedConnect, wsConnect, type Connect } from "./agent.ts";
@@ -138,6 +138,7 @@ export async function startApp(opts: AppOptions) {
     persist: learnedFile(join(cfg.dataDir, "prewarm-workflows.json")),
   });
   const lag = new LagMonitor({ log: logs.publish.bind(logs, "orchestrator") });
+  const storage: { checks: Check[] } = { checks: [] };
   const diskRef: { guard?: DiskGuard } = {};
   const handler = createHandler({
     cfg, store, orch, watcher, gh, docker, logs, exec, fetch: fetchFn, tokens, app, detected,
@@ -152,6 +153,7 @@ export async function startApp(opts: AppOptions) {
     scanner,
     prewarm,
     lag,
+    storage,
     indexHtml: await Bun.file(join(import.meta.dir, "../ui/index.html")).text(),
     appJs: await buildUi(),
   });
@@ -169,6 +171,7 @@ export async function startApp(opts: AppOptions) {
   await orch.init().catch((e: Error) => logs.publish("orchestrator", `[ghaar] error: init failed: ${e.message}`));
   orch.onWorkflows(prewarm.learn.bind(prewarm));
   void prewarm.warmAll(store.listTargets());
+  void reportStorage({ cfg, exec }, storage, logs.publish.bind(logs, "orchestrator"));
   orch.start();
   watcher.start();
   maintenance.start();

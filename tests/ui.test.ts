@@ -695,6 +695,14 @@ describe("App", () => {
     expect(H.last("/api/auth/logout")).toBeTruthy();
   });
 
+  test("dashboard shows storage warnings with the fix (#84)", () => {
+    const html = renderDashboard(status({ storage: [{ name: "storage: docker data-root", status: "warn", detail: "/mnt/bulk/docker → sdb (btrfs)", fix: "move to an SSD" }] }), [], null, NOW);
+    expect(html).toContain("data-storage");
+    expect(html).toContain("<b>storage: docker data-root</b>");
+    expect(html).toContain("Fix: move to an SSD");
+    expect(renderDashboard(status(), [], null, NOW)).not.toContain("data-storage");
+  });
+
   test("top bar shows an event-loop stall (#76)", () => {
     const s = status({ eventLoop: { lagMs: 10, maxLagMs: 2400 } });
     expect(renderMeta(s)).toContain('data-lag');

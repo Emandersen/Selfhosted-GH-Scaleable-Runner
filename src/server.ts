@@ -9,7 +9,7 @@ import pkg from "../package.json" with { type: "json" };
 import type { Docker } from "./docker.ts";
 import type { Exec } from "./exec.ts";
 import { appManifest, type GitHubApp, type Tokens } from "./github-app.ts";
-import { runDoctor, type HostPaths } from "./doctor.ts";
+import { runDoctor, type Check, type HostPaths } from "./doctor.ts";
 import { parseGitHubJson, type FetchFn, type GitHub } from "./github.ts";
 import type { LogBus, LogLine } from "./logs.ts";
 import type { Orchestrator } from "./orchestrator.ts";
@@ -57,6 +57,8 @@ export interface ServerDeps {
   prewarm?: Prewarmer;
   /** Event-loop lag (#76). */
   lag?: LagMonitor;
+  /** Storage checks from startup (#84). */
+  storage?: { checks: Check[] };
   /** Disk-pressure guard (#60), filled in once started. */
   disk?: { guard?: { status(): DiskStatus } };
   /** GitHub OAuth (injectable for tests). */
@@ -636,6 +638,7 @@ export function createHandler(d: ServerDeps) {
         maintenance: d.maintenance?.status() ?? null,
         prewarm: Object.fromEntries(d.prewarm?.states ?? []),
         eventLoop: d.lag?.status() ?? null,
+        storage: (d.storage?.checks ?? []).filter((c) => c.status !== "ok"),
         debug: d.debug?.list() ?? [],
         disk: d.disk?.guard?.status() ?? null,
       });

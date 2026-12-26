@@ -98,6 +98,11 @@ export function renderMeta(s: Json): string {
     <span data-rate title="${rate.remaining === null ? "rate limit not known yet" : `${rate.remaining}/${rate.limit} requests left this hour`}">api <span class="${low ? "warn" : "hi"}">${api?.lastHour ?? 0} req/h</span>${api?.requests ? ` <span class="dim" title="polls answered 304 Not Modified (free)">· ${Math.round((api.notModified / api.requests) * 100)}% free</span>` : ""}</span>`;
 }
 
+/** Storage warnings from the startup check (#84), with the fix. */
+function storageCards(s: Json): string {
+  return (s.storage ?? []).map((c: Json) => `<div class="flash warn" data-storage><b>${h(c.name)}</b>: ${h(c.detail)} <span class="dim">Fix: ${h(c.fix)}</span></div>`).join("");
+}
+
 export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null, now: number): string {
   const c = s.capacity;
   const pct = (n: number) => `${Math.min(100, (n / c.max) * 100)}%`;
@@ -109,7 +114,7 @@ export function renderDashboard(s: Json, logs: LogEntry[], filter: string | null
         <td>${r.target ? h(r.target) : DASH}</td><td>${r.jobName ? h(r.jobName) : DASH}</td><td class="r dim">${ago(r.assignedAt ?? r.startedAt, now).replace(" ago", "")}</td></tr>`,
     )
     .join("");
-  return `<div class="cap">
+  return `${storageCards(s)}<div class="cap">
       <span class="dim">CAPACITY</span>
       <span class="meter"><i class="a" style="width:${pct(c.active)}"></i><i class="s" style="width:${pct(c.standby)}"></i></span>
       <span data-capacity><span class="warn">${c.active} active</span> · <span class="ok">${c.standby} standby</span> / ${c.max}</span>
